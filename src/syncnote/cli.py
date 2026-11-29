@@ -797,15 +797,30 @@ def _actions_error(title: str, message: str) -> None:
 # ---------------------------------------------------------------------------
 # record
 # ---------------------------------------------------------------------------
-def _upload_recording_file(cfg, store: Store, uploader, path: Path, tag: str) -> None:
-    """녹화 파일 하나를 릴리스에 올립니다(이미 올렸으면 건너뜀). 실패하면 예외."""
+def _upload_recording_file(cfg, store: Store, uploader, path: Path, day,
+                           in_class: bool = False) -> None:
+    """녹화 파일 하나를 릴리스에 올립니다(이미 올렸으면 건너뜀). 실패하면 예외.
+
+    정규화(단일 진실원): 릴리스 태그와 에셋 이름의 수업/비수업 표시를 '같은'
+    in_class 로 '이 함수 안에서 함께' 정합니다. 그래서 둘이 어긋날 수 없습니다 —
+    태그가 섞이도록 설정이 잘못돼도(tag_prefix_lecture == tag_prefix_recording),
+    에셋 이름의 kind 토큰이 여전히 둘을 구분합니다.
+
+    kind 토큰은 에셋 이름 접두사에 들어가고, uploader 는 분할 업로드 때 모든
+    파트(.partNNN)와 매니페스트(.parts.json)를 이 접두사를 포함한 한 base 에서
+    만들므로, 분할본도 전부 같은 이름표를 답니다. 토큰은 ASCII 라 asset_name 의
+    정리/해시를 거쳐도 접두사로 그대로 남습니다(해시는 stem 에만 붙음).
+    """
     from .state import sha256_file
 
-    digest = sha256_file(path)
+    digest = sha256_file(path)          # 내용 해시 — 이름/접두사와 무관(중복 방지 키)
     if store.is_uploaded(digest):
         return
     _check_recording_public(cfg, uploader)
-    result = uploader.upload(path, tag, prefix=f"{cfg.machine_label}_")
+    tag = _recording_tag(cfg, day, in_class=in_class)
+    kind = "lecture" if in_class else "recording"
+    prefix = f"{cfg.machine_label}_{kind}_"
+    result = uploader.upload(path, tag, prefix=prefix)
     store.mark_uploaded(
         digest, tag=tag,
         asset_name=result["assets"][0].get("name", "") if result["assets"] else "",
@@ -890,8 +905,7 @@ def _post_segment_factory(cfg, layout: Layout, store: Store, label: str, *,
         if defer:
             return
         try:
-            _upload_recording_file(cfg, store, uploader, segment.path,
-                                   _recording_tag(cfg, day, in_class=in_class))
+            _upload_recording_file(cfg, store, uploader, segment.path, day, in_class)
             outbox.remove(layout.state, segment.path)
         except PublicRepoBlocked as exc:
             log.error("%s", exc)
@@ -931,8 +945,7 @@ def _drain_outbox(cfg, layout: Layout, *, dry_run: bool = False) -> tuple[int, i
         if uploader is None:
             continue
         try:
-            _upload_recording_file(cfg, store, uploader, path,
-                                   _recording_tag(cfg, day, in_class=bool(it.get("in_class"))))
+            _upload_recording_file(cfg, store, uploader, path, day, bool(it.get("in_class")))
             outbox.remove(layout.state, path)
             ok += 1
         except PublicRepoBlocked as exc:
@@ -1451,7 +1464,7 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
         item = next((i for i in outbox.items(layout.state) if Path(i["path"]) == Path(path)), None)
         in_class = bool((item or {}).get("in_class"))
         try:
-            _upload_recording_file(cfg, store(), up, path, _recording_tag(cfg, day, in_class=in_class))
+            _upload_recording_file(cfg, store(), up, path, day, in_class)
         except PublicRepoBlocked as exc:
             raise G.Blocked(str(exc)) from None
         outbox.remove(layout.state, path)
@@ -1588,10 +1601,10 @@ def _upload_remuxed(cfg, layout, done, *, dry_run: bool) -> None:
         uploader = _uploader(cfg, dry_run=dry_run, course=course, what=r.final.name)
         if uploader is None or not r.final.exists():
             continue
-        tag = _recording_tag(cfg, r.started.date() if r.started else None,
-                             in_class=bool(getattr(r, "in_class", False)))
         try:
-            _upload_recording_file(cfg, store, uploader, r.final, tag)
+            _upload_recording_file(cfg, store, uploader, r.final,
+                                   r.started.date() if r.started else None,
+                                   bool(getattr(r, "in_class", False)))
         except PublicRepoBlocked as exc:
             log.error("%s", exc)
         except Exception:

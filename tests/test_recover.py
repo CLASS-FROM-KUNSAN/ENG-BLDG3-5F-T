@@ -382,3 +382,46 @@ def test_segment_writes_a_journal_while_recording_and_clears_it_after(tmp_path):
     assert seen and seen[0]["index"] == 3 and seen[0]["label"] == "자료구조"
     assert seen[0]["container"] == "mkv" and seen[0]["stem"].endswith("_part003")
     assert list(out.rglob("*" + RV.JOURNAL)) == []
+
+
+class _FakeUploader2:
+    """upload(tag, prefix) 를 기록하는 가짜 업로더."""
+    def __init__(self):
+        self.calls = []
+
+    def upload(self, path, tag, *, prefix="", **kw):
+        self.calls.append({"tag": tag, "prefix": prefix})
+        return {"assets": [{"name": prefix + Path(path).name}]}
+
+
+class _FakeStore2:
+    def is_uploaded(self, digest):
+        return False
+
+    def mark_uploaded(self, digest, **kw):
+        pass
+
+    def save(self):
+        pass
+
+
+def test_upload_file_derives_tag_and_asset_token_from_one_in_class(tmp_path):
+    """단일 진실원: 태그와 에셋 이름 토큰이 같은 in_class 에서 함께 나와 어긋나지 않는다."""
+    from datetime import date
+
+    from syncnote import cli
+    from syncnote import config as C
+
+    cfg = C.Config(data=C._deep_merge(C.DEFAULTS, {"general": {"machine_label": "pc01"}}))
+    f = tmp_path / "rec.mkv"
+    f.write_bytes(b"x" * 32)
+    up, store = _FakeUploader2(), _FakeStore2()
+    day = date(2026, 11, 29)
+
+    cli._upload_recording_file(cfg, store, up, f, day, True)        # 수업시간 안
+    assert up.calls[-1]["tag"] == "lecture-recordings-2026-11-29"
+    assert up.calls[-1]["prefix"] == "pc01_lecture_"
+
+    cli._upload_recording_file(cfg, store, up, f, day, False)       # 수업시간 밖
+    assert up.calls[-1]["tag"] == "recordings-2026-11-29"
+    assert up.calls[-1]["prefix"] == "pc01_recording_"
