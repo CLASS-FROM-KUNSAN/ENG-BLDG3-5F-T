@@ -166,6 +166,61 @@ def test_outbox_add_is_idempotent_and_remove_works(tmp_path):
     assert [Path(i["path"]).name for i in outbox.items(tmp_path)] == ["b.mkv"]
 
 
+def test_outbox_persists_in_class_flag(tmp_path):
+    """정규 수업시간 내 녹화를 수업 녹화(lecture) 로 올리려면, 재부팅 뒤 올릴 때도
+    그 사실이 남아 있어야 합니다. 올릴 목록(outbox)에 in_class 를 적어 둡니다."""
+    outbox.add(tmp_path, tmp_path / "lec.mkv", in_class=True)
+    outbox.add(tmp_path, tmp_path / "off.mkv")        # 기본 = 시간표 밖
+    got = {Path(i["path"]).name: i.get("in_class") for i in outbox.items(tmp_path)}
+    assert got["lec.mkv"] is True
+    assert got["off.mkv"] is False
+
+
+def test_recording_tag_picks_lecture_prefix_in_class():
+    from datetime import date
+
+    from syncnote import cli
+
+    class _Cfg:
+        def __init__(self, d):
+            self._d = d
+
+        def get(self, k, default=None):
+            return self._d.get(k, default)
+
+    day = date(2026, 11, 29)
+    cfg = _Cfg({})
+    # 기본값: 수업 안 -> lecture-recordings, 수업 밖 -> recordings
+    assert cli._recording_tag(cfg, day, in_class=True) == "lecture-recordings-2026-11-29"
+    assert cli._recording_tag(cfg, day, in_class=False) == "recordings-2026-11-29"
+    # 설정으로 접두사를 바꿀 수 있음
+    cfg2 = _Cfg({"github.tag_prefix_lecture": "lec", "github.tag_prefix_recording": "rec"})
+    assert cli._recording_tag(cfg2, day, in_class=True) == "lec-2026-11-29"
+    assert cli._recording_tag(cfg2, day) == "rec-2026-11-29"
+
+
+def test_remux_marks_in_class_from_meta_classes(tmp_path):
+    from datetime import datetime as _dt
+
+    from syncnote.recorder import remux as RX
+    from syncnote.recorder.meta import ClassMeta, RecordingMeta
+
+    sysw = _wav(tmp_path / "x.system.wav")
+    micw = _wav(tmp_path / "x.mic.wav")
+    base = _dt(2026, 11, 29, 10, 0, 0)
+
+    meta_in = RecordingMeta(label="운동과건강", trigger="schedule",
+                            classes=[ClassMeta(name="운동과건강", start=base, end=base)])
+    p_in = RX.write_pending(tmp_path / "in.mkv", [("system", sysw, 1000.5), ("mic", micw, 1000.7)],
+                            layout="separate", meta=meta_in, started=base)
+    assert RX.remux_one(p_in, mux=_fake_mux([])).in_class is True
+
+    meta_off = RecordingMeta(label="감지_zoom", trigger="watch", classes=[])
+    p_off = RX.write_pending(tmp_path / "off.mkv", [("mic", micw, 1000.7)],
+                             layout="separate", meta=meta_off, started=base)
+    assert RX.remux_one(p_off, mux=_fake_mux([])).in_class is False
+
+
 class _Uploader:
     def __init__(self, fail=False):
         self.fail, self.calls = fail, []
