@@ -45,14 +45,15 @@ def _save(state_dir: Path, data: list[dict]) -> None:
     _atomic_write(_path(state_dir), json.dumps(data, ensure_ascii=False, indent=1))
 
 
-def add(state_dir: Path, path: Path, *, course_id: str = "", label: str = "", day: str = "") -> None:
+def add(state_dir: Path, path: Path, *, course_id: str = "", label: str = "", day: str = "",
+        in_class: bool = False) -> None:
     with _LOCK:
         data = items(state_dir)
         key = str(Path(path))
         if any(d["path"] == key for d in data):
             return
         data.append({"path": key, "course_id": course_id, "label": label, "day": day,
-                     "added": time.time()})
+                     "in_class": bool(in_class), "added": time.time()})
         _save(state_dir, data)
 
 
