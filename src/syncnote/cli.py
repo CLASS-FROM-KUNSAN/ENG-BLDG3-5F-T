@@ -797,15 +797,30 @@ def _actions_error(title: str, message: str) -> None:
 # ---------------------------------------------------------------------------
 # record
 # ---------------------------------------------------------------------------
-def _upload_recording_file(cfg, store: Store, uploader, path: Path, tag: str) -> None:
-    """녹화 파일 하나를 릴리스에 올립니다(이미 올렸으면 건너뜀). 실패하면 예외."""
+def _upload_recording_file(cfg, store: Store, uploader, path: Path, day,
+                           in_class: bool = False) -> None:
+    """녹화 파일 하나를 릴리스에 올립니다(이미 올렸으면 건너뜀). 실패하면 예외.
+
+    정규화(단일 진실원): 릴리스 태그와 에셋 이름의 수업/비수업 표시를 '같은'
+    in_class 로 '이 함수 안에서 함께' 정합니다. 그래서 둘이 어긋날 수 없습니다 —
+    태그가 섞이도록 설정이 잘못돼도(tag_prefix_lecture == tag_prefix_recording),
+    에셋 이름의 kind 토큰이 여전히 둘을 구분합니다.
+
+    kind 토큰은 에셋 이름 접두사에 들어가고, uploader 는 분할 업로드 때 모든
+    파트(.partNNN)와 매니페스트(.parts.json)를 이 접두사를 포함한 한 base 에서
+    만들므로, 분할본도 전부 같은 이름표를 답니다. 토큰은 ASCII 라 asset_name 의
+    정리/해시를 거쳐도 접두사로 그대로 남습니다(해시는 stem 에만 붙음).
+    """
     from .state import sha256_file
 
-    digest = sha256_file(path)
+    digest = sha256_file(path)          # 내용 해시 — 이름/접두사와 무관(중복 방지 키)
     if store.is_uploaded(digest):
         return
     _check_recording_public(cfg, uploader)
-    result = uploader.upload(path, tag, prefix=f"{cfg.machine_label}_")
+    tag = _recording_tag(cfg, day, in_class=in_class)
+    kind = "lecture" if in_class else "recording"
+    prefix = f"{cfg.machine_label}_{kind}_"
+    result = uploader.upload(path, tag, prefix=prefix)
     store.mark_uploaded(
         digest, tag=tag,
         asset_name=result["assets"][0].get("name", "") if result["assets"] else "",
@@ -840,17 +855,26 @@ def _check_recording_public(cfg, uploader) -> None:
             "private 로 바꾸거나 config 의 recording.upload.block_public = false 로 끄세요.")
 
 
-def _recording_tag(cfg, day) -> str:
-    """녹화한 날의 릴리스(올린 날이 아니라). 다음 날 복구해 올려도 그날 릴리스로 갑니다."""
+def _recording_tag(cfg, day, *, in_class: bool = False) -> str:
+    """녹화한 날의 릴리스(올린 날이 아니라). 다음 날 복구해 올려도 그날 릴리스로 갑니다.
+
+    in_class=True(정규 수업시간 안, 시간표 수업과 겹치는 녹화)면 tag_prefix_lecture
+    접두사로, 아니면(시간표 밖) tag_prefix_recording 으로 나눠 올립니다. 사용자 요청:
+    수업중 녹화는 lecture-recordings, 그 밖은 recordings.
+    """
     from .release import tag_for
 
-    return tag_for(str(cfg.get("github.tag_prefix_recording", "recordings")), day)
+    if in_class:
+        prefix = str(cfg.get("github.tag_prefix_lecture", "lecture-recordings"))
+    else:
+        prefix = str(cfg.get("github.tag_prefix_recording", "recordings"))
+    return tag_for(prefix, day)
 
 
 def _post_segment_factory(cfg, layout: Layout, store: Store, label: str, *,
                           course=None,
                           upload: bool, dry_run: bool, language: str | None = None,
-                          defer: bool = False):
+                          defer: bool = False, in_class: bool = False):
     """세그먼트가 끝나면: 전사 대기열 → 올릴 목록(outbox)에 적기 → 올리기 → 목록에서 지우기.
 
     올리다 실패하거나 그 사이 컴퓨터가 꺼져도 목록에 남아 다음 시작 때 다시 올립니다.
@@ -877,11 +901,11 @@ def _post_segment_factory(cfg, layout: Layout, store: Store, label: str, *,
         day = segment.started_at.date()
         if not dry_run:
             outbox.add(layout.state, segment.path, course_id=course_id, label=label,
-                       day=day.isoformat())
+                       day=day.isoformat(), in_class=in_class)
         if defer:
             return
         try:
-            _upload_recording_file(cfg, store, uploader, segment.path, _recording_tag(cfg, day))
+            _upload_recording_file(cfg, store, uploader, segment.path, day, in_class)
             outbox.remove(layout.state, segment.path)
         except PublicRepoBlocked as exc:
             log.error("%s", exc)
@@ -921,7 +945,7 @@ def _drain_outbox(cfg, layout: Layout, *, dry_run: bool = False) -> tuple[int, i
         if uploader is None:
             continue
         try:
-            _upload_recording_file(cfg, store, uploader, path, _recording_tag(cfg, day))
+            _upload_recording_file(cfg, store, uploader, path, day, bool(it.get("in_class")))
             outbox.remove(layout.state, path)
             ok += 1
         except PublicRepoBlocked as exc:
@@ -960,8 +984,10 @@ def _recover_recordings(cfg, layout: Layout, *, upload: bool, dry_run: bool) -> 
             label = str(j.get("label") or r.leftover.out_dir.name)
             course = _resolve_course(cfg, course_id=str(j.get("course_id") or ""),
                                      label=label, when=r.leftover.started)
+            in_class = bool((j.get("meta") or {}).get("classes"))
             on_done = _post_segment_factory(cfg, layout, store, label, course=course,
-                                            upload=upload, dry_run=dry_run, defer=True)
+                                            upload=upload, dry_run=dry_run, defer=True,
+                                            in_class=in_class)
             seg = r.segment()
             on_done(seg)
             if upload and not dry_run:
@@ -1119,6 +1145,11 @@ def _run_recording_locked(cfg, layout: Layout, label: str, *, minutes: float | N
     out_dir.mkdir(parents=True, exist_ok=True)
 
     rt = realtime.maybe_start(cfg, out_dir, label)
+    # 정규 수업시간 안/밖 판정은 녹화 메타의 수업 목록으로(시간표와 겹치면 안).
+    # 트리거(예약/감지/수동)와 무관하게, 감지 녹화라도 수업시간과 겹치면 수업 녹화.
+    eff_meta = meta if meta is not None else _recording_meta(
+        cfg, label, "manual", course=course, language=language)
+    in_class = bool(getattr(eff_meta, "classes", None))
     session = RecordingSession(
         cfg, layout, label,
         course=course,
@@ -1127,9 +1158,9 @@ def _run_recording_locked(cfg, layout: Layout, label: str, *, minutes: float | N
         realtime_queue=rt.audio_queue if rt else None,
         on_segment_done=_post_segment_factory(cfg, layout, store, label,
                                               upload=upload, dry_run=dry_run,
-                                              language=language, course=course),
-        meta=meta if meta is not None else _recording_meta(
-            cfg, label, "manual", course=course, language=language),
+                                              language=language, course=course,
+                                              in_class=in_class),
+        meta=eff_meta,
     )
 
     if stop_when is not None:
@@ -1430,13 +1461,16 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
         up, day = uploader_for(path)
         if up is None:
             raise G.Blocked("과목을 알 수 없어 올릴 곳이 없습니다([[eclass.course_repos]] 확인)")
+        item = next((i for i in outbox.items(layout.state) if Path(i["path"]) == Path(path)), None)
+        in_class = bool((item or {}).get("in_class"))
         try:
-            _upload_recording_file(cfg, store(), up, path, _recording_tag(cfg, day))
+            _upload_recording_file(cfg, store(), up, path, day, in_class)
         except PublicRepoBlocked as exc:
             raise G.Blocked(str(exc)) from None
         outbox.remove(layout.state, path)
         if dry_run:
-            return {"tag": _recording_tag(cfg, day), "asset": "(dry-run)", "size": path.stat().st_size}
+            return {"tag": _recording_tag(cfg, day, in_class=in_class),
+                    "asset": "(dry-run)", "size": path.stat().st_size}
         return record(sha256_file(path)) or {}
 
     def remote(path: Path, rec: dict) -> bool | None:
@@ -1559,7 +1593,6 @@ def cmd_record_remux(args) -> int:
 def _upload_remuxed(cfg, layout, done, *, dry_run: bool) -> None:
     """녹화 때와 같은 규칙으로 올립니다: 과목을 모르면(course_repos 가 있을 때) 올리지 않음."""
     from . import courses as courses_mod
-    from .release import tag_for
 
     store = _store(layout, "recordings")
     courses = courses_mod.load(cfg)
@@ -1568,10 +1601,10 @@ def _upload_remuxed(cfg, layout, done, *, dry_run: bool) -> None:
         uploader = _uploader(cfg, dry_run=dry_run, course=course, what=r.final.name)
         if uploader is None or not r.final.exists():
             continue
-        tag = tag_for(str(cfg.get("github.tag_prefix_recording", "recordings")),
-                      r.started.date() if r.started else None)
         try:
-            _upload_recording_file(cfg, store, uploader, r.final, tag)
+            _upload_recording_file(cfg, store, uploader, r.final,
+                                   r.started.date() if r.started else None,
+                                   bool(getattr(r, "in_class", False)))
         except PublicRepoBlocked as exc:
             log.error("%s", exc)
         except Exception:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import types
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -321,8 +322,9 @@ def test_public_block_is_off_by_default(tmp_path):
     up = _Up(public=True)
     f = tmp_path / "a.mkv"
     f.write_bytes(b"x")
-    cli._upload_recording_file(_cfg(), cli._store(Layout(tmp_path), "recordings"), up, f, "t")
-    assert up.uploads == ["t"]
+    cli._upload_recording_file(_cfg(), cli._store(Layout(tmp_path), "recordings"), up, f,
+                               date(2026, 11, 29), False)
+    assert up.uploads == ["recordings-2026-11-29"]
 
 
 def test_public_block_when_switched_on(tmp_path):
@@ -334,7 +336,8 @@ def test_public_block_when_switched_on(tmp_path):
     f.write_bytes(b"x")
     with pytest.raises(cli.PublicRepoBlocked):
         cli._upload_recording_file(_cfg({"recording": {"upload": {"block_public": True}}}),
-                                   cli._store(Layout(tmp_path), "recordings"), up, f, "t")
+                                   cli._store(Layout(tmp_path), "recordings"), up, f,
+                                   date(2026, 11, 29), False)
     assert up.uploads == []
 
 

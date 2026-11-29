@@ -166,6 +166,61 @@ def test_outbox_add_is_idempotent_and_remove_works(tmp_path):
     assert [Path(i["path"]).name for i in outbox.items(tmp_path)] == ["b.mkv"]
 
 
+def test_outbox_persists_in_class_flag(tmp_path):
+    """정규 수업시간 내 녹화를 수업 녹화(lecture) 로 올리려면, 재부팅 뒤 올릴 때도
+    그 사실이 남아 있어야 합니다. 올릴 목록(outbox)에 in_class 를 적어 둡니다."""
+    outbox.add(tmp_path, tmp_path / "lec.mkv", in_class=True)
+    outbox.add(tmp_path, tmp_path / "off.mkv")        # 기본 = 시간표 밖
+    got = {Path(i["path"]).name: i.get("in_class") for i in outbox.items(tmp_path)}
+    assert got["lec.mkv"] is True
+    assert got["off.mkv"] is False
+
+
+def test_recording_tag_picks_lecture_prefix_in_class():
+    from datetime import date
+
+    from syncnote import cli
+
+    class _Cfg:
+        def __init__(self, d):
+            self._d = d
+
+        def get(self, k, default=None):
+            return self._d.get(k, default)
+
+    day = date(2026, 11, 29)
+    cfg = _Cfg({})
+    # 기본값: 수업 안 -> lecture-recordings, 수업 밖 -> recordings
+    assert cli._recording_tag(cfg, day, in_class=True) == "lecture-recordings-2026-11-29"
+    assert cli._recording_tag(cfg, day, in_class=False) == "recordings-2026-11-29"
+    # 설정으로 접두사를 바꿀 수 있음
+    cfg2 = _Cfg({"github.tag_prefix_lecture": "lec", "github.tag_prefix_recording": "rec"})
+    assert cli._recording_tag(cfg2, day, in_class=True) == "lec-2026-11-29"
+    assert cli._recording_tag(cfg2, day) == "rec-2026-11-29"
+
+
+def test_remux_marks_in_class_from_meta_classes(tmp_path):
+    from datetime import datetime as _dt
+
+    from syncnote.recorder import remux as RX
+    from syncnote.recorder.meta import ClassMeta, RecordingMeta
+
+    sysw = _wav(tmp_path / "x.system.wav")
+    micw = _wav(tmp_path / "x.mic.wav")
+    base = _dt(2026, 11, 29, 10, 0, 0)
+
+    meta_in = RecordingMeta(label="운동과건강", trigger="schedule",
+                            classes=[ClassMeta(name="운동과건강", start=base, end=base)])
+    p_in = RX.write_pending(tmp_path / "in.mkv", [("system", sysw, 1000.5), ("mic", micw, 1000.7)],
+                            layout="separate", meta=meta_in, started=base)
+    assert RX.remux_one(p_in, mux=_fake_mux([])).in_class is True
+
+    meta_off = RecordingMeta(label="감지_zoom", trigger="watch", classes=[])
+    p_off = RX.write_pending(tmp_path / "off.mkv", [("mic", micw, 1000.7)],
+                             layout="separate", meta=meta_off, started=base)
+    assert RX.remux_one(p_off, mux=_fake_mux([])).in_class is False
+
+
 class _Uploader:
     def __init__(self, fail=False):
         self.fail, self.calls = fail, []
@@ -327,3 +382,46 @@ def test_segment_writes_a_journal_while_recording_and_clears_it_after(tmp_path):
     assert seen and seen[0]["index"] == 3 and seen[0]["label"] == "자료구조"
     assert seen[0]["container"] == "mkv" and seen[0]["stem"].endswith("_part003")
     assert list(out.rglob("*" + RV.JOURNAL)) == []
+
+
+class _FakeUploader2:
+    """upload(tag, prefix) 를 기록하는 가짜 업로더."""
+    def __init__(self):
+        self.calls = []
+
+    def upload(self, path, tag, *, prefix="", **kw):
+        self.calls.append({"tag": tag, "prefix": prefix})
+        return {"assets": [{"name": prefix + Path(path).name}]}
+
+
+class _FakeStore2:
+    def is_uploaded(self, digest):
+        return False
+
+    def mark_uploaded(self, digest, **kw):
+        pass
+
+    def save(self):
+        pass
+
+
+def test_upload_file_derives_tag_and_asset_token_from_one_in_class(tmp_path):
+    """단일 진실원: 태그와 에셋 이름 토큰이 같은 in_class 에서 함께 나와 어긋나지 않는다."""
+    from datetime import date
+
+    from syncnote import cli
+    from syncnote import config as C
+
+    cfg = C.Config(data=C._deep_merge(C.DEFAULTS, {"general": {"machine_label": "pc01"}}))
+    f = tmp_path / "rec.mkv"
+    f.write_bytes(b"x" * 32)
+    up, store = _FakeUploader2(), _FakeStore2()
+    day = date(2026, 11, 29)
+
+    cli._upload_recording_file(cfg, store, up, f, day, True)        # 수업시간 안
+    assert up.calls[-1]["tag"] == "lecture-recordings-2026-11-29"
+    assert up.calls[-1]["prefix"] == "pc01_lecture_"
+
+    cli._upload_recording_file(cfg, store, up, f, day, False)       # 수업시간 밖
+    assert up.calls[-1]["tag"] == "recordings-2026-11-29"
+    assert up.calls[-1]["prefix"] == "pc01_recording_"
