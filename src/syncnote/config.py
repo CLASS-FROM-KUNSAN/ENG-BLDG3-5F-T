@@ -48,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
         # 릴리스는 전부 일 단위(<접두사>-년-월-일). 언제 것인지 이름만 보고 알 수 있게.
         "tag_prefix_eclass": "eclass",
         "tag_prefix_recording": "recordings",
+        "tag_prefix_lecture": "lecture-recordings",
         "draft": False,
         "prerelease": False,
         "split_size_mb": 1900,
