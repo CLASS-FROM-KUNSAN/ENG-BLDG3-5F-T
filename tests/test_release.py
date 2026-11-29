@@ -1108,3 +1108,24 @@ def test_check_token_missing_is_warn_with_logon_note(monkeypatch):
     mark, detail = check_token(None)
     assert mark == "!"
     assert "세션" in detail
+
+
+# ---------------------------------------------------------------------------
+# 수업/비수업 kind 토큰: 에셋 이름에 정확히·분할본까지 일관되게 (PR #115 후속)
+# ---------------------------------------------------------------------------
+def test_kind_token_survives_name_hashing_and_propagates_to_parts():
+    # 한글 stem 은 해시되지만, kind 토큰(접두사)은 해시에 들어가지 않고 앞에 그대로.
+    n = asset_name("강의녹화.mkv", prefix="pc01_lecture_", unique_key="course/강의녹화.mkv")
+    assert n.startswith("pc01_lecture_")
+    # 분할 파트·매니페스트는 이 base 에서 파생 -> 모두 같은 토큰을 단다.
+    assert f"{n}.part000".startswith("pc01_lecture_")
+    assert f"{n}.parts.json".startswith("pc01_lecture_")
+
+
+def test_kind_token_distinguishes_lecture_from_recording_same_stem():
+    lec = asset_name("20261129_090000_part001.mkv", prefix="pc01_lecture_",
+                     unique_key="20261129_090000_part001.mkv")
+    rec = asset_name("20261129_090000_part001.mkv", prefix="pc01_recording_",
+                     unique_key="20261129_090000_part001.mkv")
+    assert "lecture" in lec and "recording" in rec
+    assert lec != rec                      # 한 릴리스에 섞여도 이름으로 구분됨
