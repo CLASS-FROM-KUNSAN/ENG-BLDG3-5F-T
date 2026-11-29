@@ -64,6 +64,7 @@ class Remuxed:
     seconds: float = 0.0
     started: datetime | None = None
     tracks: list[str] = field(default_factory=list)
+    in_class: bool = False                  # 정규 수업시간 안(시간표 수업과 겹침)
 
 
 def remux_one(pending: Path, *, mux: Callable | None = None) -> Remuxed:
@@ -88,9 +89,10 @@ def remux_one(pending: Path, *, mux: Callable | None = None) -> Remuxed:
     starts = [i.started_at for i in inputs if i.started_at]
     seconds = max(0.0, float(d.get("ended_at") or 0) - min(starts)) if starts else 0.0
     started = datetime.fromisoformat(d["started"]) if d.get("started") else None
+    in_class = bool(meta is not None and meta.classes)
     log.info("만들었습니다: %s", final)
     return Remuxed(final, str(d.get("course_id", "")), seconds, started,
-                   [i.name for i in inputs])
+                   [i.name for i in inputs], in_class)
 
 
 def remux_all(root: Path, *, mux: Callable | None = None,
