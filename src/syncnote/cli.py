@@ -205,9 +205,14 @@ def _doctor(args, rep: dict) -> int:
     tools = section("외부 도구")
     try:
         from .recorder.ffmpeg_util import find_ffmpeg, find_ffprobe
+        from .recorder.ffmpeg_util import version as _ffver
 
-        print(f"    [O] ffmpeg           {find_ffmpeg()}")
-        tools.append({"mark": "O", "name": "ffmpeg", "detail": str(find_ffmpeg())})
+        ff = find_ffmpeg()
+        ver = _ffver(ff)
+        # 경로만 보면 PATH 에 걸린 제3자/오래된 ffmpeg(예: DocZoom 2018)를 못 가립니다.
+        suffix = f"  (버전 {ver})" if ver else ""
+        print(f"    [O] ffmpeg           {ff}{suffix}")
+        tools.append({"mark": "O", "name": "ffmpeg", "detail": f"{ff}{suffix}"})
         probe = find_ffprobe()
         print(f"    {'[O]' if probe else '[-]'} ffprobe          {probe or '없음(길이 계산만 영향)'}")
         tools.append({"mark": "O" if probe else "-", "name": "ffprobe",
@@ -303,6 +308,19 @@ def _doctor(args, rep: dict) -> int:
         print(f"    {mark} {name:<16} {where}")
         creds.append({"mark": mark[1], "name": name, "detail": where})
 
+    # github 토큰은 '있다' 로 끝내지 않고 실제로 GitHub 에 물어봅니다.
+    # 존재 != 유효 — 만료된 토큰이 [O] 로 보이면 업로드가 전멸인데도 doctor 가
+    # '모두 정상' 이라고 합니다(실측된 증상). GET /user 한 번.
+    # --json(편집기 폴링)에서는 매번 네트워크를 타지 않도록 건너뜁니다.
+    if not getattr(args, "json", False):
+        from .release import check_token
+
+        tmark, detail = check_token()
+        print(f"    [{tmark}] github 유효성     {detail}")
+        creds.append({"mark": tmark, "name": "github 유효성", "detail": detail})
+        if tmark == "X":
+            ok = False
+
     # 오디오 장치
     if cfg.get("recording.audio.enabled"):
         print("\n  오디오 장치")
@@ -338,6 +356,33 @@ def _doctor(args, rep: dict) -> int:
         except Exception as exc:
             print(f"    [X] {exc}")
             audio.append({"mark": "X", "name": "장치", "detail": str(exc)})
+
+    # 최근 이상(로컬) — 네트워크·토큰 없이 이 PC 로그만 보고 '무슨 일이 있었나'.
+    # incidents 는 '올리기 대기열' 이라 올라가면 비고, 토큰이 죽으면 올리지도 못합니다
+    # (실패를 알리는 그 경로가 실패와 같은 토큰에 묶여 있음). 여기서는 로그 파일과
+    # 합치기 실패 사이드카를 직접 읽어, 접속만 하면(SSH·RDP·현장) 항상 보이게 합니다.
+    # 판정(ok)에는 넣지 않습니다 — 지난 일시적 오류로 doctor 가 거짓 빨강이 되지 않도록.
+    if not getattr(args, "json", False):
+        print("\n  최근 이상(로컬 로그 — 네트워크 불필요)")
+        try:
+            logf = layout.logs / "syncnote.log"
+            errs: list[str] = []
+            if logf.exists():
+                tail = logf.read_text(encoding="utf-8", errors="replace").splitlines()[-800:]
+                errs = [ln for ln in tail if ("[ERROR" in ln or "[WARNING" in ln)]
+            if errs:
+                print(f"    최근 ERROR/WARNING {len(errs)}건 (마지막 8건):")
+                for ln in errs[-8:]:
+                    print("      " + ln[:150])
+            else:
+                print("    최근 ERROR/WARNING 없음")
+            rec = layout.recordings
+            fails = (sorted(rec.rglob("*.muxfail.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+                     if rec.exists() else [])
+            if fails:
+                print(f"    합치기 실패 상세 {len(fails)}건 — 최근: {fails[0]}")
+        except Exception as exc:                 # noqa: BLE001 — 점검이 이걸로 죽지 않게
+            print(f"    (로컬 로그 확인 실패: {exc})")
 
     print("\n" + "=" * 62)
     verdict = "모두 정상입니다." if ok else "위의 [X] 항목을 해결하세요."
