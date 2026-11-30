@@ -167,6 +167,43 @@ def _is_admin() -> bool:
         return False
 
 
+UAC_CANCELLED = 1223           # 사용자가 UAC 창에서 '아니요'(tasks.py 와 같은 값)
+
+
+def _rerun_elevated(*, run: Callable, say: Callable[[str], None]) -> str:
+    """관리자가 아니면 UAC 로 자신을 다시 실행해 설치(tasks 의 승격과 같은 방식).
+
+    setup.bat 은 더블클릭(비관리자)으로 돌고, tasks ensure 는 스스로 UAC 로 승격합니다.
+    vbcable 도 똑같이 승격해야 setup.bat 에서 자동 설치가 됩니다. 승격된 프로세스는
+    '--elevated' 로 돌아 다시 승격하지 않고 바로 설치합니다. 끝난 뒤 장치 유무로 판단.
+    """
+    exe = sys.executable
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    # 승격된 PowerShell: PYTHONPATH 설정 후 venv 파이썬으로 --elevated 재실행.
+    inner = f"$env:PYTHONPATH='{src}'; & '{exe}' -m syncnote.vbcable_fetch --elevated"
+    cmd = ("try { $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
+           "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command','"
+           + inner.replace("'", "''") + "'; exit $p.ExitCode } catch { exit "
+           + str(UAC_CANCELLED) + " }")
+    say("VB-CABLE 설치에 관리자 권한이 필요합니다 — 뜨는 UAC 창에서 '예' 를 누르세요...")
+    try:
+        cp = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd],
+                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                 timeout=600, creationflags=_NO_WINDOW)
+        rc = int(getattr(cp, "returncode", 1) or 0)
+    except Exception as exc:                 # noqa: BLE001 — 승격 실패도 setup 을 막지 않음
+        say(f"관리자 권한으로 다시 실행하지 못했습니다: {exc}\n  {WIN_HINT}")
+        return "skip"
+    if rc == UAC_CANCELLED:
+        say("UAC 에서 취소돼 VB-CABLE 을 설치하지 않았습니다(관리자로 다시 실행하면 설치됩니다).")
+        return "skip"
+    if installed(run=run):
+        say("VB-CABLE 설치 완료('CABLE Output' 장치 생김).")
+        return "installed"
+    say("설치 시도 후에도 'CABLE Output' 이 안 보입니다 — 재부팅 뒤 보이거나 로그를 확인하세요.")
+    return "pending-reboot"
+
+
 def _fetch_verified(work: Path, candidates, download: Callable,
                     say: Callable[[str], None]) -> tuple[Path | None, list[str]]:
     """후보를 앞에서부터 받아 '검증에 성공한 첫 후보'의 setup exe 경로를 돌려줍니다.
@@ -196,7 +233,7 @@ def _fetch_verified(work: Path, candidates, download: Callable,
 
 def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say,
             platform: str = sys.platform, download: Callable = _verified_download,
-            candidates=CANDIDATES) -> str:
+            candidates=CANDIDATES, elevated: bool = False) -> str:
     """없으면 받아서 조용히 설치. 예외를 던지지 않습니다(설치가 안 돼도 setup 을 안 막음).
 
     반환:
@@ -214,8 +251,11 @@ def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say
         say("VB-CABLE 가 이미 설치돼 있습니다('CABLE Output' 장치 있음).")
         return "present"
     if not _is_admin():
-        say("VB-CABLE 설치에는 관리자 권한이 필요합니다 — setup.bat·doctor.bat 을 관리자로 실행하세요.")
-        return "skip"
+        if elevated:
+            # 승격해서 다시 들어왔는데도 관리자가 아니면(승격 실패) 멈춥니다 — 재귀 방지.
+            say("관리자 권한을 얻지 못했습니다 — 설치하지 않았습니다.")
+            return "skip"
+        return _rerun_elevated(run=run, say=say)    # 비관리자: UAC 로 스스로 승격
     work = Path(tempfile.mkdtemp(prefix="vbcable-"))
     try:
         setup, reasons = _fetch_verified(work, candidates, download, say)
@@ -390,6 +430,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--check", action="store_true", help="설치 여부만 확인(설치 안 함)")
     p.add_argument("--pin", nargs="*", metavar="URL",
                    help="서명을 교차검증해 고정할 Candidate 줄을 출력(인자 없으면 현재 후보들)")
+    p.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)  # 내부용: UAC 승격 재실행
     args = p.parse_args(argv)
     if args.check:
         ok = installed()
@@ -397,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
     if args.pin is not None:
         return cmd_pin(args.pin)
-    install()                    # 반환값과 무관하게 0 — 설치 실패가 setup 을 막지 않음
+    install(elevated=args.elevated)   # 반환값과 무관하게 0 — 설치 실패가 setup 을 막지 않음
     return 0
 
 
