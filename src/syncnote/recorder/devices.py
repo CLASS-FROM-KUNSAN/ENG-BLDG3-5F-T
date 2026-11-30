@@ -46,6 +46,23 @@ def is_mix_device(name: str) -> bool:
     return bool(_MIX.search(str(name or "")))
 
 
+# VB-CABLE(가상 오디오 케이블): Alfred 독립 채널이 쓰는 '가짜' 장치입니다. 강의 녹화의
+# '기본 마이크 자동 선택' 에서는 뺍니다 — 비어 있어 무음으로 녹음될 수 있기 때문입니다.
+# 사람이 mic_device 에 직접 'CABLE Output' 을 적으면 그대로 씁니다(그건 본인 선택).
+# 스테레오 믹스와 달리 find_mix_source(함께 남기는 트랙)에는 넣지 않습니다 — 강의 녹화에
+# Alfred 케이블 소리가 새지 않도록.
+_VCABLE = re.compile(r"vb[-\s]?audio|vb[-\s]?cable|cable\s+(?:in|out)put|virtual\s+cable", re.I)
+
+
+def is_virtual_cable(name: str) -> bool:
+    return bool(_VCABLE.search(str(name or "")))
+
+
+def _skip_default_mic(name: str) -> bool:
+    """기본 마이크 자동 선택에서 뺄 장치(스테레오 믹스 + 가상 케이블)."""
+    return is_mix_device(name) or is_virtual_cable(name)
+
+
 # 메인보드 마이크 단자(3.5mm)는 소리 파형만 주고받아 기기 이름을 알 수 없고, Realtek 드라이버가
 # 꽂힌 단자를 '마이크 입력' 으로 바꾸지 못하면 녹음 장치가 '스테레오 믹스' 만 보입니다
 # (강의실 PC 에서 실제로). 그래서 스테레오 믹스는 기본 마이크로 고르지는 않지만, 따로 한 트랙으로
@@ -80,7 +97,7 @@ def mix_only(default_name: str, mic_names: Sequence[str], probes=None) -> bool:
     죽어 있음(probes 를 주면)."""
     if not is_mix_device(default_name):
         return False
-    real = [n for n in mic_names if n and not is_mix_device(n)]
+    real = [n for n in mic_names if n and not _skip_default_mic(n)]
     if not real:
         return True
     if probes:
@@ -235,10 +252,10 @@ def resolve_mic_source(name: str = ""):
         default = sc.default_microphone()
     except Exception:  # noqa: BLE001 — 기본 녹음 장치가 아예 없음
         default = None
-    if default is not None and not is_mix_device(getattr(default, "name", "")):
+    if default is not None and not _skip_default_mic(getattr(default, "name", "")):
         return default
     for mic in sc.all_microphones(include_loopback=False):
-        if not is_mix_device(getattr(mic, "name", "")):
+        if not _skip_default_mic(getattr(mic, "name", "")):
             return mic
     raise NoMicrophone(
         "실제 마이크가 없습니다"
