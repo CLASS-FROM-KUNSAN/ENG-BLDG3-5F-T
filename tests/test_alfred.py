@@ -1,0 +1,79 @@
+"""Alfred 독립 채널: 명령 구성과 설정(순수 로직). 실제 캡처/중계는 실기에서 검증."""
+
+from __future__ import annotations
+
+import pytest
+
+from syncnote import config as C
+from syncnote.alfred import relay as R
+from syncnote.alfred.config import AlfredConfig
+from syncnote.alfred.pipeline import RecordSpec, build_record_cmd, gdigrab_input
+
+
+def _cfg(extra=None):
+    return C.Config(data=C._deep_merge(C.DEFAULTS, extra or {}))
+
+
+# -- 영상 입력 선택 -----------------------------------------------------------
+def test_window_title_wins_over_region():
+    args = gdigrab_input(RecordSpec(audio_device="x", window_title="Alfred", region="0,0,10,10"))
+    assert args[-2:] == ["-i", "title=Alfred"]
+
+
+def test_region_builds_offset_and_size():
+    args = gdigrab_input(RecordSpec(audio_device="x", region="100,200,640,480"))
+    assert "-offset_x" in args and args[args.index("-offset_x") + 1] == "100"
+    assert args[args.index("-video_size") + 1] == "640x480"
+    assert args[-2:] == ["-i", "desktop"]
+
+
+def test_no_source_falls_back_to_full_desktop():
+    args = gdigrab_input(RecordSpec(audio_device="x"))
+    assert args[-2:] == ["-i", "desktop"]
+    assert "-offset_x" not in args
+
+
+def test_bad_region_is_a_clear_error():
+    with pytest.raises(ValueError, match="x,y,w,h"):
+        gdigrab_input(RecordSpec(audio_device="x", region="nope"))
+
+
+# -- 녹화 명령 ---------------------------------------------------------------
+def test_record_cmd_has_video_audio_and_segment():
+    spec = RecordSpec(audio_device="CABLE Output", window_title="Alfred", fps=15, crf=28)
+    cmd = build_record_cmd("ffmpeg", spec, "out_%Y%m%d.mkv", segment_sec=600)
+    assert "gdigrab" in cmd and "title=Alfred" in cmd
+    assert "-f" in cmd and "dshow" in cmd and "audio=CABLE Output" in cmd
+    assert cmd[cmd.index("-map")] == "-map"            # 영상·오디오 둘 다 매핑
+    assert "libx264" in cmd and "aac" in cmd
+    i = cmd.index("segment")
+    assert cmd[i - 1] == "-f"
+    assert cmd[cmd.index("-segment_time") + 1] == "600"
+    assert cmd[-1] == "out_%Y%m%d.mkv"
+
+
+def test_record_cmd_requires_audio_device():
+    with pytest.raises(ValueError, match="audio_device"):
+        build_record_cmd("ffmpeg", RecordSpec(audio_device=""), "o.mkv", segment_sec=60)
+
+
+# -- 중계 명령(강의 /live 와 분리된 mount) ------------------------------------
+def test_relay_cmd_targets_separate_mount_and_vbcable():
+    ac = AlfredConfig.from_cfg(_cfg({"alfred": {"audio_device": "CABLE Output",
+                                                "relay_mount": "/alfred"}}))
+    cmd = R.build_relay_cmd(ac, _cfg(), secret="pw", exe="ffmpeg")
+    joined = " ".join(cmd)
+    assert "audio=CABLE Output" in joined
+    assert joined.rstrip().endswith("/alfred")          # 강의 /live 아님
+    assert "source:pw@" in joined                       # icecast 소스 인증
+    assert "libmp3lame" in cmd
+
+
+# -- 설정 기본값 -------------------------------------------------------------
+def test_config_defaults_and_github_fallback():
+    ac = AlfredConfig.from_cfg(_cfg({"github": {"owner": "o", "repo": "r"}}))
+    assert ac.tag_prefix == "alfred"
+    assert (ac.owner, ac.repo) == ("o", "r")            # alfred.owner/repo 비면 github 로
+    assert ac.relay_mount == "/alfred"
+    ac2 = AlfredConfig.from_cfg(_cfg({"alfred": {"owner": "x", "repo": "y"}}))
+    assert (ac2.owner, ac2.repo) == ("x", "y")          # 전용 레포 우선
