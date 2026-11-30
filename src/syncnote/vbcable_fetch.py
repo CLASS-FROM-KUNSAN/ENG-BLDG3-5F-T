@@ -14,16 +14,27 @@ winget 에 없어서 VB-Audio 공식 zip 을 직접 받습니다(크기·SHA-256
 드라이버 설치라 **관리자 권한**이 필요합니다(설치는 setup.bat 이 관리자로 부릅니다).
 Windows 가 서명을 처음 한 번 확인하는 창이 뜰 수 있고, 가끔 재부팅 뒤에야 장치가 보입니다.
 Windows 가 아니면 설치하지 않고 안내만 합니다.
+
+새 버전을 고정(pin)할 때:
+    python -m syncnote.vbcable_fetch --pin [URL ...]
+받아서 설치 파일의 Authenticode 서명을 교차검증하고, '합격한 것만' 고정할 Candidate(...)
+줄을 출력합니다(서명이 진짜 VB-Audio 가 아니면 출력하지 않음). 런타임 설치는 그 고정된
+SHA-256 만 신뢰합니다 — 서명 검증으로 SHA 를 대체하지 않습니다(다운그레이드 공격 방지).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
+import urllib.request
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -197,15 +208,161 @@ def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say
         shutil.rmtree(work, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# 핀(pin) 만들 때 퍼블리셔 서명 교차검증
+#
+# 런타임 설치는 위에서 SHA-256 하드 게이트(+후보 폴백)로만 합니다 — 오프라인에서도 견고하고,
+# '우리가 검증한 바로 그 바이트' 만 설치합니다(다중에이전트 결론: 서명 검증으로 SHA 를 '대체'
+# 하면 다운그레이드 공격으로 더 위험해짐 — 정품 서명된 구버전 취약 팩이 통과함).
+#
+# 대신 '새 버전의 SHA 를 고정(pin)할 때' 그 바이트가 진짜 VB-Audio 가 서명한 것인지 Authenticode
+# 로 교차검증합니다 — 손으로 잰 해시의 '첫 다운로드를 무조건 믿는(TOFU)' 약점을 없앱니다.
+# 결정 로직(signer_ok)은 순수 함수라 Linux CI 에서 가짜 verifier 로 결정표를 시험합니다.
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class SignatureResult:
+    status: str                 # Get-AuthenticodeSignature 의 Status 열거형 이름(문화 무관): Valid/NotSigned/...
+    signer_org: str             # 서명 인증서 subject 의 O= 값
+    issuer_org: str             # 발급 CA(issuer) 의 O= 값
+    chain_len: int              # 인증서 체인 길이(>1 이어야 self-signed 가 아님)
+    root_trusted: bool          # 체인이 신뢰 루트까지 올라갔는가
+
+
+# 정확히 일치해야 하는 서명자 O=(부분일치 금지 — 동명이인·호모글리프·꼬리문자 우회 방지).
+# 2026-11-30 실측: VBCABLE_Setup_x64.exe = GlobalSign EV, O=BUREL VINCENT Entrepreneur individuel.
+# 미래의 법인명 변경(예: VB-Audio 법인)은 그 '정확한' O= 를 여기에 추가해서만 허용합니다.
+EXPECTED_SIGNER_ORGS = frozenset({"burel vincent entrepreneur individuel"})
+EXPECTED_ISSUER_SUBSTR = "globalsign"    # 발급 CA 조직명에 이 문자열이 있어야(체인 뿌리 확인 보조)
+
+
+def _norm(s: str) -> str:
+    return unicodedata.normalize("NFC", str(s or "")).strip().casefold()
+
+
+def _dn_org(dn: str) -> str:
+    """DN 문자열에서 O= 값. 예: 'CN=x, O=Acme Corp, C=FR' -> 'Acme Corp'."""
+    m = re.search(r'(?:^|,)\s*O=("?)(.*?)\1\s*(?:,|$)', str(dn or ""))
+    return m.group(2).strip() if m else ""
+
+
+def signer_ok(r: SignatureResult) -> bool:
+    """핀 대상 바이트의 서명이 '진짜 VB-Audio' 인지. 모두 AND, fail-closed.
+
+    Status==Valid 만으로는 '아무나 산/훔친 인증서로 서명한 것' 도 통과하므로(필요조건일 뿐),
+    정확한 서명자 O= + 발급 CA + 신뢰 루트 체인(self-signed 아님)을 모두 요구합니다.
+    """
+    return (
+        r.status == "Valid"
+        and r.root_trusted
+        and r.chain_len > 1                                  # self-signed(길이 1) 거부
+        and _norm(r.signer_org) in EXPECTED_SIGNER_ORGS      # 정확히 일치(부분일치 아님)
+        and EXPECTED_ISSUER_SUBSTR in _norm(r.issuer_org)
+    )
+
+
+class WinAuthenticodeVerifier:
+    """Windows 에서 Get-AuthenticodeSignature + X509Chain 으로 서명을 구조화해 돌려줍니다."""
+
+    def verify(self, exe_path: Path, *, run: Callable = subprocess.run) -> SignatureResult:
+        ps = (
+            "$ErrorActionPreference='Stop';"
+            "$s=Get-AuthenticodeSignature -LiteralPath $args[0];"
+            "$c=$s.SignerCertificate;"
+            "$chain=New-Object Security.Cryptography.X509Certificates.X509Chain;"
+            "$built=$false;$len=0;"
+            "if($c){$built=$chain.Build($c);$len=$chain.ChainElements.Count};"
+            "[pscustomobject]@{status=$s.Status.ToString();"
+            "subject=if($c){$c.Subject}else{''};issuer=if($c){$c.Issuer}else{''};"
+            "built=$built;len=$len}|ConvertTo-Json -Compress"
+        )
+        try:
+            proc = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps,
+                        str(exe_path)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60,
+                       creationflags=_NO_WINDOW)
+            data = json.loads((proc.stdout or "").strip() or "{}")
+        except Exception as exc:                 # noqa: BLE001 — 검증 불가 = fail-closed
+            return SignatureResult("UnknownError:" + exc.__class__.__name__, "", "", 0, False)
+        return SignatureResult(
+            status=str(data.get("status", "UnknownError")),
+            signer_org=_dn_org(data.get("subject", "")),
+            issuer_org=_dn_org(data.get("issuer", "")),
+            chain_len=int(data.get("len", 0) or 0),
+            root_trusted=bool(data.get("built", False)),
+        )
+
+
+def _plain_download(url: str, dest: Path, *, timeout: float = 90) -> Path:
+    """핀 만들 때만 쓰는 단순 다운로드(sha 를 아직 모르므로). HTTPS 만 허용."""
+    if not url.lower().startswith("https://"):
+        raise OSError(f"https 가 아닙니다: {url}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "syncnote-setup (VB-CABLE pin)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, dest.open("wb") as fh:  # noqa: S310 (https 강제)
+        shutil.copyfileobj(resp, fh)
+    return dest
+
+
+def verify_url(url: str, *, download: Callable = _plain_download,
+               verifier=None, run: Callable = subprocess.run) -> dict:
+    """url 을 받아 서명을 교차검증하고 pin 값을 돌려줍니다. 서명이 안 맞으면 ok=False.
+
+    반환 {ok, sha256, size, signer, status, reason}. 시스템은 안 건드립니다(임시폴더만).
+    """
+    verifier = verifier or WinAuthenticodeVerifier()
+    work = Path(tempfile.mkdtemp(prefix="vbcable-pin-"))
+    try:
+        zip_path = work / "pack.zip"
+        download(url, zip_path)
+        data = zip_path.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        size = len(data)
+        setup = _extract_setup(zip_path, work / "x")
+        res = verifier.verify(setup, run=run) if hasattr(verifier, "verify") else verifier(setup)
+        ok = signer_ok(res)
+        return {"ok": ok, "sha256": sha, "size": size, "signer": res.signer_org,
+                "status": res.status,
+                "reason": "" if ok else f"서명 불합격(status={res.status}, O={res.signer_org!r})"}
+    except Exception as exc:                     # noqa: BLE001 — 핀 도구, fail-closed
+        return {"ok": False, "sha256": "", "size": 0, "signer": "", "status": "error",
+                "reason": str(exc)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def cmd_pin(urls, *, verifier=None) -> int:
+    """후보(또는 --url)를 받아 서명 검증 후 '고정할 Candidate(...) 줄' 을 출력.
+
+    서명이 VB-Audio 가 아니면 그 줄을 '출력하지 않습니다'(검증 안 된 바이트를 핀하지 않게).
+    """
+    urls = list(urls) or [c.url for c in CANDIDATES]
+    any_ok = False
+    for url in urls:
+        label = url.rstrip("/").split("/")[-1].replace("VBCABLE_Driver_", "").replace(".zip", "")
+        r = verify_url(url, verifier=verifier)
+        if r["ok"]:
+            any_ok = True
+            print(f'# 서명 확인됨: {r["signer"]} (status={r["status"]})')
+            print(f'Candidate("{label}", "{url}",')
+            print(f'          "{r["sha256"]}", {r["size"]}),')
+        else:
+            print(f"# [거부] {url} — {r['reason']}")
+    return 0 if any_ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m syncnote.vbcable_fetch",
                                 description="VB-CABLE 가상 오디오 케이블 설치(Alfred 채널용)")
     p.add_argument("--check", action="store_true", help="설치 여부만 확인(설치 안 함)")
+    p.add_argument("--pin", nargs="*", metavar="URL",
+                   help="서명을 교차검증해 고정할 Candidate 줄을 출력(인자 없으면 현재 후보들)")
     args = p.parse_args(argv)
     if args.check:
         ok = installed()
         print("CABLE Output 있음" if ok else "CABLE Output 없음")
         return 0 if ok else 1
+    if args.pin is not None:
+        return cmd_pin(args.pin)
     install()                    # 반환값과 무관하게 0 — 설치 실패가 setup 을 막지 않음
     return 0
 
