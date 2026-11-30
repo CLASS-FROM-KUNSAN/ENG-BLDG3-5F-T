@@ -445,6 +445,24 @@ DEFAULTS: dict[str, Any] = {
         "upload": "sealed_only",         # off | sealed_only
         "pause_hotkey": "Ctrl+Alt+P",
     },
+    # Alfred 카메라 독립 채널(강의 녹화와 분리). python -m syncnote.alfred
+    "alfred": {
+        "enabled": False,
+        "audio_device": "",              # dshow 오디오 = VB-CABLE Output 이름
+        "window_title": "",              # Alfred 뷰어 창 제목(없으면 region/전체화면)
+        "region": "",                    # "x,y,w,h"
+        "fps": 15,
+        "video_crf": 28,
+        "audio_bitrate_kbps": 128,
+        "segment_minutes": 10,
+        "tag_prefix": "alfred",          # 업로드 릴리스: alfred-YYYY-MM-DD
+        "owner": "",                     # 비우면 github.owner
+        "repo": "",                      # 비우면 github.repo(전용 레포 권장)
+        "relay_enabled": True,
+        "relay_mount": "/alfred",        # icecast mount — 강의 /live 와 분리
+        "relay_bitrate_kbps": 96,
+        "relay_codec": "mp3",            # mp3 | aac
+    },
 }
 
 
