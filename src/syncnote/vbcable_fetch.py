@@ -231,15 +231,61 @@ def _fetch_verified(work: Path, candidates, download: Callable,
     return None, reasons
 
 
+# 드라이버 설치가 녹음을 끊지 않도록: '라이브 오디오 캡처' 를 보는 잠금 파일들.
+# recording.lock = 강의 녹화·중계(cli record/stream 이 _run_recording_locked 로 잡음),
+# alfred.lock = Alfred 녹화·중계(alfred __main__ 가 잡음). 둘 다 recorder.lock 포맷입니다.
+_CAPTURE_LOCKS = ("recording.lock", "alfred.lock")
+_INSTALL_LOCK = "vbcable_install.lock"
+
+
+def _state_dir() -> Path | None:
+    """녹화 잠금이 있는 state 폴더(레코더와 같은 cfg.data_dir 기준). 못 구하면 None.
+
+    vbcable_fetch 는 설정이 조금 틀려도 돌아야 하므로 lenient 로 읽습니다. 아예 못 읽으면
+    None 을 돌려주고, 그러면 아래 게이트는 열린 채로 둡니다 — 그 상태면 녹화도 못 하니까요.
+    """
+    try:
+        from .config import load as _cfg_load
+        from .paths import Layout
+        return Layout(_cfg_load(lenient=True).data_dir).state
+    except Exception:                        # noqa: BLE001 — 설정 못 읽으면 게이트 없이 진행
+        return None
+
+
+def _active_capture(state_dir: Path | None) -> str:
+    """라이브(검증된) 오디오 캡처가 있으면 그 라벨, 없으면 ''.
+
+    updater.recording_now 과 같은 방식으로 '검증된 라이브'(_stale: PID 생존 + 신선도)만
+    봅니다 — stale 이거나 죽은 PID 가 남긴 잠금은 설치를 영원히 막지 않습니다(레드팀이 경고한
+    함정 회피). 참고: 강의 '송출만'(stream start)은 파일 잠금이 없어 여기서는 못 잡으므로,
+    드라이버 설치는 수업 중이 아닐 때 하는 것이 원칙입니다(setup/운영 시점).
+    """
+    if state_dir is None:
+        return ""
+    try:
+        from .recorder import lock as rec_lock
+        sd = Path(state_dir)
+        for name in _CAPTURE_LOCKS:
+            info = rec_lock.read(sd / name)
+            if info is not None and not rec_lock._stale(info):
+                return info.label or name
+    except Exception:                        # noqa: BLE001 — 잠금 확인 실패가 설치를 영원히 막지 않게
+        return ""
+    return ""
+
+
 def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say,
             platform: str = sys.platform, download: Callable = _verified_download,
-            candidates=CANDIDATES, elevated: bool = False) -> str:
+            candidates=CANDIDATES, elevated: bool = False,
+            state_dir: Path | None = None) -> str:
     """없으면 받아서 조용히 설치. 예외를 던지지 않습니다(설치가 안 돼도 setup 을 안 막음).
 
     반환:
       'present'         이미 설치돼 있음
       'installed'       방금 설치해 'CABLE Output' 장치 생김
       'pending-reboot'  설치는 했지만 아직 장치가 안 보임(재부팅 뒤 보일 수 있음)
+      'deferred'        라이브 녹화/중계 중이라 설치를 미룸(드라이버 설치가 녹음을 끊을 수 있어서)
+      'busy'            다른 VB-CABLE 설치가 진행 중(동시 설치 방지)
       'failed-download' 모든 다운로드 후보 실패 — 시스템은 그대로(아무것도 설치/변경 안 함)
       'failed-install'  검증된 파일로 설치를 돌렸으나 설치 프로그램이 실패
       'skip'            Windows 가 아님 / 관리자 아님
@@ -247,39 +293,84 @@ def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say
     if not platform.startswith("win"):
         say(WIN_HINT)
         return "skip"
+    # 확인(CHECK)은 라이브 녹화 중에도 안전합니다(dshow 장치 열거만 — 캡처 핀을 열지 않음).
+    # 그래서 먼저 그대로 확인합니다. 이 단계는 절대 게이트하지 않습니다.
     if installed(run=run, platform=platform):
         say("VB-CABLE 가 이미 설치돼 있습니다('CABLE Output' 장치 있음).")
         return "present"
+    # 여기서부터는 '설치(드라이버)' 경로입니다. 드라이버 설치는 오디오 서비스를 재시작시켜
+    # (엔드포인트 재열거) 진행 중인 강의 녹화·Alfred·중계를 조용히/복구불가하게 끊을 수 있어
+    # (AUDCLNT_E_DEVICE_INVALIDATED), '검증된 라이브 캡처' 가 있으면 미룹니다. UAC 도 띄우지
+    # 않습니다(설치할 게 아니면 권한을 올릴 이유가 없음).
+    busy = _active_capture(state_dir)
+    if busy:
+        say(f"녹화/중계 진행 중('{busy}') — VB-CABLE 설치를 미룹니다. 드라이버 설치가 진행 "
+            "중인 녹음을 끊을 수 있어, 수업이 끝난 뒤 setup.bat/doctor.bat 재실행 시 자동 설치됩니다.")
+        return "deferred"
     if not _is_admin():
         if elevated:
             # 승격해서 다시 들어왔는데도 관리자가 아니면(승격 실패) 멈춥니다 — 재귀 방지.
             say("관리자 권한을 얻지 못했습니다 — 설치하지 않았습니다.")
             return "skip"
         return _rerun_elevated(run=run, say=say)    # 비관리자: UAC 로 스스로 승격
-    work = Path(tempfile.mkdtemp(prefix="vbcable-"))
-    try:
-        setup, reasons = _fetch_verified(work, candidates, download, say)
-        if setup is None:
-            # 모든 후보 실패: 시스템을 전혀 건드리지 않았습니다(임시폴더만 아래 finally 에서 정리).
-            say("VB-CABLE 자동 설치 실패 — 모든 다운로드 후보가 실패했습니다(시스템은 그대로):")
-            for r in reasons:
-                say("  - " + r)
-            say("  " + WIN_HINT)
-            return "failed-download"
-        say("설치 중(조용히) — Windows 가 드라이버 설치를 한 번 물어볼 수 있습니다...")
+    return _do_install(run=run, say=say, platform=platform, download=download,
+                       candidates=candidates, state_dir=state_dir)
+
+
+def _do_install(*, run: Callable, say: Callable[[str], None], platform: str,
+                download: Callable, candidates, state_dir: Path | None) -> str:
+    """관리자 권한에서 실제 다운로드+설치.
+
+    - 동시 설치를 직렬화합니다(여러 스크립트가 겹쳐 돌아도 설치 프로그램은 한 번만).
+    - 설치 '직전' 에 라이브 캡처를 한 번 더 확인합니다(UAC·다운로드 사이에 녹화가 시작됐을 수
+      있음 — TOCTOU). 그 사이 녹화가 시작됐으면 받은 파일을 쓰지 않고 미룹니다.
+    """
+    from contextlib import ExitStack
+
+    from .recorder import lock as rec_lock
+    from .recorder.lock import RecordingBusy
+
+    # hold 는 @contextmanager 라 RecordingBusy 가 __enter__(= enter_context) 에서 납니다.
+    # 그래서 enter_context 를 try 안에서 불러 '다른 설치 진행 중' 을 여기서 잡습니다.
+    stack = ExitStack()
+    if state_dir is not None:
         try:
-            # -i 설치, -h 창 숨김. 드라이버라 관리자 + 서명 확인이 필요할 수 있습니다.
-            run([str(setup), "-i", "-h"], timeout=180, creationflags=_NO_WINDOW)
-        except Exception as exc:             # noqa: BLE001 — 설치 실행 실패도 setup 을 안 막음
-            say(f"VB-CABLE 설치 프로그램 실행 실패: {exc}\n  {WIN_HINT}")
-            return "failed-install"
-        if installed(run=run, platform=platform):
-            say("VB-CABLE 설치 완료('CABLE Output' 장치 생김).")
-            return "installed"
-        say("설치는 했지만 아직 'CABLE Output' 이 안 보입니다 — 재부팅 뒤에 보일 수 있습니다.")
-        return "pending-reboot"
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+            stack.enter_context(
+                rec_lock.hold(Path(state_dir) / _INSTALL_LOCK, "vbcable-install", "vbcable"))
+        except RecordingBusy:
+            say("다른 VB-CABLE 설치가 진행 중입니다 — 이번에는 건너뜁니다.")
+            return "busy"
+    with stack:
+        work = Path(tempfile.mkdtemp(prefix="vbcable-"))
+        try:
+            setup, reasons = _fetch_verified(work, candidates, download, say)
+            if setup is None:
+                # 모든 후보 실패: 시스템을 전혀 건드리지 않았습니다(임시폴더만 아래 finally 에서 정리).
+                say("VB-CABLE 자동 설치 실패 — 모든 다운로드 후보가 실패했습니다(시스템은 그대로):")
+                for r in reasons:
+                    say("  - " + r)
+                say("  " + WIN_HINT)
+                return "failed-download"
+            # TOCTOU: 다운로드 동안 녹화/중계가 시작됐을 수 있으니 설치 직전 다시 확인.
+            busy = _active_capture(state_dir)
+            if busy:
+                say(f"녹화/중계가 시작됨('{busy}') — 받은 설치 파일을 쓰지 않고 미룹니다"
+                    "(다음 실행 때 설치).")
+                return "deferred"
+            say("설치 중(조용히) — Windows 가 드라이버 설치를 한 번 물어볼 수 있습니다...")
+            try:
+                # -i 설치, -h 창 숨김. 드라이버라 관리자 + 서명 확인이 필요할 수 있습니다.
+                run([str(setup), "-i", "-h"], timeout=180, creationflags=_NO_WINDOW)
+            except Exception as exc:         # noqa: BLE001 — 설치 실행 실패도 setup 을 안 막음
+                say(f"VB-CABLE 설치 프로그램 실행 실패: {exc}\n  {WIN_HINT}")
+                return "failed-install"
+            if installed(run=run, platform=platform):
+                say("VB-CABLE 설치 완료('CABLE Output' 장치 생김).")
+                return "installed"
+            say("설치는 했지만 아직 'CABLE Output' 이 안 보입니다 — 재부팅 뒤에 보일 수 있습니다.")
+            return "pending-reboot"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -438,8 +529,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
     if args.pin is not None:
         return cmd_pin(args.pin)
-    install(elevated=args.elevated)   # 반환값과 무관하게 0 — 설치 실패가 setup 을 막지 않음
-    return 0
+    # state 폴더(녹화 잠금 위치)를 레코더와 같은 방식으로 구해, 라이브 녹화/중계 중에는
+    # 드라이버 설치를 미루게 합니다(확인은 그대로 함). 승격된 자식도 main 을 거쳐 여기서
+    # 다시 구하므로 UAC 뒤에 녹화가 시작된 경우도 잡힙니다.
+    install(elevated=args.elevated, state_dir=_state_dir())
+    return 0           # 반환값과 무관하게 0 — 설치 실패가 setup 을 막지 않음
 
 
 if __name__ == "__main__":
