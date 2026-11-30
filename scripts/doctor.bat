@@ -11,6 +11,10 @@ if /i not "%~1"=="--json" (
     echo.
     call "%~dp0_say.bat" doctor_tasks
     "%PY%" -m syncnote tasks ensure
+    REM VB-CABLE (Alfred channel): check and, if missing, install (self-elevates
+    REM via UAC). Idempotent - does nothing once 'CABLE Output' exists. Not with
+    REM --json: the timetable editor parses doctor output.
+    "%PY%" -m syncnote.vbcable_fetch
 )
 echo.
 pause

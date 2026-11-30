@@ -323,3 +323,28 @@ def test_install_uac_cancelled_is_skip(monkeypatch):
     out = V.install(platform="win32", say=lambda *_: None,
                     run=lambda cmd, **k: _cp(rc=V.UAC_CANCELLED))
     assert out == "skip"
+
+
+# ---------------------------------------------------------------------------
+# VB-CABLE 설치 단계는 '사람이 실행하는' 스크립트에만, 스케줄러엔 없어야(UAC 멈춤 방지)
+# ---------------------------------------------------------------------------
+def test_vbcable_install_only_in_interactive_scripts():
+    from pathlib import Path as _P
+    scripts = _P(__file__).resolve().parents[1] / "scripts"
+
+    def txt(n):
+        return (scripts / n).read_text(encoding="ascii")
+
+    # 사람이 더블클릭/직접 실행 -> 설치 단계 있어야
+    for name in ("setup.bat", "doctor.bat", "devices.bat", "audio_check.bat"):
+        assert "vbcable_fetch" in txt(name), f"{name} 에 설치 단계가 없음"
+
+    # 스케줄러/백그라운드 -> 설치(UAC 승격) 있으면 비대화형에서 멈춤 -> 없어야
+    for name in ("record_schedule.bat", "record_watch.bat", "record_guard.bat",
+                 "eclass_sync.bat", "home_backup.bat", "home_prune.bat", "update.bat",
+                 "transcribe_queue.bat", "stream_schedule.bat", "remote_ops.bat"):
+        assert "vbcable_fetch" not in txt(name), f"{name}(스케줄러)에 설치 단계가 있으면 안 됨"
+
+    # doctor/devices 는 편집기가 --json 으로 부름 -> 그때 설치가 돌지 않게 가드 필요
+    for name in ("doctor.bat", "devices.bat"):
+        assert 'not "%~1"=="--json"' in txt(name), f"{name} 에 --json 가드가 없음"
