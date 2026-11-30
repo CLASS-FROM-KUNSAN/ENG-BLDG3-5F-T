@@ -1575,3 +1575,63 @@ enabled = false
 # 올린 지 이 시간(시간, 0 이상)이 지난 것만 지웁니다. 0 = 올리자마자 지울 수 있음
 min_age_hours = 24
 
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# [alfred] — Alfred 카메라 "독립 채널" (강의 녹화와 완전 분리)
+# ───────────────────────────────────────────────────────────────────────────
+# 강의 녹화에 섞지 않고, Alfred 뷰어를 PC 에서 따로 잡아 (1) 전용 릴리스로 올리고
+# (2) icecast 의 다른 mount 로 따로 중계합니다. 휴대폰엔 추가 부하가 없습니다
+# (하던 Alfred 스트리밍 그대로). 실행: python -m syncnote.alfred run|record|relay|upload|doctor
+# 준비: ① PC 에서 Alfred 라이브 뷰 재생(창 제목을 window_title 에)
+#       ② VB-CABLE 설치 → 뷰어 출력을 CABLE Input 으로 → 그 "CABLE Output" 을 audio_device 에
+#       ③ 중계를 쓰면 [stream.icecast] 서버 + secrets set icecast
+[alfred]
+# 켜면 python -m syncnote.alfred 가 Alfred 채널을 다룹니다(강의 녹화와 별개).
+#   true  = 켬 — Alfred 뷰어를 따로 녹화·업로드·중계합니다
+#   false = 끔 — Alfred 채널을 돌리지 않습니다(강의 녹화에는 영향 없음)   [기본]
+enabled = false
+
+# dshow 오디오 입력 = VB-CABLE 의 출력 장치 이름. `ffmpeg -list_devices true -f dshow -i dummy` 로 확인.
+audio_device = ""
+
+# Alfred 뷰어 창 제목(gdigrab -i title=). 있으면 그 창만 잡습니다(권장).
+window_title = ""
+
+# 창 제목이 없을 때 잡을 화면 영역 "x,y,w,h". 이것도 비우면 전체 바탕화면.
+region = ""
+
+# 녹화 프레임레이트(CCTV 영상이라 낮아도 됩니다).
+fps = 15
+
+# 영상 압축 품질(낮을수록 고화질·큰 용량). 28 정도면 CCTV 용으로 충분.
+video_crf = 28
+
+# 녹화 오디오 비트레이트(kbps).
+audio_bitrate_kbps = 128
+
+# 녹화 조각 길이(분). 중간에 꺼져도 직전 조각까지 남습니다.
+segment_minutes = 10
+
+# 업로드 릴리스 태그 접두사 → alfred-YYYY-MM-DD. 강의(recordings/lecture-recordings)와 분리.
+tag_prefix = "alfred"
+
+# 올릴 레포 owner. 비우면 [github] 의 owner 를 씁니다.
+owner = ""
+
+# 올릴 레포 이름. 비우면 [github] 의 repo 를 씁니다(전용 레포를 쓰려면 owner·repo 둘 다 채우세요).
+repo = ""
+
+# 중계(icecast). 강의 /live 와 다른 mount 로 따로 송출.
+#   true  = 켬 — Alfred 오디오를 icecast 의 relay_mount 로 따로 중계합니다   [기본]
+#   false = 끔 — 중계하지 않고 녹화·업로드만 합니다
+relay_enabled = true
+
+# 중계할 icecast mount. 강의 /live 와 반드시 다르게.
+relay_mount = "/alfred"
+
+# 중계 오디오 비트레이트(kbps).
+relay_bitrate_kbps = 96
+
+# 중계 코덱(mp3 | aac).
+relay_codec = "mp3"
