@@ -63,7 +63,9 @@ def test_relay_cmd_targets_separate_mount_and_vbcable():
                                                 "relay_mount": "/alfred"}}))
     cmd = R.build_relay_cmd(ac, _cfg(), secret="pw", exe="ffmpeg")
     joined = " ".join(cmd)
-    assert "audio=CABLE Output" in joined
+    # 입력 형식은 OS 마다 다릅니다(Windows dshow 'audio=CABLE Output' vs Linux pulse
+    # 'CABLE Output'). 장치 이름만 OS 무관하게 확인합니다.
+    assert "CABLE Output" in joined
     assert joined.rstrip().endswith("/alfred")          # 강의 /live 아님
     assert "source:pw@" in joined                       # icecast 소스 인증
     assert "libmp3lame" in cmd
