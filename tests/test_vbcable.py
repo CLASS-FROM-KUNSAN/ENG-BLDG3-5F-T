@@ -78,6 +78,61 @@ def test_install_happy_path_downloads_verifies_and_runs_silent(monkeypatch, tmp_
     assert str(setup_exe) in ran[-1]
 
 
+def test_install_falls_back_to_next_candidate_on_download_failure(monkeypatch, tmp_path):
+    """첫 후보(Pack45) 다운로드/검증이 실패하면 다음 후보(Pack43)로 넘어가 설치한다."""
+    seq = [False, True]
+    monkeypatch.setattr(V, "installed", lambda **k: seq.pop(0))
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    monkeypatch.setattr(V, "_extract_setup", lambda z, i: tmp_path / "VBCABLE_Setup_x64.exe")
+    tried = []
+
+    def flaky_download(dest, *, url, sha256, size):
+        tried.append(url)
+        if "Pack45" in url:
+            raise OSError("SHA-256 이 다릅니다")       # 첫 후보: 검증 실패
+        dest.write_bytes(b"zip")                      # 둘째 후보: 성공
+        return dest
+
+    ran = []
+    out = V.install(platform="win32", say=lambda *_: None,
+                    run=lambda c, **k: ran.append(c) or _cp(), download=flaky_download)
+    assert out == "installed"
+    assert any("Pack45" in u for u in tried) and any("Pack43" in u for u in tried)
+    assert ran                                         # 검증된 둘째 후보로만 설치 1회
+
+
+def test_install_failed_download_leaves_system_untouched(monkeypatch):
+    """모든 후보가 실패하면 설치 프로그램을 '아예 돌리지 않고' failed-download, 시스템 불변."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    tried, ran, msgs = [], [], []
+
+    def always_fail(dest, *, url, sha256, size):
+        tried.append(url)
+        raise OSError("네트워크 끊김")
+
+    out = V.install(platform="win32", say=msgs.append,
+                    run=lambda c, **k: ran.append(c) or _cp(), download=always_fail)
+    assert out == "failed-download"
+    assert len(tried) == len(V.CANDIDATES)             # 모든 후보를 시도
+    assert ran == []                                   # 검증 실패 → 설치 프로그램 실행 안 함(롤백)
+    assert any("시스템은 그대로" in m for m in msgs)
+
+
+def test_install_failed_install_when_setup_exe_errors(monkeypatch, tmp_path):
+    """검증은 됐지만 설치 프로그램 실행이 실패하면 failed-install."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    monkeypatch.setattr(V, "_extract_setup", lambda z, i: tmp_path / "VBCABLE_Setup_x64.exe")
+
+    def boom_run(cmd, **k):
+        raise OSError("설치 실행 실패")
+
+    out = V.install(platform="win32", say=lambda *_: None, run=boom_run,
+                    download=lambda dest, **k: dest.write_bytes(b"z") or dest)
+    assert out == "failed-install"
+
+
 def test_install_pending_reboot_when_device_not_yet_visible(monkeypatch, tmp_path):
     monkeypatch.setattr(V, "installed", lambda **k: False)     # 설치 뒤에도 아직 안 보임
     monkeypatch.setattr(V, "_is_admin", lambda: True)
