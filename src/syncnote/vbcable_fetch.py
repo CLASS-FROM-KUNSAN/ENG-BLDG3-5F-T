@@ -26,15 +26,41 @@ import sys
 import tempfile
 import zipfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
+from .logging_setup import get as get_logger
 from .sox_fetch import download as _verified_download
 
-# VB-Audio 공식 CABLE 드라이버 팩. 2026-11-30 직접 받아 확인한 값(설치는 안 함):
-#   https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip
-VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip"
-VBCABLE_SHA256 = "b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb"
-VBCABLE_SIZE = 1_318_877
+log = get_logger("vbcable")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """검증된 다운로드 후보 하나(주소 + 크기 + SHA-256)."""
+
+    label: str
+    url: str
+    sha256: str
+    size: int
+
+
+# VB-Audio 공식 CABLE 드라이버 팩. winget 에 없어 공식 서버에서 직접 받습니다.
+# 정규화 폴백: 앞에서부터 받아 '크기·SHA-256 이 맞는 첫 후보' 를 씁니다. 하나가 실패(망·끊김·
+# SHA 불일치·URL 이동)하면 다음 후보로 넘어가고, 모두 실패하면 아무것도 설치하지 않고 시스템을
+# 그대로 둡니다(받다 만 파일·임시폴더는 지움). 검증 안 된 파일은 절대 설치하지 않습니다.
+# 값은 2026-11-30 각 zip 을 직접 받아 확인한 것(설치는 안 함).
+CANDIDATES: tuple[Candidate, ...] = (
+    Candidate("Pack45", "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip",
+              "b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb", 1_318_877),
+    Candidate("Pack43", "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip",
+              "66fd0a4d9f4896ff41632b7e3d53892c085c4561f53e8ae8d0f0bc10eedd1cdd", 1_139_147),
+)
+# 이전 이름 호환(테스트·외부 참조)
+VBCABLE_URL = CANDIDATES[0].url
+VBCABLE_SHA256 = CANDIDATES[0].sha256
+VBCABLE_SIZE = CANDIDATES[0].size
+
 SETUP_EXE = "VBCABLE_Setup_x64.exe"
 DEVICE_HINT = "CABLE Output"            # 설치되면 dshow 녹음 장치 목록에 이 이름이 보임
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -96,11 +122,45 @@ def _is_admin() -> bool:
         return False
 
 
-def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say,
-            platform: str = sys.platform, download: Callable = _verified_download) -> str:
-    """없으면 받아서 조용히 설치. 반환: 'present' | 'installed' | 'skip' | 'pending-reboot'.
+def _fetch_verified(work: Path, candidates, download: Callable,
+                    say: Callable[[str], None]) -> tuple[Path | None, list[str]]:
+    """후보를 앞에서부터 받아 '검증에 성공한 첫 후보'의 setup exe 경로를 돌려줍니다.
 
-    예외를 던지지 않습니다(설치가 안 돼도 다른 설정 과정을 막지 않도록) — 실패는 안내로.
+    정규화 폴백/롤백: 한 후보가 실패(망·끊김·크기/SHA 불일치·압축 이상)하면 그 후보가 만든
+    파일을 지우고(롤백) 다음 후보로 넘어갑니다. 전부 실패하면 (None, 사유들). 검증 안 된
+    파일은 절대 넘기지 않습니다.
+    """
+    reasons: list[str] = []
+    zip_path = work / "vbcable.zip"
+    xdir = work / "x"
+    for c in candidates:
+        # 이전 후보의 흔적을 지우고 시작(정규화 — 깨끗한 상태에서 다음 시도)
+        zip_path.unlink(missing_ok=True)
+        shutil.rmtree(xdir, ignore_errors=True)
+        try:
+            say(f"VB-CABLE({c.label})를 VB-Audio 에서 받습니다...")
+            download(zip_path, url=c.url, sha256=c.sha256, size=c.size)
+            return _extract_setup(zip_path, xdir), reasons
+        except Exception as exc:             # noqa: BLE001 — 이 후보만 실패, 다음으로
+            reasons.append(f"{c.label}: {exc}")
+            log.warning("VB-CABLE %s 실패 — 다음 후보로: %s", c.label, exc)
+            zip_path.unlink(missing_ok=True)  # 받다 만 것 정리(롤백)
+            shutil.rmtree(xdir, ignore_errors=True)
+    return None, reasons
+
+
+def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say,
+            platform: str = sys.platform, download: Callable = _verified_download,
+            candidates=CANDIDATES) -> str:
+    """없으면 받아서 조용히 설치. 예외를 던지지 않습니다(설치가 안 돼도 setup 을 안 막음).
+
+    반환:
+      'present'         이미 설치돼 있음
+      'installed'       방금 설치해 'CABLE Output' 장치 생김
+      'pending-reboot'  설치는 했지만 아직 장치가 안 보임(재부팅 뒤 보일 수 있음)
+      'failed-download' 모든 다운로드 후보 실패 — 시스템은 그대로(아무것도 설치/변경 안 함)
+      'failed-install'  검증된 파일로 설치를 돌렸으나 설치 프로그램이 실패
+      'skip'            Windows 가 아님 / 관리자 아님
     """
     if not platform.startswith("win"):
         say(WIN_HINT)
@@ -113,21 +173,26 @@ def install(*, run: Callable = subprocess.run, say: Callable[[str], None] = _say
         return "skip"
     work = Path(tempfile.mkdtemp(prefix="vbcable-"))
     try:
-        say("VB-CABLE(가상 오디오 케이블)를 VB-Audio 에서 받습니다(약 1.3MB)...")
-        zip_path = work / "vbcable.zip"
-        download(zip_path, url=VBCABLE_URL, sha256=VBCABLE_SHA256, size=VBCABLE_SIZE)
-        setup = _extract_setup(zip_path, work / "x")
+        setup, reasons = _fetch_verified(work, candidates, download, say)
+        if setup is None:
+            # 모든 후보 실패: 시스템을 전혀 건드리지 않았습니다(임시폴더만 아래 finally 에서 정리).
+            say("VB-CABLE 자동 설치 실패 — 모든 다운로드 후보가 실패했습니다(시스템은 그대로):")
+            for r in reasons:
+                say("  - " + r)
+            say("  " + WIN_HINT)
+            return "failed-download"
         say("설치 중(조용히) — Windows 가 드라이버 설치를 한 번 물어볼 수 있습니다...")
-        # -i 설치, -h 창 숨김. 드라이버라 관리자 + 서명 확인이 필요할 수 있습니다.
-        run([str(setup), "-i", "-h"], timeout=180, creationflags=_NO_WINDOW)
+        try:
+            # -i 설치, -h 창 숨김. 드라이버라 관리자 + 서명 확인이 필요할 수 있습니다.
+            run([str(setup), "-i", "-h"], timeout=180, creationflags=_NO_WINDOW)
+        except Exception as exc:             # noqa: BLE001 — 설치 실행 실패도 setup 을 안 막음
+            say(f"VB-CABLE 설치 프로그램 실행 실패: {exc}\n  {WIN_HINT}")
+            return "failed-install"
         if installed(run=run, platform=platform):
             say("VB-CABLE 설치 완료('CABLE Output' 장치 생김).")
             return "installed"
         say("설치는 했지만 아직 'CABLE Output' 이 안 보입니다 — 재부팅 뒤에 보일 수 있습니다.")
         return "pending-reboot"
-    except Exception as exc:                 # noqa: BLE001 — 설치 실패가 setup 전체를 막지 않게
-        say(f"VB-CABLE 설치를 끝내지 못했습니다: {exc}\n  {WIN_HINT}")
-        return "skip"
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -138,10 +203,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--check", action="store_true", help="설치 여부만 확인(설치 안 함)")
     args = p.parse_args(argv)
     if args.check:
-        print("CABLE Output 있음" if installed() else "CABLE Output 없음")
-        return 0 if installed() else 1
-    out = install()
-    return 0 if out in ("present", "installed") else 0  # 설치 실패도 setup 을 막지 않음
+        ok = installed()
+        print("CABLE Output 있음" if ok else "CABLE Output 없음")
+        return 0 if ok else 1
+    install()                    # 반환값과 무관하게 0 — 설치 실패가 setup 을 막지 않음
+    return 0
 
 
 if __name__ == "__main__":
