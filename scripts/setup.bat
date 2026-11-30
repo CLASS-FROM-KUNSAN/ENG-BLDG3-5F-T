@@ -85,6 +85,13 @@ REM then the official SourceForge zip (SHA-256 checked).
 if errorlevel 1 (
     call "%~dp0_say.bat" setup_sox_failed
 )
+REM VB-CABLE: virtual audio cable used by the Alfred channel
+REM (python -m syncnote.alfred) to read the viewer's sound as a "mic". Not on
+REM winget, so the official VB-Audio zip is downloaded and installed silently
+REM (SHA-256 checked, with candidate fallback). Skipped if already present;
+REM failure never stops setup (reports only). The recorder does NOT auto-pick
+REM this virtual device as its mic (devices.is_virtual_cable).
+"%PY%" -m syncnote.vbcable_fetch
 REM git and GitHub CLI (gh): required. git = auto-update (git pull origin main);
 REM gh = GitHub issues for failures when no token is stored. Installed with
 REM winget if missing (kept if present).
