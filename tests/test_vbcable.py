@@ -253,3 +253,32 @@ def test_cmd_pin_prints_candidate_only_when_signature_ok(capsys):
     assert rc == 0
     assert "Candidate(" in out and "a" * 64 in out        # 합격한 것만 핀 줄
     assert "[거부]" in out                                  # 불합격은 주석으로만
+
+
+# ---------------------------------------------------------------------------
+# VB-Audio 호스트 허용(실기에서 잡힌 버그: sox 다운로더가 sourceforge 만 허용)
+# ---------------------------------------------------------------------------
+def test_vbaudio_host_allowlist():
+    assert V._vbaudio_host_ok("https://download.vb-audio.com/Download_CABLE/x.zip") is True
+    assert V._vbaudio_host_ok("https://vb-audio.com/Cable/") is True
+    assert V._vbaudio_host_ok("https://sourceforge.net/x") is False   # <- 이게 버그였음
+    assert V._vbaudio_host_ok("http://download.vb-audio.com/x") is False   # https 아님
+    assert V._vbaudio_host_ok("https://evil.example.com/x") is False
+
+
+def test_vbaudio_check_raises_for_other_hosts():
+    with pytest.raises(OSError, match="허용 밖"):
+        V._vbaudio_check("https://sourceforge.net/x")
+
+
+def test_verified_download_uses_vbaudio_opener(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_sox(dest, *, opener, url, sha256, size):
+        seen["opener"] = opener
+        return dest
+
+    monkeypatch.setattr(V, "_sox_download", fake_sox)
+    V._verified_download(tmp_path / "z", url="https://download.vb-audio.com/x.zip",
+                         sha256="s", size=1)
+    assert seen["opener"] is V._vbaudio_open        # sourceforge 전용 opener 가 아니라 vb-audio
