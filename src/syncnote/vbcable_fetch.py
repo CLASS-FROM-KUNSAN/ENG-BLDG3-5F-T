@@ -41,9 +41,43 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .logging_setup import get as get_logger
-from .sox_fetch import download as _verified_download
+from .sox_fetch import download as _sox_download
 
 log = get_logger("vbcable")
+
+# VB-Audio 공식 호스트만 허용합니다(sox_fetch 의 다운로더는 sourceforge 만 허용하므로
+# 그대로 쓰면 vb-audio.com 이 '허용 밖 주소' 로 거부됩니다 — 실기에서 확인된 버그).
+_VBAUDIO_HOSTS = ("download.vb-audio.com", "vb-audio.com")
+
+
+def _vbaudio_host_ok(url: str) -> bool:
+    from urllib.parse import urlsplit
+    u = urlsplit(str(url))
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and (host in _VBAUDIO_HOSTS or host.endswith(".vb-audio.com"))
+
+
+def _vbaudio_check(url: str) -> None:
+    if not _vbaudio_host_ok(url):
+        raise OSError(f"허용 밖 주소로 가려 함: {str(url).split('?')[0]}")
+
+
+class _VbRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _vbaudio_check(newurl)                   # 리다이렉트도 vb-audio 안으로만
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _vbaudio_open(url: str, timeout: float = 60):
+    _vbaudio_check(url)
+    fetch = urllib.request.build_opener(_VbRedirect).open
+    return fetch(urllib.request.Request(url, headers={"User-Agent": "syncnote-setup (VB-CABLE installer)"}),
+                 timeout=timeout)
+
+
+def _verified_download(dest, *, url, sha256, size):
+    """크기·SHA-256 검증 다운로드(sox_fetch) + VB-Audio 호스트 제한."""
+    return _sox_download(dest, opener=_vbaudio_open, url=url, sha256=sha256, size=size)
 
 
 @dataclass(frozen=True)
