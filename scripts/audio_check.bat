@@ -4,5 +4,8 @@ REM (Korean guide: docs/TROUBLESHOOTING.md "audio_check"). Steps 4-5 play
 REM sound on the speakers; pass --no-sound to skip them. Arguments pass through.
 call "%~dp0_common.bat"
 "%PY%" -m syncnote audio-check %*
+REM VB-CABLE (Alfred channel): check and, if missing, install (self-elevates via
+REM UAC). Idempotent - does nothing once 'CABLE Output' already exists.
+"%PY%" -m syncnote.vbcable_fetch
 echo.
 pause
