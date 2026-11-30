@@ -348,3 +348,136 @@ def test_vbcable_install_only_in_interactive_scripts():
     # doctor/devices 는 편집기가 --json 으로 부름 -> 그때 설치가 돌지 않게 가드 필요
     for name in ("doctor.bat", "devices.bat"):
         assert 'not "%~1"=="--json"' in txt(name), f"{name} 에 --json 가드가 없음"
+
+
+# ---------------------------------------------------------------------------
+# 다른 처리 방해 방지: 라이브 녹화/중계 중에는 드라이버 설치를 미룸(확인은 그대로)
+#
+# 드라이버 설치는 오디오 서비스를 재시작시켜(엔드포인트 재열거) 진행 중인 강의 녹화·Alfred·
+# 중계를 조용히 끊을 수 있음(AUDCLNT_E_DEVICE_INVALIDATED). 그래서 '검증된 라이브 캡처'
+# (recording.lock·alfred.lock, PID 생존+신선도)가 있으면 설치/승격을 미룬다. stale·죽은 PID
+# 잠금은 '영원히 skip' 함정이 되므로 막지 않는다.
+# ---------------------------------------------------------------------------
+def _live_lock(state_dir, name="recording.lock", label="수학"):
+    """현재 PID 로 '살아있는' 잠금을 만든다(_stale=False)."""
+    from syncnote.recorder import lock as L
+    state_dir.mkdir(parents=True, exist_ok=True)
+    assert L._try_create(state_dir / name, label, "schedule")
+
+
+def _stale_lock(state_dir, name="recording.lock"):
+    """오래돼 stale 인(죽은) 잠금을 만든다(_stale=True)."""
+    import json
+    import time
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / name).write_text(json.dumps({
+        "pid": 999999, "label": "옛날", "trigger": "schedule",
+        "started_at": time.time() - 10 * 24 * 3600, "create_time": 0.0,
+    }), encoding="utf-8")
+
+
+def test_active_capture_none_state_dir():
+    assert V._active_capture(None) == ""
+
+
+def test_active_capture_sees_live_lock(tmp_path):
+    _live_lock(tmp_path, "recording.lock", label="수학")
+    assert V._active_capture(tmp_path) == "수학"
+
+
+def test_active_capture_sees_live_alfred(tmp_path):
+    _live_lock(tmp_path, "alfred.lock", label="alfred")
+    assert V._active_capture(tmp_path) == "alfred"
+
+
+def test_active_capture_ignores_stale_lock(tmp_path):
+    _stale_lock(tmp_path, "recording.lock")
+    assert V._active_capture(tmp_path) == ""      # stale -> 라이브 아님
+
+
+def test_install_deferred_while_recording(monkeypatch, tmp_path):
+    """라이브 녹화 중이면 설치를 미루고(UAC·다운로드 없음) 'deferred'."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    _live_lock(tmp_path, "recording.lock")
+    ran, dls, msgs = [], [], []
+    out = V.install(platform="win32", say=msgs.append, state_dir=tmp_path,
+                    run=lambda c, **k: ran.append(c) or _cp(),
+                    download=lambda dest, **k: dls.append(dest) or dest)
+    assert out == "deferred"
+    assert ran == [] and dls == []                # 설치 프로그램도, 다운로드도 안 함
+    assert any("미룹니다" in m for m in msgs)
+
+
+def test_install_deferred_while_alfred(monkeypatch, tmp_path):
+    """Alfred 녹화/중계 중에도 설치를 미룬다(alfred.lock)."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    _live_lock(tmp_path, "alfred.lock", label="alfred")
+    out = V.install(platform="win32", say=lambda *_: None, state_dir=tmp_path,
+                    run=lambda c, **k: _cp(), download=lambda dest, **k: dest)
+    assert out == "deferred"
+
+
+def test_install_deferred_does_not_elevate_when_not_admin(monkeypatch, tmp_path):
+    """녹화 중이면 비관리자여도 UAC 승격조차 하지 않는다(설치할 게 아니면 권한 안 올림)."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: False)
+    _live_lock(tmp_path, "recording.lock")
+    ran = []
+    out = V.install(platform="win32", say=lambda *_: None, state_dir=tmp_path,
+                    run=lambda c, **k: ran.append(c) or _cp())
+    assert out == "deferred" and ran == []        # 승격 재실행(powershell RunAs) 안 함
+
+
+def test_install_not_blocked_by_stale_lock(monkeypatch, tmp_path):
+    """stale/죽은 PID 잠금은 설치를 막지 않는다(영원히 skip 되는 함정 회피)."""
+    seq = [False, True]
+    monkeypatch.setattr(V, "installed", lambda **k: seq.pop(0))
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    monkeypatch.setattr(V, "_extract_setup", lambda z, i: tmp_path / "VBCABLE_Setup_x64.exe")
+    _stale_lock(tmp_path, "recording.lock")
+    ran = []
+    out = V.install(platform="win32", say=lambda *_: None, state_dir=tmp_path,
+                    run=lambda c, **k: ran.append(c) or _cp(),
+                    download=lambda dest, **k: dest.write_bytes(b"z") or dest)
+    assert out == "installed" and ran            # 설치 진행됨
+
+
+def test_install_deferred_if_recording_starts_during_download(monkeypatch, tmp_path):
+    """다운로드 동안 녹화가 시작되면(설치 직전 재확인·TOCTOU) 설치하지 않고 deferred."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    monkeypatch.setattr(V, "_extract_setup", lambda z, i: tmp_path / "VBCABLE_Setup_x64.exe")
+    ran = []
+
+    def download_then_record(dest, **k):
+        dest.write_bytes(b"z")
+        _live_lock(tmp_path, "recording.lock")    # 다운로드 끝나는 순간 녹화 시작
+        return dest
+
+    out = V.install(platform="win32", say=lambda *_: None, state_dir=tmp_path,
+                    run=lambda c, **k: ran.append(c) or _cp(),
+                    download=download_then_record)
+    assert out == "deferred"
+    assert ran == []                             # 설치 프로그램은 안 돌았다
+
+
+def test_install_busy_when_another_install_running(monkeypatch, tmp_path):
+    """다른 설치가 vbcable_install.lock 을 쥐고 있으면 busy(동시 설치 직렬화)."""
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: True)
+    _live_lock(tmp_path, V._INSTALL_LOCK, label="vbcable-install")
+    ran = []
+    out = V.install(platform="win32", say=lambda *_: None, state_dir=tmp_path,
+                    run=lambda c, **k: ran.append(c) or _cp(),
+                    download=lambda dest, **k: dest.write_bytes(b"z") or dest)
+    assert out == "busy" and ran == []
+
+
+def test_check_not_gated_while_recording(monkeypatch, tmp_path):
+    """이미 설치돼 있으면 녹화 중이어도 'present'(확인은 게이트 안 함)."""
+    monkeypatch.setattr(V, "installed", lambda **k: True)
+    _live_lock(tmp_path, "recording.lock")
+    out = V.install(platform="win32", say=lambda *_: None, state_dir=tmp_path)
+    assert out == "present"
