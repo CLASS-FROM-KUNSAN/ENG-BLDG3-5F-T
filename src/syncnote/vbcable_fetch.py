@@ -14,6 +14,12 @@ winget 에 없어서 VB-Audio 공식 zip 을 직접 받습니다(크기·SHA-256
 드라이버 설치라 **관리자 권한**이 필요합니다(설치는 setup.bat 이 관리자로 부릅니다).
 Windows 가 서명을 처음 한 번 확인하는 창이 뜰 수 있고, 가끔 재부팅 뒤에야 장치가 보입니다.
 Windows 가 아니면 설치하지 않고 안내만 합니다.
+
+새 버전을 고정(pin)할 때:
+    python -m syncnote.vbcable_fetch --pin [URL ...]
+받아서 설치 파일의 Authenticode 서명을 교차검증하고, '합격한 것만' 고정할 Candidate(...)
+줄을 출력합니다(서명이 진짜 VB-Audio 가 아니면 출력하지 않음). 런타임 설치는 그 고정된
+SHA-256 만 신뢰합니다 — 서명 검증으로 SHA 를 대체하지 않습니다(다운그레이드 공격 방지).
 """
 
 from __future__ import annotations
