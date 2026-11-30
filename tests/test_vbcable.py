@@ -176,3 +176,80 @@ def test_virtual_cable_is_excluded_from_default_mic(name):
 def test_real_mic_is_not_flagged_as_cable():
     assert D.is_virtual_cable("Microphone (Realtek(R) Audio)") is False
     assert D._skip_default_mic("Microphone (Realtek(R) Audio)") is False
+
+
+# ---------------------------------------------------------------------------
+# 핀 타임 서명 교차검증(순수 결정 — Linux CI 에서 가짜 verifier 로)
+# ---------------------------------------------------------------------------
+def _sig(status="Valid", org="BUREL VINCENT Entrepreneur individuel",
+         issuer="GlobalSign nv-sa", chain_len=3, root=True):
+    return V.SignatureResult(status=status, signer_org=org, issuer_org=issuer,
+                             chain_len=chain_len, root_trusted=root)
+
+
+def test_dn_org_parsing():
+    assert V._dn_org("CN=x, O=BUREL VINCENT Entrepreneur individuel, C=FR") == \
+        "BUREL VINCENT Entrepreneur individuel"
+    assert V._dn_org("CN=only") == ""
+
+
+def test_signer_ok_accepts_genuine_vbaudio():
+    assert V.signer_ok(_sig()) is True
+
+
+@pytest.mark.parametrize("bad", [
+    _sig(status="NotTrusted"),                       # 신뢰 안 됨
+    _sig(status="HashMismatch"),                     # 변조
+    _sig(org="ACME CORP"),                           # 다른 퍼블리셔
+    _sig(org="BUREL VINCENT MALICIOUS CORP"),        # 부분일치 우회 시도 → 정확일치라 거부
+    _sig(chain_len=1),                               # self-signed
+    _sig(root=False),                                # 루트 신뢰 안 됨
+    _sig(issuer="Shady CA"),                         # 발급 CA 불일치
+])
+def test_signer_ok_rejects(bad):
+    assert V.signer_ok(bad) is False
+
+
+def _zip_download(url, dest, **k):
+    import zipfile as _z
+    with _z.ZipFile(dest, "w") as z:
+        z.writestr("VBCABLE_Setup_x64.exe", b"MZ fake installer")
+    return dest
+
+
+def test_verify_url_ok_returns_pin_values():
+    r = V.verify_url("https://x/VBCABLE_Driver_Pack99.zip",
+                     download=_zip_download, verifier=lambda setup: _sig())
+    assert r["ok"] is True and len(r["sha256"]) == 64 and r["size"] > 0
+
+
+def test_verify_url_rejects_bad_signature():
+    r = V.verify_url("https://x/p.zip", download=_zip_download,
+                     verifier=lambda setup: _sig(org="ACME CORP"))
+    assert r["ok"] is False and "서명 불합격" in r["reason"]
+
+
+def test_verify_url_requires_https():
+    r = V.verify_url("http://insecure/p.zip", download=V._plain_download,
+                     verifier=lambda setup: _sig())
+    assert r["ok"] is False and "https" in r["reason"].lower()
+
+
+def test_cmd_pin_prints_candidate_only_when_signature_ok(capsys):
+    import syncnote.vbcable_fetch as M
+    # verify_url 을 가로채 ok/거부를 섞어 돌려줌
+    def fake_verify(url, **k):
+        return ({"ok": True, "sha256": "a" * 64, "size": 123, "signer": "BUREL VINCENT",
+                 "status": "Valid", "reason": ""} if "good" in url
+                else {"ok": False, "sha256": "", "size": 0, "signer": "", "status": "x",
+                      "reason": "서명 불합격"})
+    orig = M.verify_url
+    M.verify_url = fake_verify
+    try:
+        rc = M.cmd_pin(["https://x/good.zip", "https://x/bad.zip"])
+    finally:
+        M.verify_url = orig
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Candidate(" in out and "a" * 64 in out        # 합격한 것만 핀 줄
+    assert "[거부]" in out                                  # 불합격은 주석으로만
