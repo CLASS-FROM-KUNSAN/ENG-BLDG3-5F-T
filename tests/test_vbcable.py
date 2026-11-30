@@ -43,11 +43,15 @@ def test_install_present_when_already_there(monkeypatch):
     assert V.install(platform="win32", say=lambda *_: None) == "present"
 
 
-def test_install_needs_admin(monkeypatch):
+def test_install_not_admin_prompts_for_elevation(monkeypatch):
+    # 비관리자면 UAC 승격을 시도합니다. run 을 주입해 '실제 powershell 승격' 이 돌지 않게 하고
+    # (UAC 취소를 흉내), '관리자' 안내가 나오는지만 확인합니다.
     monkeypatch.setattr(V, "installed", lambda **k: False)
     monkeypatch.setattr(V, "_is_admin", lambda: False)
     msgs = []
-    assert V.install(platform="win32", say=msgs.append) == "skip"
+    out = V.install(platform="win32", say=msgs.append,
+                    run=lambda cmd, **k: _cp(rc=V.UAC_CANCELLED))
+    assert out == "skip"
     assert any("관리자" in m for m in msgs)
 
 
@@ -282,3 +286,40 @@ def test_verified_download_uses_vbaudio_opener(monkeypatch, tmp_path):
     V._verified_download(tmp_path / "z", url="https://download.vb-audio.com/x.zip",
                          sha256="s", size=1)
     assert seen["opener"] is V._vbaudio_open        # sourceforge 전용 opener 가 아니라 vb-audio
+
+
+# ---------------------------------------------------------------------------
+# 비관리자면 UAC 로 스스로 승격(setup.bat 더블클릭 = 비관리자에서 설치되게)
+# ---------------------------------------------------------------------------
+def test_install_self_elevates_when_not_admin(monkeypatch):
+    seq = [False, True]                          # 처음 없음 -> 승격 설치 후 있음
+    monkeypatch.setattr(V, "installed", lambda **k: seq.pop(0))
+    monkeypatch.setattr(V, "_is_admin", lambda: False)
+    captured = {}
+
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _cp(rc=0)
+
+    out = V.install(platform="win32", say=lambda *_: None, run=fake_run)
+    assert out == "installed"
+    joined = " ".join(captured["cmd"])
+    assert "RunAs" in joined and "--elevated" in joined   # UAC 승격 재실행
+
+
+def test_install_elevated_flag_does_not_recurse(monkeypatch):
+    # 승격해서 다시 들어왔는데도 admin 이 아니면(승격 실패) 재귀하지 않고 skip
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: False)
+    ran = []
+    out = V.install(platform="win32", say=lambda *_: None, elevated=True,
+                    run=lambda *a, **k: ran.append(a) or _cp())
+    assert out == "skip" and ran == []           # 승격 재실행도 안 함
+
+
+def test_install_uac_cancelled_is_skip(monkeypatch):
+    monkeypatch.setattr(V, "installed", lambda **k: False)
+    monkeypatch.setattr(V, "_is_admin", lambda: False)
+    out = V.install(platform="win32", say=lambda *_: None,
+                    run=lambda cmd, **k: _cp(rc=V.UAC_CANCELLED))
+    assert out == "skip"
