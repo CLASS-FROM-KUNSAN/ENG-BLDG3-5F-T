@@ -85,6 +85,11 @@ REM then the official SourceForge zip (SHA-256 checked).
 if errorlevel 1 (
     call "%~dp0_say.bat" setup_sox_failed
 )
+REM VB-CABLE: Alfred 독립 채널(python -m syncnote.alfred)이 뷰어 소리를 '가짜 마이크' 로
+REM 받는 가상 오디오 케이블. winget 에 없어 VB-Audio 공식 zip 을 받아 조용히 설치합니다
+REM (SHA-256 확인). 이미 있으면 건너뜁니다. 실패해도 설치를 멈추지 않습니다(안내만).
+REM 강의 녹화는 이 가상 장치를 기본 마이크로 고르지 않습니다(devices.is_virtual_cable).
+"%PY%" -m syncnote.vbcable_fetch
 REM git and GitHub CLI (gh): required. git = auto-update (git pull origin main);
 REM gh = GitHub issues for failures when no token is stored. Installed with
 REM winget if missing (kept if present).
