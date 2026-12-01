@@ -357,3 +357,33 @@ def test_setup_bootstraps_python_when_none_found():
     # 부트스트랩 -> 재탐지 -> 그래도 없으면 비로소 안내 후 종료(종전 동작 보존)
     assert s.index("bootstrap_python.ps1") < s.index('call "%~dp0_find_python.bat"')
     assert s.index('call "%~dp0_find_python.bat"') < s.rindex("_no_python.bat")
+
+
+# ---------------------------------------------------------------------------
+# 정규화 복구(Python 삭제 대비): .venv 는 어떤 파이썬에서 '만들어' 집니다. 그 파이썬이
+# 시스템 Python 이고 누가 지우면 .venv 가 못 떠서 _find_python 이 번들 .python 으로
+# 떨어지는데 거긴 의존성이 없어 'python -m syncnote' 가 실패합니다. repair_env.ps1 이
+# 깨진 venv 를 감지해 '번들 .python 에서' 다시 만들고 requirements 를 재설치합니다.
+# ---------------------------------------------------------------------------
+def test_repair_env_rebuilds_venv_from_bundled_runtime():
+    p = SCRIPTS / "repair_env.ps1"
+    assert p.exists(), "repair_env.ps1 이 없습니다"
+    raw = p.read_bytes()
+    assert all(b < 128 for b in raw), "repair_env.ps1 은 ASCII (비ASCII 면 BOM 필요)"
+    t = raw.decode("ascii")
+    assert "-m venv" in t and r".python\python\python.exe" in t, \
+        "번들 .python 으로 venv 를 다시 만들어야(시스템 Python 의존 제거)"
+    assert "pip install -r" in t, "requirements 를 재설치해야"
+    assert "bootstrap_python.ps1" in t, "번들이 없으면 먼저 provision 해야"
+    assert "Mutex" in t, "동시 호출(로그온 작업들)을 직렬화해야"
+    assert "RunAs" in t, "Program Files 를 못 쓰면 UAC 로 자가 승격해야"
+    # 건강하면 아무것도 안 함(복구는 깨졌을 때만)
+    assert "import " in t and "LASTEXITCODE" in t, "venv 건강검사(healthy 면 no-op)"
+
+
+def test_common_bat_self_heals_a_broken_venv():
+    c = read("_common.bat")
+    assert "repair_env.ps1" in c, "_common.bat 이 깨진 venv 를 복구해야"
+    # 트리거: 번들이 있고 PY 가 venv 가 아닐 때(=venv 못 씀)만, 그 뒤 다시 탐지
+    assert r".python\python\python.exe" in c and r".venv\Scripts\python.exe" in c
+    assert c.index("repair_env.ps1") < c.rindex('call "%~dp0_find_python.bat"')
