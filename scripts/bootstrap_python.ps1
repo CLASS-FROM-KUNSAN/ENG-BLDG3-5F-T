@@ -1,0 +1,88 @@
+# =====================================================================
+#  bootstrap_python.ps1 - Provision a self-contained Python into <repo>\.python
+#  when the PC has NO Python installed. No administrator rights and no
+#  pre-installed Python are needed: it downloads a PINNED python-build-standalone
+#  (install_only) build, verifies its SHA-256 (fail-closed), and extracts it with
+#  the bundled tar.exe. After this, scripts\_find_python.bat picks up
+#  <repo>\.python\python\python.exe as a last-resort interpreter, so every app
+#  (python -m syncnote ...) runs the same way as on a PC that has Python.
+#
+#  Called by setup.bat ONLY when _find_python.bat found no usable Python.
+#  Idempotent: if .python already runs, it does nothing. The runtime is never
+#  committed (.gitignore: .python/).
+#
+#  Safety mirrors syncnote.vbcable_fetch / sox_fetch: a pinned URL + SHA-256 hard
+#  gate + an https host allowlist. ASCII only (no BOM needed; see tests/test_scripts.py).
+# =====================================================================
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)][string]$Repo)
+
+$ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 may default to TLS 1.0/1.1; GitHub needs TLS 1.2+.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+
+# --- Pinned runtime: python-build-standalone 20261124 / CPython 3.12.16 (x86_64) ---
+# To bump: pick a release asset and record its SHA-256 from the release SHA256SUMS.
+$Version    = '3.12.16'
+$Url        = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16+20261124-x86_64-pc-windows-msvc-install_only.tar.gz'
+$Sha256     = '8152ff5b6c6c044ddbbaa3531dda59cb9ce5bd6cb670d4c9ac2e3ab91afa8778'
+$AllowHosts = @('github.com', 'objects.githubusercontent.com', 'codeload.github.com')
+
+$dest = Join-Path $Repo '.python'
+$exe  = Join-Path $dest 'python\python.exe'
+
+function Say($m) { Write-Output ('[bootstrap-python] ' + $m) }
+
+# 0) Already provisioned and runnable? Then stop (idempotent).
+if (Test-Path $exe) {
+    & $exe -c 'import sys' 2>$null
+    if ($LASTEXITCODE -eq 0) { Say ('already present: ' + $exe); exit 0 }
+}
+
+# Host allowlist (defence in depth; the SHA-256 pin is the real gate).
+$u = [Uri]$Url
+if ($u.Scheme -ne 'https' -or ($AllowHosts -notcontains $u.Host)) {
+    Say ('blocked host (not on allowlist): ' + $u.Host); exit 3
+}
+if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
+    Say 'tar.exe not found (needs Windows 10 1803 or newer)'; exit 5
+}
+
+$work = Join-Path $env:TEMP ('sn-pybootstrap-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+try {
+    $arc = Join-Path $work 'runtime.tar.gz'
+    Say ('downloading CPython ' + $Version + ' (no admin, no system Python needed) ...')
+    $prev = $ProgressPreference
+    try { $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri $Url -OutFile $arc -UseBasicParsing }
+    finally { $ProgressPreference = $prev }
+
+    $got = (Get-FileHash -LiteralPath $arc -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $Sha256) { Say ('SHA-256 mismatch - not installing (got ' + $got + ')'); exit 4 }
+    Say 'SHA-256 verified; extracting ...'
+
+    $stage = Join-Path $work 'x'
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    & tar -xf "$arc" -C "$stage"
+    if ($LASTEXITCODE -ne 0) { Say 'tar extract failed'; exit 6 }
+
+    # install_only layout: <stage>\python\python.exe
+    $srcDir = Join-Path $stage 'python'
+    if (-not (Test-Path (Join-Path $srcDir 'python.exe'))) { Say 'archive layout unexpected'; exit 7 }
+
+    if (Test-Path $dest) { Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+    Move-Item -LiteralPath $srcDir -Destination (Join-Path $dest 'python')
+
+    & $exe -c 'import sys,ssl,sqlite3,ctypes,venv,zlib; assert sys.version_info[:2] >= (3, 10)'
+    if ($LASTEXITCODE -ne 0) { Say 'bundled runtime failed to run'; exit 8 }
+    Say ('ready: ' + $exe)
+    exit 0
+}
+catch {
+    Say ('failed: ' + $_.Exception.Message)
+    exit 9
+}
+finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
