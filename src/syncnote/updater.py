@@ -59,8 +59,33 @@ def _git_env() -> dict:
     return env
 
 
+# 자동 업데이트에 쓰는 git 실행 파일. 기본은 PATH 의 "git". git 이 지워졌으면
+# resolve_git() 이 조용히 복구한 MinGit 경로로 바꿉니다(git_fetch).
+_GIT_EXE = "git"
+
+
+def resolve_git(repo: Path, *, data_dir: Path | None = None) -> str:
+    """쓸 수 있는 git 을 찾고(없으면 조용히 MinGit 으로 복구) _GIT_EXE 에 심습니다.
+
+    교실 PC 는 git pull 로 스스로 업데이트하므로 git 이 사라지면 업데이트가 멈춥니다. 그때
+    관리자 권한·창 없이 공식 MinGit(설치 불필요)을 쓸 수 있는 폴더(data_dir/tools)에 받아
+    그걸로 돕니다. 복구 실패해도 "git" 을 그대로 두어 호출부를 세우지 않습니다.
+    """
+    global _GIT_EXE
+    try:
+        from . import git_fetch
+
+        exe = git_fetch.ensure_git(data_dir=data_dir, root=repo,
+                                   say=lambda m: log.info("git 복구: %s", m))
+    except Exception as exc:                 # noqa: BLE001 — 복구 실패로 업데이트를 세우지 않음
+        log.warning("git 복구 중 오류: %s", exc)
+        exe = None
+    _GIT_EXE = exe or "git"
+    return _GIT_EXE
+
+
 def git(repo: Path, *args: str, timeout: float = 180) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+    return subprocess.run([_GIT_EXE, "-C", str(repo), *args], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout, env=_git_env(),
                           stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
 
@@ -121,6 +146,8 @@ def _update(repo, state_dir, remote, branch, install_requirements, restart_tasks
         busy = recording_now(state_dir)
         if busy:
             return Result("skipped", f"녹화 중이라 다음에 합니다('{busy}')")
+    # git 이 지워졌으면 조용히 복구(MinGit)해서 그걸로 돕니다 — 자동 업데이트가 멈추지 않게.
+    resolve_git(repo, data_dir=(Path(state_dir).parent if state_dir is not None else None))
     old = _head(repo)
     fetch = git(repo, "fetch", "--quiet", remote, branch)
     if fetch.returncode != 0:
