@@ -153,6 +153,9 @@ activemq-data/
 .env
 .envrc
 .venv
+# Self-contained Python runtime provisioned by scripts/bootstrap_python.ps1
+# (python-build-standalone) when a classroom PC has no Python installed.
+.python/
 env/
 venv/
 ENV/
