@@ -30,6 +30,7 @@
 @if not defined PYBASE call :try "py -3" py -3
 @if not defined PYBASE call :try "python3" python3
 @if not defined PYBASE call :try "py" py
+@if not defined PYBASE if exist "%REPO%\.python\python\python.exe" call :try "bundled" "%REPO%\.python\python\python.exe"
 @set "PY="
 @set "PYCHECK="
 @if exist "%REPO%\.venv\Scripts\python.exe" call :check "%REPO%\.venv\Scripts\python.exe"

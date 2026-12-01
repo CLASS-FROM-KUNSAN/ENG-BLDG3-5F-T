@@ -321,3 +321,39 @@ def test_hidden_vbs_is_ascii_with_clean_line_ends():
     raw = (SCRIPTS / "hidden.vbs").read_bytes()
     assert all(b < 128 for b in raw), "hidden.vbs 는 ASCII 만"
     assert raw.replace(b"\r\n", b"").count(b"\r") == 0, "줄 중간에 CR 이 있음"
+
+
+# ---------------------------------------------------------------------------
+# Python 이 깔려 있지 않은 PC 도 동작: bootstrap_python.ps1 이 설치 없이 쓰는 전용
+# 런타임(.python)을 핀된 주소에서 받고(SHA-256 검증), _find_python.bat 이 그것을
+# '마지막 후보' 로 고릅니다. setup.bat 은 시스템 Python 이 없으면 포기하기 전에 먼저
+# 부트스트랩합니다. (ENG 처럼 Python 조차 없는 교실 PC 대응)
+# ---------------------------------------------------------------------------
+def test_find_python_falls_back_to_bundled_runtime():
+    raw = (SCRIPTS / "_find_python.bat").read_bytes()
+    assert all(b < 128 for b in raw), "_find_python.bat 은 ASCII 만"
+    text = raw.decode("ascii")
+    assert r".python\python\python.exe" in text, "번들 런타임(.python)을 후보로 넣어야 합니다"
+    # 번들은 '마지막 수단' — 시스템 py 후보 뒤라야 기존(파이썬 있는) PC 동작이 안 바뀝니다
+    assert text.index('call :try "py" py') < text.index('call :try "bundled"')
+
+
+def test_bootstrap_python_script_is_pinned_and_verified():
+    p = SCRIPTS / "bootstrap_python.ps1"
+    assert p.exists(), "bootstrap_python.ps1 이 없습니다"
+    raw = p.read_bytes()
+    assert all(b < 128 for b in raw), "bootstrap_python.ps1 은 ASCII (비ASCII 면 BOM 필요)"
+    t = raw.decode("ascii")
+    assert re.search(r"https://github\.com/\S+\.tar\.gz", t), "핀된 https 다운로드 URL 이 있어야"
+    assert re.search(r"\b[0-9a-f]{64}\b", t), "SHA-256 핀 값이 있어야"
+    assert "Get-FileHash" in t and "-ne $Sha256" in t, "받은 파일 SHA-256 검증(불일치면 설치 안 함)"
+    assert "AllowHosts" in t, "호스트 허용목록(방어심층)"
+    assert "tar -xf" in t, "윈도우 기본 tar.exe 로 추출"
+
+
+def test_setup_bootstraps_python_when_none_found():
+    s = read("setup.bat")
+    assert "bootstrap_python.ps1" in s, "setup.bat 이 Python 없을 때 부트스트랩을 불러야"
+    # 부트스트랩 -> 재탐지 -> 그래도 없으면 비로소 안내 후 종료(종전 동작 보존)
+    assert s.index("bootstrap_python.ps1") < s.index('call "%~dp0_find_python.bat"')
+    assert s.index('call "%~dp0_find_python.bat"') < s.rindex("_no_python.bat")
