@@ -12,6 +12,13 @@ call "%~dp0_say.bat" setup_title
 
 REM _common.bat already picked Python by "it really runs" (not by where/PATH:
 REM the Microsoft Store alias python.exe passes that check but does not run).
+REM No system Python: provision a self-contained runtime into .python (no admin,
+REM no pre-installed Python) then look again (docs/SETUP.md "Python launch rule").
+if not defined PYBASE (
+    call "%~dp0_say.bat" setup_python_bootstrap
+    "%SN_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap_python.ps1" -Repo "%REPO%"
+    call "%~dp0_find_python.bat"
+)
 if not defined PYBASE (
     call "%~dp0_no_python.bat"
     pause & exit /b 1
