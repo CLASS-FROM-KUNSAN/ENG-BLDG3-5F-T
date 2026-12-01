@@ -66,3 +66,14 @@ set "PSModulePath="
 "%SN_PS%" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0exec_policy.ps1" %SN_PS_SHOW% <nul 2>nul
 set "PSModulePath=%SN_PSMP%"
 set "SN_PSMP="
+
+REM Self-heal: if _find_python could not use the .venv (PY is not the venv
+REM python) but a bundled runtime exists, the venv is broken or missing - e.g.
+REM the system Python it was built from was uninstalled. Rebuild it from the
+REM bundled runtime (repair_env.ps1 is a no-op when the venv is healthy), then
+REM look again. docs/SETUP.md "Python launch rule".
+if exist "%REPO%\.python\python\python.exe" if /i not "%PY%"=="%REPO%\.venv\Scripts\python.exe" (
+    "%SN_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0repair_env.ps1" -Repo "%REPO%"
+    call "%~dp0_find_python.bat"
+    if not defined PY set "PY=%~dp0_no_python.bat"
+)
