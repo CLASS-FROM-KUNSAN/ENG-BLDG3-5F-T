@@ -1418,6 +1418,19 @@ def _file_origin(layout: Layout, path: Path) -> tuple[str, str, object]:
     return course_id, label, day
 
 
+def _split_manifest_name(asset_name: str) -> str | None:
+    """분할 업로드의 파트 이름(….partNNN)이면 매니페스트(.parts.json) 이름을, 아니면 None.
+
+    분할은 1-기반 .part001..partNNN 이고(release.split_file), 매니페스트는 모든 파트
+    **뒤에 마지막으로** 올라가므로(release.upload) 그 존재가 '업로드 완료' 신호입니다.
+    (과거 버그: .part000 으로 검사해 분기에 영영 못 들어가 큰 파일이 매일 재업로드됨.)
+    """
+    base, sep, tail = asset_name.rpartition(".part")
+    if sep and len(tail) == 3 and tail.isdigit():
+        return base + ".parts.json"
+    return None
+
+
 def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
     """녹화 지킴이가 쓰는 실제 동작들(복구·검사·업로드·릴리스 확인)."""
     from .recorder import guard as G
@@ -1490,9 +1503,9 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
             asset = up.find_asset(rec["tag"], rec["asset"])
             if asset is None:
                 return False
-            name = str(rec["asset"])
-            if name.endswith(".part000"):                 # 나눠 올린 큰 파일: 복원 정보까지 있어야
-                return up.find_asset(rec["tag"], name[: -len(".part000")] + ".parts.json") is not None
+            manifest = _split_manifest_name(str(rec["asset"]))
+            if manifest is not None:        # 나눠 올린 큰 파일: 매니페스트(마지막 업로드)까지 있어야 완료
+                return up.find_asset(rec["tag"], manifest) is not None
             return int(asset.get("size", -1)) == Path(path).stat().st_size
         except ReleaseError as exc:
             log.info("릴리스 확인 실패(나중에 다시): %s", exc)
