@@ -82,6 +82,32 @@ def test_linux_backend_whole_display_when_no_region():
     assert "-video_size" not in cmd                     # 영역 없으면 디스플레이 전체
 
 
+# -- Google 로그인 세션(웹뷰어) 명령 — Alfred 클라우드 녹화 -------------------
+def test_cli_has_session_subcommands():
+    from syncnote.alfred.__main__ import build_parser
+    p = build_parser()
+    for cmd in ("login", "view", "session-secret"):
+        ns = p.parse_args([cmd])
+        assert hasattr(ns, "func")
+
+
+def test_session_to_secret_writes_base64(tmp_path):
+    import base64
+
+    from syncnote.alfred import viewer
+    st = tmp_path / "alfred_session.json"
+    st.write_text('{"cookies":[]}', encoding="utf-8")
+    viewer.session_to_secret(state_path=st, do_set=False)      # 파일로만(gh 안 부름)
+    b64 = (tmp_path / "alfred_session.json.b64").read_text(encoding="ascii")
+    assert base64.b64decode(b64) == st.read_bytes()            # 왕복 일치
+
+
+def test_session_to_secret_requires_a_saved_session(tmp_path):
+    from syncnote.alfred import viewer
+    with pytest.raises(FileNotFoundError):
+        viewer.session_to_secret(state_path=tmp_path / "nope.json", do_set=False)
+
+
 # -- 중계 명령(강의 /live 와 분리된 mount) ------------------------------------
 def test_relay_cmd_targets_separate_mount_and_vbcable():
     ac = AlfredConfig.from_cfg(_cfg({"alfred": {"audio_device": "CABLE Output",
