@@ -22,8 +22,9 @@ from ..logging_setup import get as get_logger
 
 log = get_logger("alfred.viewer")
 
-# Alfred 웹뷰어. 로그인하면 카메라 목록·라이브뷰가 나옵니다. 필요 시 alfred.viewer_url 로 덮어씀.
-DEFAULT_URL = "https://app.alfred.camera/"
+# Alfred 웹뷰어(라이브뷰). 로그인 안 돼 있으면 로그인으로 리다이렉트됨. 필요 시 alfred.viewer_url
+# 또는 --url 로 덮어씁니다. (홈페이지 alfred.camera 가 이 경로를 웹뷰어로 가리킵니다.)
+DEFAULT_URL = "https://alfred.camera/webapp/viewer/"
 SECRET_NAME = "ALFRED_SESSION_B64"
 # CI(헤드리스+WebRTC)용 크로미움 인자: 자동재생 허용·GPU 없는 러너 대응.
 CI_ARGS = [
