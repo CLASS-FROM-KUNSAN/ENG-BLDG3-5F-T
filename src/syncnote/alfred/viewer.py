@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -63,6 +64,40 @@ def chrome_user_data_dir() -> Path:
     return Path(local) / "Google" / "Chrome" / "User Data"
 
 
+def _safe_copy(src: Path, dst: Path) -> None:
+    if not src.exists():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(src, dst)
+    except (PermissionError, OSError):
+        try:                                # 잠긴 SQLite 도 대개 공유읽기로 복사됨
+            with src.open("rb") as fi, dst.open("wb") as fo:
+                shutil.copyfileobj(fi, fo)
+        except OSError as exc:
+            log.warning("프로필 파일 복사 실패(건너뜀): %s (%s)", src.name, exc)
+
+
+def copy_chrome_profile(user_data: Path, profile: str, dest_user_data: Path) -> None:
+    """실행 중인 Chrome 의 프로필을 임시 User Data 로 복사(잠금 회피). 세션에 필요한 파일만.
+
+    쿠키 복호화 키(Local State)는 같은 Windows 사용자면 DPAPI 로 사본에서도 풀립니다. 그래서
+    Chrome 을 닫지 않고도 로그인된 쿠키/로컬스토리지를 그대로 쓸 수 있습니다.
+    """
+    dest_user_data.mkdir(parents=True, exist_ok=True)
+    _safe_copy(user_data / "Local State", dest_user_data / "Local State")
+    sp = user_data / profile
+    dp = dest_user_data / profile
+    for rel in ("Preferences", "Secure Preferences",
+                "Cookies", "Cookies-journal",
+                "Network/Cookies", "Network/Cookies-journal"):
+        _safe_copy(sp / rel, dp / rel)
+    for sub in ("Local Storage", "Session Storage", "IndexedDB"):
+        if (sp / sub).exists():
+            shutil.copytree(sp / sub, dp / sub, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("LOCK"))
+
+
 # 세션에 담을 도메인 — Alfred 만. 실제 Chrome 프로필을 쓰면 storage_state 가 '모든 사이트' 쿠키를
 # 담으므로(은행·구글 등), Alfred 관련만 남겨 시크릿에 올립니다(프라이버시).
 SESSION_DOMAINS = ("alfred.camera",)
@@ -89,14 +124,21 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
     OAuth 없이 라이브뷰가 바로 뜨고, 그 쿠키/스토리지를 세션으로 저장합니다.
     **주의: 이 경우 Chrome 을 완전히 닫고 실행하세요(프로필 잠금).**
 
+    use_real_chrome=True 면 Chrome 을 닫을 필요 없이, 평소 프로필을 **임시 폴더로 복사**해 그
+    사본으로 엽니다(실행 중 Chrome 이 프로필을 잠그므로). 사본은 끝나고 지웁니다.
     use_real_chrome=False 면 전용 프로필에서 직접 로그인(대개 Google 이 막음 — 되면 좋고).
     wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
     """
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
+    copy_dir = None
     if use_real_chrome:
-        udd = chrome_user_data_dir()
-        profile = udd                       # 평소 Chrome User Data (서브프로필은 아래 arg 로 선택)
+        copy_dir = state_path.parent / "alfred_chrome_copy"
+        shutil.rmtree(copy_dir, ignore_errors=True)
+        print("[alfred] 실행 중인 Chrome 을 닫지 않도록 프로필을 임시 복사합니다(쿠키 복호화는 같은 "
+              "사용자라 가능)...")
+        copy_chrome_profile(chrome_user_data_dir(), chrome_profile, copy_dir)
+        profile = copy_dir
         prof_args = [f"--profile-directory={chrome_profile}"]
     else:
         profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"
@@ -109,34 +151,38 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
         "ignore_default_args": ["--enable-automation"],
         "args": ["--disable-blink-features=AutomationControlled", "--start-maximized", *prof_args],
     }
-    with _sync_playwright() as pw:
-        try:
-            ctx = pw.chromium.launch_persistent_context(channel=channel, **launch)
-        except Exception as exc:            # noqa: BLE001 — Chrome 없으면 번들로
-            if use_real_chrome:
-                raise                       # 실프로필엔 번들 폴백이 의미 없음(Chrome 종료 후 재시도)
-            log.warning("진짜 Chrome(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
-                        "(Google 로그인이 막힐 수 있음): %s", channel, exc)
-            ctx = pw.chromium.launch_persistent_context(**launch)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(url, wait_until="domcontentloaded")
-        if use_real_chrome:
-            print("\n[alfred] 당신의 Chrome 프로필로 열었습니다(이미 로그인돼 있으면 로그인 불필요).")
-            print("[alfred] 카메라 **라이브뷰**가 보이는지 확인하세요(안 보이면 거기서 라이브뷰로 이동).")
-        else:
-            print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
-        if wait:
-            print(f"[alfred] {int(wait)}초 뒤 세션을 저장합니다...")
-            time.sleep(float(wait))
-        else:
+    filtered: dict = {"cookies": [], "origins": []}
+    try:
+        with _sync_playwright() as pw:
             try:
-                input("[alfred] 다 됐으면 이 터미널에서 Enter 를 누르세요... ")
-            except EOFError:
-                time.sleep(60)              # 무인(파이프) 이면 60초 뒤 저장
-        full = ctx.storage_state()
-        filtered = _filter_state(full)
-        state_path.write_text(json.dumps(filtered), encoding="utf-8")
-        ctx.close()
+                ctx = pw.chromium.launch_persistent_context(channel=channel, **launch)
+            except Exception as exc:            # noqa: BLE001 — Chrome 없으면 번들로
+                if use_real_chrome:
+                    raise                       # 사본엔 번들 폴백이 의미 없음(복사/경로 문제면 재시도)
+                log.warning("진짜 Chrome(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
+                            "(Google 로그인이 막힐 수 있음): %s", channel, exc)
+                ctx = pw.chromium.launch_persistent_context(**launch)
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(url, wait_until="domcontentloaded")
+            if use_real_chrome:
+                print("\n[alfred] 당신의 Chrome 프로필(사본)로 열었습니다 — 이미 로그인돼 있으면 로그인 불필요.")
+                print("[alfred] 카메라 **라이브뷰**가 보이는지 확인하세요(안 보이면 거기서 라이브뷰로 이동).")
+            else:
+                print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
+            if wait:
+                print(f"[alfred] {int(wait)}초 뒤 세션을 저장합니다...")
+                time.sleep(float(wait))
+            else:
+                try:
+                    input("[alfred] 다 됐으면 이 터미널에서 Enter 를 누르세요... ")
+                except EOFError:
+                    time.sleep(60)              # 무인(파이프) 이면 60초 뒤 저장
+            filtered = _filter_state(ctx.storage_state())
+            state_path.write_text(json.dumps(filtered), encoding="utf-8")
+            ctx.close()
+    finally:
+        if copy_dir is not None:
+            shutil.rmtree(copy_dir, ignore_errors=True)   # 사본(쿠키 포함) 정리
     nc = len(filtered.get("cookies", []))
     print(f"[alfred] 세션 저장됨: {state_path}  (alfred.camera 쿠키 {nc}개만; 다른 사이트 제외)")
     if nc == 0:
