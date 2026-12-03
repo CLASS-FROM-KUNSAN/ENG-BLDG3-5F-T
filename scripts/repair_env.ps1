@@ -95,6 +95,10 @@ try {
     }
 
     # 2) Rebuild .venv FROM the bundled runtime (move the broken one aside, do not delete).
+    # First clear any previously set-aside broken venvs so repeated repairs do not pile up
+    # .venv.broken-* folders (idempotent normalization).
+    Get-ChildItem -Path $Repo -Directory -Filter '.venv.broken-*' -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path $venvDir) {
         $bak = Join-Path $Repo ('.venv.broken-' + (Get-Date -Format 'yyyyMMddHHmmss'))
         Say ('moving unusable .venv aside -> ' + $bak)
