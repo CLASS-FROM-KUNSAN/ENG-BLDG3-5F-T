@@ -426,7 +426,10 @@ def test_repair_env_does_not_pile_up_broken_venvs():
 def test_gui_launchers_self_elevate_best_effort(name):
     text = read(name)
     assert "-Verb RunAs" in text, f"{name}: 관리자 승격(-Verb RunAs)이 없습니다"
-    assert "net session" in text, f"{name}: 관리자 여부 판정(net session)이 없습니다"
+    # 재실행된 복사본이 다시 승격하지 않도록 마커 인자로 루프를 차단해야 합니다.
+    # (net session 은 Server 서비스가 꺼지면 관리자여도 실패해 무한 승격=깜빡임을 냈습니다.)
+    assert "--elevated" in text, f"{name}: 승격 루프 차단 마커(--elevated)가 없습니다"
+    assert '"%~1"=="--elevated"' in text, f"{name}: 마커로 재승격을 건너뛰는 가드가 없습니다"
     # 승격 실패/취소에도 이어서 실행되도록 폴백 라벨이 있어야(그대로 실행).
     assert ":sn_go" in text, f"{name}: 승격 실패 시 폴백 라벨(:sn_go)이 없습니다"
     assert "_common.bat" in text, f"{name}: 승격 뒤 공통 환경(_common.bat)을 부르지 않습니다"
