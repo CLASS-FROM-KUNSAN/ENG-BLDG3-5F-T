@@ -43,6 +43,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+
       - name: Start virtual display + audio (Xvfb :99 + PulseAudio)
         run: |
           Xvfb :99 -screen 0 720x1280x24 >/tmp/xvfb.log 2>&1 &
@@ -52,26 +55,21 @@ jobs:
           pactl load-module module-null-sink sink_name=alfred sink_properties=device.description=alfred || true
           pactl set-default-sink alfred || true
 
-      # ---- 단계 2 (에뮬레이터 + Alfred): 안정화되면 활성화 -----------------------
-      # KVM 가속 + Android 에뮬레이터 + Alfred APK 설치/로그인/라이브뷰.
-      # Alfred 의 에뮬레이터 탐지·로그인·WebRTC(P2P) 때문에 여기부터 깨지기 쉬움.
-      # - name: Enable KVM
-      #   run: |
-      #     echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-      #       | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-      #     sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      # - uses: reactivecircus/android-emulator-runner@v2
-      #   with:
-      #     api-level: 31
-      #     arch: x86_64
-      #     emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-      #     script: |
-      #       adb install "$ALFRED_APK"          # ALFRED_APK_URL 에서 받은 APK
-      #       # TODO: Alfred 로그인(ALFRED_EMAIL/ALFRED_PASSWORD) + 라이브뷰 열기(uiautomator)
-      #       # 에뮬레이터 오디오를 PulseAudio 'alfred' sink 로 라우팅
-      #   env:
-      #     ALFRED_EMAIL: ${{ secrets.ALFRED_EMAIL }}
-      #     ALFRED_PASSWORD: ${{ secrets.ALFRED_PASSWORD }}
+      # 접근 방식: Alfred 계정은 Google 로그인이라 CI 에서 비번 자동입력이 불가.
+      # 사람이 한 번 로컬에서 로그인한 세션(storage_state)을 ALFRED_SESSION_B64 시크릿으로
+      # 올려두면, 아래에서 디코드해 Playwright 가 그 세션으로 라이브뷰를 엽니다(헤드리스 대신
+      # Xvfb 에 창을 그려 x11grab 으로 캡처). 준비: `python -m syncnote.alfred login` 후
+      # `python -m syncnote.alfred session-secret --set`. 자세히: docs/ALFRED_CLOUD.md.
+      - name: Decode Alfred session (if secret set)
+        env:
+          ALFRED_SESSION_B64: ${{ secrets.ALFRED_SESSION_B64 }}
+        run: |
+          if [ -n "$ALFRED_SESSION_B64" ]; then
+            printf '%s' "$ALFRED_SESSION_B64" | base64 -d > alfred_session.json
+            echo "session decoded ($(wc -c < alfred_session.json) bytes)"
+          else
+            echo "ALFRED_SESSION_B64 미설정 — 세션 없이 빈 화면 캡처(배선 확인용)."
+          fi
 
       - name: Configure Alfred channel (linux backend)
         run: |
@@ -104,13 +102,23 @@ jobs:
           # TODO(단계1): CI 에서 토큰을 업로더가 읽게(키링 대신 env). 지금은 자리표시.
           echo "token wired separately (keyring vs env) - see docs/ALFRED_CLOUD.md"
 
-      - name: Record (alfred, backend=linux)
+      - name: Record (live view on Xvfb + x11grab)
         env:
           PYTHONPATH: src
         run: |
-          # 단계 1: Alfred 앱 전이라면, 에뮬레이터 대신 Xvfb :99 에 테스트 화면을 띄워 배선 확인 가능.
-          python -m syncnote.alfred record --minutes "${{ github.event.inputs.minutes }}" --print-cmd
-          python -m syncnote.alfred record --minutes "${{ github.event.inputs.minutes }}" || true
+          MIN="${{ github.event.inputs.minutes }}"
+          python -m syncnote.alfred record --minutes "$MIN" --print-cmd
+          VIEW_PID=""
+          if [ -f alfred_session.json ]; then
+            # 저장된 Google 세션으로 라이브뷰를 Xvfb(:99)에 띄움(백그라운드). 그 창을 record 가 잡음.
+            python -m syncnote.alfred view --state alfred_session.json --minutes "$MIN" --headful \
+              >/tmp/alfred_view.log 2>&1 &
+            VIEW_PID=$!
+            sleep 10   # 페이지/라이브뷰 로드 대기
+          fi
+          python -m syncnote.alfred record --minutes "$MIN" || true
+          [ -n "$VIEW_PID" ] && kill "$VIEW_PID" 2>/dev/null || true
+          echo "--- view log (tail) ---"; tail -n 20 /tmp/alfred_view.log 2>/dev/null || true
 
       - name: Upload captured segments
         if: ${{ github.event.inputs.dry_run != 'true' }}
