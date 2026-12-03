@@ -38,6 +38,11 @@ GIT_URL = ("https://github.com/git-for-windows/git/releases/download/"
            "v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip")
 GIT_SHA256 = "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28"
 GIT_SIZE = 52_686_313
+# 핀된 MinGit zip 이 사라지거나(404) 해시가 바뀌면 단일 소스라 복구가 막힙니다. 그때를 위한
+# 둘째 소스(관리자 권한 있는 맥락에서만 쓸 수 있음 — Limited 작업에선 실패해도 그냥 넘어감).
+WINGET_ID = "Git.Git"
+WINGET_ARGS = ["install", "--id", WINGET_ID, "-e", "--silent",
+               "--accept-package-agreements", "--accept-source-agreements"]
 USER_AGENT = "syncnote-setup (git recovery)"
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -254,13 +259,64 @@ def install(tools: Path | None = None, *, platform: str = sys.platform,
         hint = MAC_HINT if platform == "darwin" else LINUX_HINT
         r.tried.append(("설치", f"이 OS 는 직접 설치하세요: {hint}"))
         return r
+    # 1순위: 조용한 MinGit zip(관리자 불필요, data_dir 에). 핀 자산 404·해시 드리프트 등으로
+    # 실패하면 2순위로 winget(둘째 소스)을 시도합니다.
     try:
         r.git = install_zip(tools, opener=opener, run=run, say=say)
         r.ok = True
         r.tried.append(("MinGit zip", f"설치됨: {r.git}"))
+        return r
     except Exception as exc:                        # noqa: BLE001 — 복구 실패도 호출부를 안 세움
         r.tried.append(("MinGit zip", str(exc) or type(exc).__name__))
+    why = winget_install(which=which, run=run, say=say)
+    found = find_git(root=root, data_dir=data_dir, run=run, which=which, env=env)
+    if found:
+        r.ok, r.git = True, found
+        r.tried.append(("winget", "설치됨"))
+    else:
+        r.tried.append(("winget", why or "설치했다는데 찾지 못함"))
     return r
+
+
+def winget_install(*, which: Callable = shutil.which, run: Callable = subprocess.run,
+                   say: Callable[[str], None] = _say) -> str:
+    """winget 으로 git 설치(둘째 소스). 실패 이유를 돌려줌(성공은 다시 찾아서 판정).
+
+    winget 의 git 은 시스템 설치라 관리자 권한이 필요할 수 있습니다 — 권한 없는(Limited)
+    맥락이면 실패하지만, 그건 그냥 넘어가고(복구는 호출부를 안 세움) MinGit 이 1순위입니다.
+    """
+    exe = which("winget")
+    if not exe:
+        return "winget 이 없음"
+    say("winget 으로 git 을 설치합니다(둘째 소스)...")
+    try:
+        p = run([exe, *WINGET_ARGS], capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=900)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"winget 실행 실패: {exc}"
+    return "" if p.returncode == 0 else f"winget 종료 코드 {p.returncode}"
+
+
+def on_path(*, data_dir: Path | None = None, root: Path | None = None,
+            which: Callable = shutil.which, env: dict | None = None) -> str | None:
+    """이미 있는 git(시스템 또는 받아 둔 번들)을 이 프로세스 PATH 에 올립니다(다운로드 안 함).
+
+    git 이 지워진 뒤 updater 가 data_dir/tools/git 에 MinGit 을 받아 두면, 이 프로세스의
+    bare 'git' 호출(remote_ops·incidents·doctor·release_sources)도 그걸 찾게 PATH 앞에
+    붙입니다. PATH 로 git 이 이미 잡히면 아무것도 안 합니다. 멱등.
+    """
+    environ = os.environ if env is None else env
+    sys_git = which("git")
+    if sys_git:
+        return sys_git                              # 시스템/PATH git 이 이미 있음
+    found = find_git(root=root, data_dir=data_dir, which=which, env=env, check=False)
+    if not found:
+        return None
+    gdir = str(Path(found).parent)
+    cur = environ.get("PATH", "")
+    if gdir.lower() not in cur.lower():
+        environ["PATH"] = gdir + os.pathsep + cur
+    return found
 
 
 def ensure_git(*, data_dir: Path | None = None, root: Path | None = None,
