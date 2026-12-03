@@ -1,81 +1,62 @@
 # =====================================================================
-#  repair_env.ps1 - Self-heal the Python environment.
+#  repair_env.ps1 - Self-heal the Python environment, WITHOUT admin/UAC.
 #
 #  THE PROBLEM this fixes: the .venv is built FROM a Python interpreter. If that
-#  interpreter is the system Python and someone uninstalls it, the .venv can no
-#  longer start (its base is gone) and _find_python.bat falls back to the bundled
-#  runtime (.python) - which has NO dependencies installed, so "python -m syncnote"
-#  fails with ModuleNotFoundError. This is exactly the "Python got deleted" case.
+#  interpreter is the system Python and someone uninstalls it, the repo .venv can no
+#  longer start (its base is gone) and "python -m syncnote" fails. This is exactly the
+#  "Python got deleted" case.
 #
-#  THE RECOVERY (normalization) done here, idempotently and serialized:
-#    0) if the .venv already runs AND imports a core dependency -> nothing to do.
-#    1) make sure the bundled runtime (.python) exists (bootstrap_python.ps1).
-#    2) rebuild .venv FROM the bundled runtime (so it no longer depends on any
-#       system Python - survives the system Python being removed).
-#    3) reinstall requirements.txt into the rebuilt .venv.
+#  WHY A USER-WRITABLE RECOVERY: the repo is often under C:\Program Files and the logon
+#  recorder tasks run Limited (register_tasks.ps1), so they cannot write the repo without
+#  elevation - and a UAC prompt on an unattended classroom PC is never answered. So the
+#  recovery runtime+venv are rebuilt under a USER-WRITABLE location
+#  (%LOCALAPPDATA%\sync-note\runtime), exactly like git_fetch does for tools\git. No admin,
+#  no UAC, no prompt. _find_python.bat looks here after the repo .venv/.python, so the
+#  rebuilt venv is picked up automatically on the next launch.
 #
-#  Writing .venv under C:\Program Files needs elevation; the logon recorder tasks
-#  run Limited (register_tasks.ps1), so when the repo is not writable this script
-#  self-elevates once via UAC (same pattern as tasks.register / vbcable_fetch).
-#  A global mutex serializes concurrent callers (all the logon tasks fire at once)
-#  so the heavy rebuild happens once; the others wait and then see a healthy .venv.
+#  THE RECOVERY (normalization), idempotent and serialized by a global mutex:
+#    0) if the recovery venv already runs AND imports a core dependency -> nothing to do.
+#    1) pick a bundled runtime to build FROM: the repo .python if present, else the user
+#       .python, else provision one into the user location (bootstrap_python.ps1 -Dest).
+#    2) (re)build the recovery venv from that bundled runtime (user-writable).
+#    3) reinstall requirements.txt into it.
 #
-#  Invoked by _common.bat ONLY when _find_python did not land on the .venv (i.e. the
-#  venv was unusable) and a bundled runtime exists. ASCII only (no BOM needed).
+#  Invoked by _common.bat when _find_python did not land on a usable .venv. ASCII only.
 # =====================================================================
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$Repo)
 
 $ErrorActionPreference = 'Continue'
 
-$scripts = $PSScriptRoot
-$bundled = Join-Path $Repo '.python\python\python.exe'
-$venvDir = Join-Path $Repo '.venv'
-$venvPy  = Join-Path $venvDir 'Scripts\python.exe'
-$reqs    = Join-Path $Repo 'requirements.txt'
-$canary  = 'requests'                     # a core dependency; present once deps are installed
+$scripts  = $PSScriptRoot
+# USER-WRITABLE recovery location (no admin needed). Matches _find_python.bat's fallback.
+$userRoot = Join-Path $env:LOCALAPPDATA 'sync-note\runtime'
+$venvDir  = Join-Path $userRoot '.venv'
+$venvPy   = Join-Path $venvDir 'Scripts\python.exe'
+$reqs     = Join-Path $Repo 'requirements.txt'
+$canary   = 'requests'                     # a core dependency; present once deps are installed
+$repoVenvPy = Join-Path $Repo '.venv\Scripts\python.exe'
+# Interpreters we may rebuild the venv FROM (prefer an existing one; provision only if none).
+$repoBundled = Join-Path $Repo '.python\python\python.exe'
+$userBundled = Join-Path $userRoot '.python\python\python.exe'
 
 function Say($m) { Write-Output ('[repair-env] ' + $m) }
 
 function Test-VenvHealthy {
-    if (-not (Test-Path $venvPy)) { return $false }
-    & $venvPy -c ('import ' + $canary) 2>$null
-    return ($LASTEXITCODE -eq 0)
-}
-
-function Test-Admin {
-    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-    return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole(
-        [Security.Principal.WindowsBuiltinRole]::Administrator)
-}
-
-function Test-RepoWritable {
-    try {
-        $t = Join-Path $Repo ('.wtest-' + [Guid]::NewGuid().ToString('N'))
-        New-Item -ItemType File -Path $t -ErrorAction Stop | Out-Null
-        Remove-Item $t -Force -ErrorAction SilentlyContinue
-        return $true
-    } catch { return $false }
-}
-
-# 0) Fast path: already healthy -> nothing to do (this is the common case).
-if (Test-VenvHealthy) { Say 'venv healthy; nothing to do'; exit 0 }
-
-# Need to repair. If we cannot write the repo (Program Files) and are not elevated,
-# re-run this very script elevated once and let that copy do the work.
-if (-not (Test-RepoWritable) -and -not (Test-Admin)) {
-    Say 'repo not writable - requesting administrator rights (UAC) to rebuild the venv ...'
-    $self = Join-Path $scripts 'repair_env.ps1'
-    $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $self, '-Repo', $Repo)
-    try {
-        $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList $args
-        Say ('elevated repair exit = ' + $p.ExitCode)
-        exit $p.ExitCode
-    } catch {
-        Say ('could not elevate: ' + $_.Exception.Message)
-        exit 1
+    # The environment is OK if EITHER venv _find_python would use runs and has deps: the
+    # repo .venv (normal) or the user-writable recovery .venv. So when the repo venv works
+    # this is a true no-op and we never rebuild the recovery venv needlessly.
+    foreach ($p in @($repoVenvPy, $venvPy)) {
+        if (Test-Path $p) {
+            & $p -c ('import ' + $canary) 2>$null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        }
     }
+    return $false
 }
+
+# 0) Fast path: the recovery venv already works -> nothing to do (the common case).
+if (Test-VenvHealthy) { Say 'recovery venv healthy; nothing to do'; exit 0 }
 
 # Serialize: all logon tasks may call this at once; only one rebuild should run.
 $mutex = New-Object System.Threading.Mutex($false, 'Global\syncnote-repair-env')
@@ -85,36 +66,40 @@ catch [System.Threading.AbandonedMutexException] { $owned = $true }  # previous 
 
 try {
     # Another caller may have finished the repair while we waited.
-    if (Test-VenvHealthy) { Say 'venv repaired by another run; done'; exit 0 }
+    if (Test-VenvHealthy) { Say 'recovery venv repaired by another run; done'; exit 0 }
+    New-Item -ItemType Directory -Path $userRoot -Force -ErrorAction SilentlyContinue | Out-Null
 
-    # 1) Make sure the bundled runtime exists (it is what we rebuild from).
-    if (-not (Test-Path $bundled)) {
-        Say 'bundled runtime missing; provisioning it (bootstrap_python.ps1) ...'
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'bootstrap_python.ps1') -Repo $Repo
-        if (-not (Test-Path $bundled)) { Say 'could not provision bundled runtime - cannot repair'; exit 2 }
+    # 1) Pick a bundled runtime to build FROM. No admin: provision into the user location.
+    $bundled = $null
+    if (Test-Path $repoBundled) { $bundled = $repoBundled }
+    elseif (Test-Path $userBundled) { $bundled = $userBundled }
+    else {
+        Say 'provisioning a bundled runtime into the user location (no admin) ...'
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'bootstrap_python.ps1') -Repo $Repo -Dest $userRoot
+        if (Test-Path $userBundled) { $bundled = $userBundled }
     }
+    if (-not $bundled) { Say 'no bundled runtime available - cannot repair'; exit 2 }
 
-    # 2) Rebuild .venv FROM the bundled runtime (move the broken one aside, do not delete).
-    # First clear any previously set-aside broken venvs so repeated repairs do not pile up
-    # .venv.broken-* folders (idempotent normalization).
-    Get-ChildItem -Path $Repo -Directory -Filter '.venv.broken-*' -ErrorAction SilentlyContinue |
+    # 2) (Re)build the recovery venv from the bundled runtime (user-writable; no admin).
+    # Clear any previously set-aside broken venvs so repeated repairs do not pile up.
+    Get-ChildItem -Path $userRoot -Directory -Filter '.venv.broken-*' -ErrorAction SilentlyContinue |
         ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path $venvDir) {
-        $bak = Join-Path $Repo ('.venv.broken-' + (Get-Date -Format 'yyyyMMddHHmmss'))
-        Say ('moving unusable .venv aside -> ' + $bak)
+        $bak = Join-Path $userRoot ('.venv.broken-' + (Get-Date -Format 'yyyyMMddHHmmss'))
+        Say ('moving unusable recovery venv aside -> ' + $bak)
         try { Move-Item $venvDir $bak -ErrorAction Stop } catch { Remove-Item $venvDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    Say 'creating .venv from the bundled runtime ...'
+    Say ('creating the recovery venv from the bundled runtime -> ' + $venvDir)
     & $bundled -m venv $venvDir
-    if (-not (Test-Path $venvPy)) { Say 'venv creation failed' ; exit 3 }
+    if (-not (Test-Path $venvPy)) { Say 'venv creation failed'; exit 3 }
 
     # 3) Reinstall dependencies into the rebuilt venv.
-    Say 'installing requirements.txt into the rebuilt venv (this can take a few minutes) ...'
+    Say 'installing requirements.txt into the recovery venv (this can take a few minutes) ...'
     & $venvPy -m pip install --upgrade pip --quiet
     & $venvPy -m pip install -r $reqs
-    if ($LASTEXITCODE -ne 0) { Say ('pip install failed (exit ' + $LASTEXITCODE + ')') ; exit 4 }
+    if ($LASTEXITCODE -ne 0) { Say ('pip install failed (exit ' + $LASTEXITCODE + ')'); exit 4 }
 
-    if (Test-VenvHealthy) { Say 'venv rebuilt and healthy'; exit 0 }
+    if (Test-VenvHealthy) { Say 'recovery venv rebuilt and healthy'; exit 0 }
     Say 'venv rebuilt but still not healthy'; exit 5
 }
 finally {

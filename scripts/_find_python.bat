@@ -31,9 +31,11 @@
 @if not defined PYBASE call :try "python3" python3
 @if not defined PYBASE call :try "py" py
 @if not defined PYBASE if exist "%REPO%\.python\python\python.exe" call :try "bundled" "%REPO%\.python\python\python.exe"
+@if not defined PYBASE if exist "%LOCALAPPDATA%\sync-note\runtime\.python\python\python.exe" call :try "bundled-user" "%LOCALAPPDATA%\sync-note\runtime\.python\python\python.exe"
 @set "PY="
 @set "PYCHECK="
 @if exist "%REPO%\.venv\Scripts\python.exe" call :check "%REPO%\.venv\Scripts\python.exe"
+@if not defined PYCHECK if exist "%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe" call :check "%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe"
 @if defined PYCHECK set "PY=%PYCHECK%"
 @if not defined PY set "PY=%PYBASE%"
 @set "PYCHECK="

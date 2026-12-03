@@ -15,7 +15,12 @@
 #  gate + an https host allowlist. ASCII only (no BOM needed; see tests/test_scripts.py).
 # =====================================================================
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$Repo)
+param(
+    [Parameter(Mandatory = $true)][string]$Repo,
+    # Where to put the .python folder. Default: the repo (setup, elevated commissioning).
+    # repair_env.ps1 passes a USER-WRITABLE location so recovery needs no admin/UAC.
+    [string]$Dest = ''
+)
 
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 may default to TLS 1.0/1.1; GitHub needs TLS 1.2+.
@@ -29,7 +34,8 @@ $Sha256     = '8152ff5b6c6c044ddbbaa3531dda59cb9ce5bd6cb670d4c9ac2e3ab91afa8778'
 $Size       = 47497711   # bytes; an early guard before the SHA-256 (a wrong size = truncated/HTML)
 $AllowHosts = @('github.com', 'objects.githubusercontent.com', 'codeload.github.com')
 
-$dest = Join-Path $Repo '.python'
+$parent = if ($Dest) { $Dest } else { $Repo }
+$dest = Join-Path $parent '.python'
 $exe  = Join-Path $dest 'python\python.exe'
 
 function Say($m) { Write-Output ('[bootstrap-python] ' + $m) }
