@@ -416,3 +416,17 @@ def test_repair_env_does_not_pile_up_broken_venvs():
     t = (SCRIPTS / "repair_env.ps1").read_text(encoding="utf-8-sig")
     assert ".venv.broken-*" in t and "Remove-Item" in t, \
         "반복 복구 때 .venv.broken-* 가 쌓이지 않게 이전 것을 지워야(멱등 정규화)"
+
+
+# ---------------------------------------------------------------------------
+#  GUI 런처는 관리자 권한으로 실행을 원칙(best-effort): 승격 시도 후 안 되면 그대로 실행.
+#  회귀 방지: 승격 패턴(-Verb RunAs)과, 승격해도 공통 환경(_common.bat)을 부르는지 확인.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("name", ["alfred_admin.bat", "timetable_edit.bat"])
+def test_gui_launchers_self_elevate_best_effort(name):
+    text = read(name)
+    assert "-Verb RunAs" in text, f"{name}: 관리자 승격(-Verb RunAs)이 없습니다"
+    assert "net session" in text, f"{name}: 관리자 여부 판정(net session)이 없습니다"
+    # 승격 실패/취소에도 이어서 실행되도록 폴백 라벨이 있어야(그대로 실행).
+    assert ":sn_go" in text, f"{name}: 승격 실패 시 폴백 라벨(:sn_go)이 없습니다"
+    assert "_common.bat" in text, f"{name}: 승격 뒤 공통 환경(_common.bat)을 부르지 않습니다"
