@@ -131,6 +131,25 @@ def test_all_dead_still_returns_the_default():
     assert len(probes) == 2 and all(p.dead for p in probes)
 
 
+def test_a_virtual_cable_is_not_auto_selected():
+    """VB-CABLE(가상 오디오 케이블)은 Alfred 채널용 '가짜' 장치 — 비어 있어 무음으로
+    녹음되므로 강의 마이크 자동선택에서 이름만으로 뺀다(실기 HUM-4F: 유일한 '마이크'가
+    이거라 무음 녹음됐음). '살아있어 보여도' 열어 보지 않고 제외해야 한다."""
+    cable = FakeMic("CABLE Output (VB-Audio Virtual Cable)", level=0.5)
+    real = FakeMic("마이크 (High Definition Audio Device)", level=0.5)
+    mic, _ = select(cable, [real])
+    assert mic is real
+    assert cable.opened == 0, "가상 케이블을 프로브했습니다 — 이름만으로 제외해야"
+
+
+def test_a_lone_virtual_cable_yields_no_mic():
+    """가상 케이블밖에 없으면(= 실제 마이크 없음) None 을 돌려줘 마이크 트랙을 생략한다.
+    죽은 가상 케이블을 녹음하느니 시스템 소리만 녹음하고 '실제 마이크 없음' 을 알린다."""
+    cable = FakeMic("CABLE Output (VB-Audio Virtual Cable)", level=0.5)
+    mic, _ = select(cable, [])
+    assert mic is None
+
+
 def test_the_default_is_not_probed_twice():
     """기본 장치가 목록에도 들어 있습니다. 두 번 열면 3초가 빕니다."""
     d = FakeMic("인텔", level=0.0)
