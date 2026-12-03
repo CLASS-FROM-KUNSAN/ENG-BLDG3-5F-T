@@ -67,13 +67,18 @@ set "PSModulePath="
 set "PSModulePath=%SN_PSMP%"
 set "SN_PSMP="
 
-REM Self-heal: if _find_python could not use the .venv (PY is not the venv
-REM python) but a bundled runtime exists, the venv is broken or missing - e.g.
-REM the system Python it was built from was uninstalled. Rebuild it from the
-REM bundled runtime (repair_env.ps1 is a no-op when the venv is healthy), then
-REM look again. docs/SETUP.md "Python launch rule".
-if exist "%REPO%\.python\python\python.exe" if /i not "%PY%"=="%REPO%\.venv\Scripts\python.exe" (
+REM Self-heal a broken/missing .venv (e.g. the system Python it was built from was
+REM uninstalled: _find_python then cannot use the venv, so PY is not the venv python).
+REM Fire when the PC was commissioned (.venv exists) OR a bundled runtime exists, but the
+REM venv is not the chosen interpreter. repair_env.ps1 provisions the bundled runtime if
+REM needed and rebuilds the venv from it; it is a no-op when the venv is healthy. A fresh
+REM checkout (no .venv and no .python) is left to setup.bat. docs/SETUP.md "Python launch rule".
+set "SN_HEAL="
+if exist "%REPO%\.venv\Scripts\python.exe" set "SN_HEAL=1"
+if exist "%REPO%\.python\python\python.exe" set "SN_HEAL=1"
+if defined SN_HEAL if /i not "%PY%"=="%REPO%\.venv\Scripts\python.exe" (
     "%SN_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0repair_env.ps1" -Repo "%REPO%"
     call "%~dp0_find_python.bat"
     if not defined PY set "PY=%~dp0_no_python.bat"
 )
+set "SN_HEAL="
