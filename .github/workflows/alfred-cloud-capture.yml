@@ -75,9 +75,16 @@ jobs:
 
       - name: Configure Alfred channel (linux backend)
         run: |
-          cp config.example.toml config.toml
-          # linux backend = x11grab(DISPLAY :99) + pulse. 실제 녹화는 pipeline.video_input/audio_input.
-          cat >> config.toml <<'TOML'
+          # A clean, single [alfred] table. (Copying config.example.toml and appending another
+          # [alfred] made a DUPLICATE table -> the lenient loader dropped it -> defaults, so
+          # backend stayed "windows" and record raised "audio_device 필요".) Defaults fill the rest.
+          cat > config.toml <<'TOML'
+          [general]
+          data_dir = "/tmp/sync-note"
+
+          [github]
+          owner = "seongbin45"
+          repo = "GYM-W-HALL-2F"
 
           [alfred]
           enabled = true
@@ -87,6 +94,7 @@ jobs:
           audio_device = "alfred.monitor"
           relay_enabled = false
           TOML
+          python -c "import tomllib; a=tomllib.load(open('config.toml','rb'))['alfred']; print('config OK: backend=%s audio_device=%s' % (a['backend'], a['audio_device']))"
 
       - name: Set upload token
         if: ${{ github.event.inputs.dry_run != 'true' }}
