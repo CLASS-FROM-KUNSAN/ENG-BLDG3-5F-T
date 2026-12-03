@@ -70,7 +70,23 @@ GitHub Actions (수업시간 cron, ≤6h):
   난관을 여기서 실측하며 해결(또는 한계 확인).
 - **단계 3**: 안정화되면 cron(수업 시간) + 재시도·실패알림. 필요 시 VM 로 승격.
 
+## 신원 게이트 (엉뚱한 카메라 수집 방지)
+한 레포(이 레포)가 여러 교실을 담으므로 **레포명↔기기명 유사도(퍼지) 매칭은 부적절**합니다
+(과매칭/누락). 대신 세션 안의 **명시적 식별자로 정확 일치**합니다. 세션 localStorage 에
+신뢰할 수 있는 신원이 있습니다: 로그인 계정(`*.email` / `*.appUserId`)과 카메라 리소스
+(`ac.viewer.device.resource`). 워크플로는 디코드한 세션이 **지정한** 계정/기기와 정확히 같을
+때만 수집하고, 다르면 job 을 실패시켜(녹화·업로드 안 함) 엉뚱한 카메라를 잡지 않습니다.
+
+- 설정: 시크릿 `ALFRED_EXPECT_ACCOUNT`(email 또는 appUserId), `ALFRED_EXPECT_DEVICE`
+  (device.resource). 레포에 PII 를 커밋하지 않도록 **값은 시크릿으로**.
+- 로컬 점검:  `python -m syncnote.alfred verify-session --state state/alfred_session.json
+  --expect-account <email>`  (일치=0, 불일치=1; ID 는 출력에 마스킹됨).
+- `--require`(CI 가 씀): 기대값이 하나도 없으면 통과시키지 않고 거부(의도적 1:1 지정 강제).
+- 설정은 `[alfred] expect_account/expect_device` 로도 가능하나, CI 는 env(시크릿)가 우선.
+
 ## 필요한 시크릿(러너)
+- `ALFRED_SESSION_B64`: 로컬에서 저장한 Google 로그인 세션(base64). `login` + `session-secret`.
+- `ALFRED_EXPECT_ACCOUNT` / `ALFRED_EXPECT_DEVICE`: 신원 게이트 기대값(위 참고).
 - `SYNCNOTE_GITHUB_TOKEN`: 업로드용 토큰(릴리스 쓰기). CI 에서 `python -m syncnote secrets
   set github` 로 넣거나 업로더가 env 로 읽게.
 - `ALFRED_EMAIL` / `ALFRED_PASSWORD`: 에뮬레이터 Alfred 로그인(단계 2).
