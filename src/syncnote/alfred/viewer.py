@@ -113,32 +113,56 @@ def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
     return {"cookies": cookies, "origins": origins}
 
 
+def _chrome_running() -> bool:
+    """이 Windows 사용자 세션에 chrome.exe 가 떠 있는지(프로필 잠금 판단용)."""
+    if os.name != "nt":
+        return False
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
+                             capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", check=False).stdout or ""
+    except OSError:
+        return False
+    return "chrome.exe" in out.lower()
+
+
 def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None = None,
                  channel: str = "chrome", profile_dir: Path | None = None,
-                 use_real_chrome: bool = False, chrome_profile: str = "Default") -> Path:
+                 use_real_chrome: bool = False, chrome_profile: str = "Default",
+                 copy_profile: bool = False) -> Path:
     """창 있는 **진짜 Chrome** 으로 url 을 열고, (이미 로그인돼 있으면) 세션을 state_path 에 저장.
 
     Google OAuth 는 Playwright 가 제어하는 브라우저에서 '안전하지 않은 브라우저' 로 끝내 막습니다
     (빈 팝업에서 멈춤). 가장 확실한 길은 **로그인을 새로 하지 않고**, 당신이 **평소 쓰는 Chrome
     프로필(이미 Alfred/Google 로그인됨)을 그대로 여는 것**입니다(use_real_chrome=True). 그러면
     OAuth 없이 라이브뷰가 바로 뜨고, 그 쿠키/스토리지를 세션으로 저장합니다.
-    **주의: 이 경우 Chrome 을 완전히 닫고 실행하세요(프로필 잠금).**
 
-    use_real_chrome=True 면 Chrome 을 닫을 필요 없이, 평소 프로필을 **임시 폴더로 복사**해 그
-    사본으로 엽니다(실행 중 Chrome 이 프로필을 잠그므로). 사본은 끝나고 지웁니다.
+    use_real_chrome=True + copy_profile=False(기본, **권장**): **Chrome 을 완전히 닫고** 평소
+      프로필을 **직접** 엽니다. 세션이 그대로 있으니 로그인 화면이 안 뜹니다(가장 확실).
+    use_real_chrome=True + copy_profile=True: Chrome 을 안 닫아도 되게 프로필을 임시 복사해
+      사본으로 엽니다. 단, 실행 중 Chrome 이 Cookies/localStorage 를 잠그면 사본에 세션이 빠져
+      로그인 화면이 뜰 수 있습니다(그때는 copy_profile 없이 Chrome 닫고 다시 하세요).
     use_real_chrome=False 면 전용 프로필에서 직접 로그인(대개 Google 이 막음 — 되면 좋고).
     wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
     """
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     copy_dir = None
-    if use_real_chrome:
+    if use_real_chrome and copy_profile:
         copy_dir = state_path.parent / "alfred_chrome_copy"
         shutil.rmtree(copy_dir, ignore_errors=True)
         print("[alfred] 실행 중인 Chrome 을 닫지 않도록 프로필을 임시 복사합니다(쿠키 복호화는 같은 "
               "사용자라 가능)...")
         copy_chrome_profile(chrome_user_data_dir(), chrome_profile, copy_dir)
         profile = copy_dir
+        prof_args = [f"--profile-directory={chrome_profile}"]
+    elif use_real_chrome:
+        if _chrome_running():
+            raise RuntimeError(
+                "Chrome 이 실행 중입니다. 평소 프로필을 직접 열려면 Chrome 을 **완전히 닫고** 다시 "
+                "실행하세요(트레이·백그라운드 포함). 닫기 싫으면 --copy-profile 로 복사본을 쓰세요.")
+        profile = chrome_user_data_dir()
+        print(f"[alfred] 평소 Chrome 프로필을 직접 엽니다: {profile} (프로필 '{chrome_profile}')")
         prof_args = [f"--profile-directory={chrome_profile}"]
     else:
         profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"

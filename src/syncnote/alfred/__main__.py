@@ -157,7 +157,7 @@ def cmd_login(args) -> int:
     cfg, layout, _ac = _load(args)
     viewer.save_session(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
                         wait=(args.wait or None), use_real_chrome=args.real_chrome,
-                        chrome_profile=args.chrome_profile)
+                        chrome_profile=args.chrome_profile, copy_profile=args.copy_profile)
     return 0
 
 
@@ -236,7 +236,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--wait", type=float, default=0.0, help="무인: N초 뒤 저장(없으면 Enter 대기)")
     sp.add_argument("--real-chrome", action="store_true",
                     help="평소 쓰는 Chrome 프로필 재사용(이미 로그인됨 — Google OAuth 건너뜀). "
-                         "Chrome 을 완전히 닫고 실행하세요.")
+                         "기본은 프로필을 직접 열므로 Chrome 을 완전히 닫고 실행하세요.")
+    sp.add_argument("--copy-profile", action="store_true",
+                    help="(--real-chrome 와 함께) Chrome 을 안 닫아도 되게 프로필을 임시 복사해 사용"
+                         "(실행 중 잠금이면 세션이 빠질 수 있음).")
     sp.add_argument("--chrome-profile", default="Default", help="Chrome 서브프로필(기본 Default)")
 
     sp = sub.add_parser("view", help="(CI) 저장된 세션으로 라이브뷰 유지")

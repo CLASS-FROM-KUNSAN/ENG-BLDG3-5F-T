@@ -31,9 +31,15 @@ GitHub Actions (수업시간 cron, ≤6h):
 ## 준비 (사람이 하는 2단계 — 사용자 요청)
 1. **세션 저장(로컬, 창 브라우저):**
    ```
-   python -m syncnote.alfred login
-   # 열린 브라우저에서 Google 로그인 → 카메라 라이브뷰가 보이면 터미널에서 Enter
-   # → state/alfred_session.json 저장
+   # 권장: Chrome 을 완전히 닫고(트레이·백그라운드 포함) 평소 프로필을 그대로 연다 — 이미
+   #       Alfred/Google 로그인돼 있어 OAuth 없이 라이브뷰가 바로 뜬다.
+   python -m syncnote.alfred login --real-chrome
+   # 라이브뷰가 보이면 터미널에서 Enter → state/alfred_session.json 저장(alfred.camera 쿠키만)
+   #
+   # Chrome 을 닫기 싫으면(프로필 복사본, 세션이 빠질 수 있음):
+   #   python -m syncnote.alfred login --real-chrome --copy-profile
+   # 평소 프로필이 아닌 전용 프로필로 새로 로그인(대개 Google 이 자동화 브라우저를 막음):
+   #   python -m syncnote.alfred login
    ```
 2. **세션을 GitHub 시크릿으로:**
    ```
