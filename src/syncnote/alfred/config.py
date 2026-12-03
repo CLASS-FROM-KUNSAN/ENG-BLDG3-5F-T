@@ -35,6 +35,10 @@ class AlfredConfig:
                 fps=int(g("alfred.fps", 15)),
                 crf=int(g("alfred.video_crf", 28)),
                 audio_bitrate_kbps=int(g("alfred.audio_bitrate_kbps", 128)),
+                # backend: "windows"(PC 뷰어 gdigrab+dshow) | "linux"(클라우드 에뮬레이터
+                # x11grab+pulse). 깃허브에서 PC 없이 녹화할 때 linux (docs/ALFRED_CLOUD.md).
+                backend=str(g("alfred.backend", "windows")),
+                display=str(g("alfred.display", ":0")),
             ),
             segment_minutes=float(g("alfred.segment_minutes", 10)),
             tag_prefix=str(g("alfred.tag_prefix", "alfred")),
