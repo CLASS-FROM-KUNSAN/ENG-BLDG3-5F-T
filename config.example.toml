@@ -1635,3 +1635,29 @@ relay_bitrate_kbps = 96
 
 # 중계 코덱(mp3 | aac).
 relay_codec = "mp3"
+
+# ---------------------------------------------------------------------
+#  클라우드 녹화 (PC 없이 GitHub Actions 에서 웹뷰어 캡처) — docs/ALFRED_CLOUD.md
+# ---------------------------------------------------------------------
+# 캡처 백엔드. windows = PC 에서 Alfred 뷰어 창을 gdigrab(영상)+dshow(오디오)로.
+#            linux   = 클라우드에서 Playwright 가 연 브라우저 창을 x11grab+pulse 로.
+backend = "windows"
+
+# linux 백엔드에서 캡처할 X 디스플레이. 클라우드 워크플로는 ":99" 를 씁니다.
+display = ":0"
+
+# Alfred 웹뷰어 주소. 비우면 https://alfred.camera/webapp/viewer/ 를 씁니다.
+viewer_url = ""
+
+# ---------------------------------------------------------------------
+#  신원 게이트 (엉뚱한 카메라를 잡지 않도록 — 정확 일치)
+#  enabled = true 로 Alfred 를 켠다면 아래 둘은 **필수**입니다(안 채우면 doctor 가 경고하고,
+#  클라우드 수집은 verify-session --require 가 막습니다). 레포에 PII 를 커밋하지 않도록 CI 는
+#  시크릿 env(ALFRED_EXPECT_ACCOUNT / ALFRED_EXPECT_DEVICE)로 덮어씁니다. 값은 로컬에서
+#  `python -m syncnote.alfred login` 으로 저장한 세션에서 확인합니다.
+# ---------------------------------------------------------------------
+# 기대 Alfred 계정: 로그인 email 또는 appUserId. 세션 신원과 정확히 같아야 수집.
+expect_account = ""
+
+# 기대 기기 리소스 ID: ac.viewer.device.resource(어느 카메라인지). 정확히 같아야 수집.
+expect_device = ""

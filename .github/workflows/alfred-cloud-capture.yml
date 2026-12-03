@@ -94,6 +94,20 @@ jobs:
           TOML
           python -c "import tomllib; a=tomllib.load(open('config.toml','rb'))['alfred']; print('config OK: backend=%s audio_device=%s' % (a['backend'], a['audio_device']))"
 
+      # 신원 게이트: 엉뚱한 카메라/계정을 잡지 않도록, 디코드한 세션이 **지정한** Alfred
+      # 계정/기기와 정확히 일치할 때만 수집. 기대값은 시크릿으로(레포에 PII 커밋 안 함):
+      #   ALFRED_EXPECT_ACCOUNT = 로그인 email 또는 appUserId
+      #   ALFRED_EXPECT_DEVICE  = ac.viewer.device.resource (카메라 리소스 ID)
+      # 세션이 없으면(배선 확인 모드) 게이트를 건너뜀. 일치 안 하면 job 실패 -> 녹화/업로드 안 함.
+      - name: Verify session identity (gate)
+        if: ${{ hashFiles('alfred_session.json') != '' }}
+        env:
+          PYTHONPATH: src
+          ALFRED_EXPECT_ACCOUNT: ${{ secrets.ALFRED_EXPECT_ACCOUNT }}
+          ALFRED_EXPECT_DEVICE: ${{ secrets.ALFRED_EXPECT_DEVICE }}
+        run: |
+          python -m syncnote.alfred verify-session --state alfred_session.json --require
+
       - name: Set upload token
         if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
