@@ -141,6 +141,12 @@ def cmd_doctor(args) -> int:
         problems.append("업로드 레포(alfred.owner/repo 또는 github.owner/repo) 미설정")
     if ac.relay_enabled and not _icecast_secret():
         problems.append("중계가 켜졌는데 icecast 비번 없음")
+    if ac.enabled:
+        miss = [n for n, v in (("expect_account", ac.expect_account),
+                               ("expect_device", ac.expect_device)) if not v]
+        if miss:
+            problems.append("필수: 신원 기대값 미설정(alfred." + ", alfred.".join(miss)
+                            + ") — 엉뚱한 카메라 수집 방지 게이트, 설정 편집기에서 채우세요")
     print("  결과           : " + ("모두 정상" if not problems else "확인 필요 -> " + "; ".join(problems)))
     return 0 if not problems else 1
 
@@ -232,6 +238,17 @@ def cmd_session_secret(args) -> int:
     return 0
 
 
+def cmd_gui(args) -> int:
+    """Alfred 관리 창(PySide6): 로그인/세션점검/시크릿/업로드/클라우드 실행을 버튼으로."""
+    try:
+        from . import admin_gui
+    except ImportError as exc:
+        from ..cli import missing_pyside_message
+        print(missing_pyside_message(exc))
+        return 1
+    return admin_gui.run(config_path=args.config)
+
+
 # -- 공통 실행 보조 ----------------------------------------------------------
 def _wait(proc, minutes, *, alive=None) -> None:
     deadline = time.time() + minutes * 60 if minutes else None
@@ -302,6 +319,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--headful", action="store_true", help="Xvfb 에 창을 그려 x11grab 로 잡히게")
     sp.add_argument("--expect-account", default="", help="기대 Alfred 계정(email 또는 appUserId) — 정확 일치")
     sp.add_argument("--expect-device", default="", help="기대 기기 리소스 ID(device.resource) — 정확 일치")
+
+    sp = sub.add_parser("gui", help="Alfred 관리 창(PySide6) — scripts/alfred_admin.bat 로 실행")
+    sp.set_defaults(func=cmd_gui)
 
     sp = sub.add_parser("verify-session", help="저장된 세션이 지정한 계정/기기인지 정확 일치 검증")
     sp.set_defaults(func=cmd_verify_session)

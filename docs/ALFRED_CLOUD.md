@@ -28,6 +28,20 @@ GitHub Actions (수업시간 cron, ≤6h):
   (코드: `src/syncnote/alfred/pipeline.py`.)
 - 브라우저는 **헤드리스가 아니라 Xvfb 에 창을 그려야** x11grab 으로 잡힙니다(viewer.open_live_view).
 
+## 관리 창 (GUI) — `scripts\alfred_admin.bat`
+터미널 대신 창에서 버튼으로: **점검(doctor) / 로그인·세션 저장 / 세션 점검(verify) / 라이브뷰 /
+시크릿 업로드 / 조각 업로드 / 클라우드 녹화 실행(gh) / 설정 편집기 / 세션 폴더**. 각 동작은
+`python -m syncnote.alfred <명령>` 을 하위프로세스로 돌리고 출력을 로그창에 실시간 표시합니다
+(직접 실행: `py -m syncnote.alfred gui`). 두 런처(`alfred_admin.bat`·`timetable_edit.bat`)는
+**관리자 권한 실행을 원칙**으로 하되, 승격이 안 되는 계정에서는 그대로 실행합니다(best-effort).
+PySide6 가 필요합니다(없으면 설치 안내). 시작 시 **필수 Alfred 설정(expect_account/expect_device)**
+이 비어 있으면 배너로 알리고 [설정 편집기 열기] 로 채우게 합니다.
+
+> Alfred 설정(`viewer_url`·`backend`·`expect_account`·`expect_device` 등)은 **설정 편집기**
+> (`scripts\timetable_edit.bat`)와 **config.example.toml** 에서 관리합니다. `enabled=true` 면
+> `expect_account`/`expect_device` 는 **필수**(doctor 경고 + 클라우드는 `verify-session --require`
+> 가 차단).
+
 ## 준비 (사람이 하는 2단계 — 사용자 요청)
 1. **세션 저장(로컬, 창 브라우저):**
    ```
