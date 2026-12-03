@@ -210,7 +210,7 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
     nc = len(filtered.get("cookies", []))
     print(f"[alfred] 세션 저장됨: {state_path}  (alfred.camera 쿠키 {nc}개만; 다른 사이트 제외)")
     if nc == 0:
-        print("[alfred] ⚠ alfred.camera 쿠키가 0개 — 라이브뷰가 로그인된 상태가 아니었을 수 있습니다.")
+        print("[alfred] [!] alfred.camera 쿠키가 0개 - 라이브뷰가 로그인된 상태가 아니었을 수 있습니다.")
     return state_path
 
 
