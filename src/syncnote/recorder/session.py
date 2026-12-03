@@ -130,6 +130,10 @@ class RecordingSession:
         self.silence_stop_sec = float(cfg.get("recording.audio.silence_stop_sec", 900))
         self.silence_abort_sec = float(cfg.get("recording.audio.silence_abort_sec", 3600))
         self._silence_warned: str | None = None
+        # 마이크가 전 구간 무음이면(죽은/음소거/잘못된 장치) 다음 세그먼트에서 다른 장치로 전환.
+        # 끝없이 바꾸지 않도록 현재(무음) 장치를 누적 제외하고 상한을 둔다.
+        self._mic_silence_switches = 0
+        self._silent_excludes: set[str] = set()
         # 무음 시간은 트랙(세그먼트)마다 처음부터 셉니다. 세그먼트가 바뀌어도 이어서 세려고
         # '앞 세그먼트 끝까지 이어진 무음' 을 들고 갑니다(이게 없으면 30분 세그먼트에서
         # 60분 경고가 한 번도 나오지 않았음).
@@ -229,6 +233,42 @@ class RecordingSession:
         self._mic_source = new_mic
         return new_mic
 
+    MAX_SILENCE_SWITCHES = 3
+
+    def _maybe_switch_silent_mic(self, result: SessionResult) -> None:
+        """마이크가 전 구간 무음이면 자동 모드에서 현재(무음) 장치를 빼고 다른 마이크로 전환.
+
+        전 구간 무음(peak<1e-5)은 '조용한 방' 이 아니라 죽은/음소거/잘못된 장치 신호에 가깝다
+        (실제 방은 암소음이 1e-5 를 넘음). 사람이 고른 mic_device 는 오판 위험 때문에 건드리지
+        않고, 끝없이 바꾸지 않도록 현재 장치를 누적 제외하며 상한(MAX_SILENCE_SWITCHES)을 둔다.
+        """
+        cfg = self.cfg
+        explicit = str(cfg.get("recording.audio.mic_device", "") or "").strip()
+        if explicit or not cfg.get("recording.audio.mic_auto_select", True):
+            return
+        if self._mic_silence_switches >= self.MAX_SILENCE_SWITCHES:
+            return
+        cur = ""
+        if self._mic_source not in (None, _UNSET):
+            cur = str(getattr(self._mic_source, "name", "") or "")
+        if cur:
+            self._silent_excludes.add(cur)
+        new_mic, probes = devices.select_working_mic(
+            duration_sec=float(cfg.get("recording.audio.mic_probe_sec", 1.5)),
+            samplerate=int(cfg.get("recording.audio.samplerate", 48000)),
+            channels=int(cfg.get("recording.audio.channels", 2)),
+            exclude=tuple(self._silent_excludes),
+        )
+        self._mic_silence_switches += 1
+        name = str(getattr(new_mic, "name", "") or "")
+        if new_mic is None or getattr(new_mic, "dead", False) or name in self._silent_excludes:
+            log.warning("무음이 계속되지만 바꿀 다른 살아 있는 마이크가 없습니다"
+                        "(방이 조용하거나 장치가 없음).")
+            return
+        log.warning("마이크가 전 구간 무음이라 다른 장치로 전환합니다: '%s'", name or "(기본)")
+        result.warnings.append(f"무음으로 마이크 전환: '{name}'")
+        self._mic_source = new_mic
+
     def _handle_audio_track_errors(self, audio_results: list, result: SessionResult) -> None:
         """오디오 트랙 결과 중 마이크 에러 발생 시 전환을 트리거하고 경고를 기록합니다."""
         for track in audio_results:
@@ -241,6 +281,8 @@ class RecordingSession:
                 result.warnings.append(
                     f"세그먼트 {track.name}: 전 구간 무음 (장치 설정 확인 필요)"
                 )
+                if track.name == "mic":
+                    self._maybe_switch_silent_mic(result)
 
     def _resolve_mic(self):
         """이 세션에서 쓸 마이크. 한 번만 고르고 그대로 씁니다.
@@ -258,10 +300,16 @@ class RecordingSession:
             return None
 
         explicit = str(cfg.get("recording.audio.mic_device", "") or "").strip()
-        if explicit or not cfg.get("recording.audio.mic_auto_select", True):
+        auto = bool(cfg.get("recording.audio.mic_auto_select", True))
+        # 이름이 있으면 그게 유일한 진실 — 단 auto 가 켜졌는데 그 장치가 **사라졌으면**(열거에
+        # 없음) 침묵으로 유실하지 말고 살아 있는 마이크로 폴백한다. auto 가 꺼졌으면 자동선택 안 함.
+        if (explicit and (not auto or devices.mic_name_present(explicit))) or (not explicit and not auto):
             # 리졸버가 평소처럼 이름으로 찾습니다.
             self._mic_source = None
             return None
+        if explicit:
+            log.warning("설정된 마이크 '%s' 가 보이지 않습니다 — 살아 있는 마이크로 자동 폴백합니다.",
+                        explicit)
 
         def pick():
             return devices.select_working_mic(
