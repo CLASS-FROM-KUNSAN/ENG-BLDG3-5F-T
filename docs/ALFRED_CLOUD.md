@@ -8,20 +8,39 @@ VB-CABLE `dshow`(오디오)로 캡처합니다. 그래서 **PC 가 꺼지면 아
 목표입니다.
 
 ## 선택한 접근 (사용자 결정)
-**Alfred 앱은 그대로 두고**, 클라우드가 **Android 에뮬레이터**로 Alfred 뷰어를 띄워 그 화면을
-캡처합니다. 즉 "PC 의 뷰어 캡처"를 클라우드 에뮬레이터로 옮깁니다.
+**Alfred 앱은 그대로 두고**, 클라우드가 **Playwright 헤드리스 브라우저**로 **alfred.camera 웹뷰어**를
+엽니다. Alfred 계정은 **Google 로그인**이라 CI 에서 비번 자동입력이 불가 → 사람이 **한 번** 로컬에서
+로그인한 **세션(storage_state: 쿠키+localStorage)**을 저장·업로드해 재사용합니다.
 
 ```
-폰(Alfred 카메라, 온라인) ──Alfred 클라우드──▶ [GitHub Actions 러너]
-                                                 Android 에뮬레이터(Alfred 뷰어 로그인·라이브뷰)
-                                                 → x11grab(영상)+pulse(오디오) → 조각 mkv
-                                                 → python -m syncnote.alfred upload → GitHub 릴리스
+사람(로컬, 1회): alfred login → 창 브라우저로 Google 로그인 → 세션 저장
+               alfred session-secret --set → base64 로 GitHub 시크릿 ALFRED_SESSION_B64
+
+GitHub Actions (수업시간 cron, ≤6h):
+  Xvfb :99 + PulseAudio
+  세션 디코드 → Playwright(창 있는 모드로 Xvfb 에) 가 세션으로 라이브뷰를 염
+  → x11grab(:99, 그 브라우저 창) 영상 + pulse 오디오 → 조각 mkv (alfred record, backend=linux)
+  → alfred upload → GitHub 릴리스(alfred-YYYY-MM-DD)
 ```
 
-- **cron 트리거**로 수업 시간마다 깨어나 **≤6h**(Actions 작업 한도) 녹화 후 업로드하고 종료.
 - 업로드는 **이미 OS 무관**(`alfred upload` = GitHub REST). 바뀌는 건 **캡처 입력뿐**:
-  `alfred.backend = "linux"` → `x11grab`(에뮬레이터 X 디스플레이) + `pulse`(에뮬레이터 오디오).
-  (코드: `src/syncnote/alfred/pipeline.py` 의 `video_input`/`audio_input`.)
+  `alfred.backend = "linux"` → `x11grab`(브라우저가 그려진 X 디스플레이) + `pulse`(브라우저 오디오).
+  (코드: `src/syncnote/alfred/pipeline.py`.)
+- 브라우저는 **헤드리스가 아니라 Xvfb 에 창을 그려야** x11grab 으로 잡힙니다(viewer.open_live_view).
+
+## 준비 (사람이 하는 2단계 — 사용자 요청)
+1. **세션 저장(로컬, 창 브라우저):**
+   ```
+   python -m syncnote.alfred login
+   # 열린 브라우저에서 Google 로그인 → 카메라 라이브뷰가 보이면 터미널에서 Enter
+   # → state/alfred_session.json 저장
+   ```
+2. **세션을 GitHub 시크릿으로:**
+   ```
+   python -m syncnote.alfred session-secret --set        # gh 로 ALFRED_SESSION_B64 설정(값은 stdin)
+   # (gh 없으면 --set 없이 실행 → base64 파일 + 올릴 명령 안내)
+   ```
+   세션 쿠키는 **채팅/argv 에 남기지 말 것** — session-secret 이 stdin 으로 넘깁니다.
 
 ## 솔직한 난관 (깨지기 쉬움 — 러너에서 반복 검증 필요)
 1. **Alfred 의 에뮬레이터/루팅 탐지**: 많은 앱이 에뮬레이터에서 로그인·재생을 거부. Play
