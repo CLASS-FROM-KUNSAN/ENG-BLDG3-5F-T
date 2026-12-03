@@ -347,6 +347,7 @@ def test_bootstrap_python_script_is_pinned_and_verified():
     assert re.search(r"https://github\.com/\S+\.tar\.gz", t), "핀된 https 다운로드 URL 이 있어야"
     assert re.search(r"\b[0-9a-f]{64}\b", t), "SHA-256 핀 값이 있어야"
     assert "Get-FileHash" in t and "-ne $Sha256" in t, "받은 파일 SHA-256 검증(불일치면 설치 안 함)"
+    assert "$Size" in t and "-ne $Size" in t, "SHA 전에 크기도 확인(잘린/HTML 조기 차단 — git_fetch parity)"
     assert "AllowHosts" in t, "호스트 허용목록(방어심층)"
     assert "tar -xf" in t, "윈도우 기본 tar.exe 로 추출"
 
