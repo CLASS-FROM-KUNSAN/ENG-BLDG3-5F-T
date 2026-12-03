@@ -46,6 +46,9 @@ scripts\devices.bat           REM 오디오 장치 이름 확인 -> config.toml 
 scripts\doctor.bat            REM 환경 점검
 ```
 
+> **전체 명령어 트리 · 정규화된 폴더/런타임 구조 · 완전 삭제(라이브러리·레지스트리·작업
+> 스케줄러 등록 제거)** 는 [docs/COMMANDS.md](docs/COMMANDS.md) 에 한곳에 정리돼 있습니다.
+
 `config.toml` 에서 최소한 이것들은 고쳐야 합니다.
 
 | 항목 | 설명 |
