@@ -383,7 +383,18 @@ def test_repair_env_rebuilds_venv_from_bundled_runtime():
 
 def test_common_bat_self_heals_a_broken_venv():
     c = read("_common.bat")
-    assert "repair_env.ps1" in c, "_common.bat 이 깨진 venv 를 복구해야"
-    # 트리거: 번들이 있고 PY 가 venv 가 아닐 때(=venv 못 씀)만, 그 뒤 다시 탐지
-    assert r".python\python\python.exe" in c and r".venv\Scripts\python.exe" in c
-    assert c.index("repair_env.ps1") < c.rindex('call "%~dp0_find_python.bat"')
+    assert 'repair_env.ps1" -Repo' in c, "_common.bat 이 깨진 venv 를 복구해야"
+    # 핵심: 복구 발화가 '.venv 존재'에 걸려야 한다. 시스템 Python 으로 커미셔닝된 PC 는
+    # 번들(.python)이 없으므로, 트리거를 .python 선존에만 걸면 Python 삭제 때 복구가
+    # 아예 안 돈다(= 실제 발견된 버그). .venv 가 있는데 PY 가 venv 가 아니면(=깨짐) 발화.
+    assert r'if exist "%REPO%\.venv\Scripts\python.exe" set "SN_HEAL=1"' in c, \
+        "커미셔닝된 PC(.venv 있음)의 깨진 venv 에서 복구가 발화해야(번들 선존에만 걸면 안 됨)"
+    assert r'not "%PY%"=="%REPO%\.venv\Scripts\python.exe"' in c   # venv 가 아닐 때만
+    # 복구 호출이 재탐지보다 먼저(주석 아닌 실제 호출 기준)
+    assert c.index('repair_env.ps1" -Repo') < c.rindex('call "%~dp0_find_python.bat"')
+
+
+def test_repair_env_does_not_pile_up_broken_venvs():
+    t = (SCRIPTS / "repair_env.ps1").read_text(encoding="utf-8-sig")
+    assert ".venv.broken-*" in t and "Remove-Item" in t, \
+        "반복 복구 때 .venv.broken-* 가 쌓이지 않게 이전 것을 지워야(멱등 정규화)"
