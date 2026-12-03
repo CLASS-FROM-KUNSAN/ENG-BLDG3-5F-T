@@ -142,6 +142,43 @@ def cmd_doctor(args) -> int:
     return 0 if not problems else 1
 
 
+def _session_path(args, layout) -> Path:
+    return Path(args.state) if args.state else (Path(layout.state) / "alfred_session.json")
+
+
+def _viewer_url(args, cfg) -> str:
+    from . import viewer
+    return args.url or str(cfg.get("alfred.viewer_url", "") or viewer.DEFAULT_URL)
+
+
+def cmd_login(args) -> int:
+    """창 있는 브라우저로 alfred.camera 를 열고, 사람이 Google 로그인하면 세션을 저장."""
+    from . import viewer
+    cfg, layout, _ac = _load(args)
+    viewer.save_session(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
+                        wait=(args.wait or None))
+    return 0
+
+
+def cmd_view(args) -> int:
+    """(CI) 저장된 세션으로 라이브뷰를 열고 N 분 유지 — 그동안 alfred record 가 x11grab."""
+    from . import viewer
+    cfg, layout, _ac = _load(args)
+    viewer.open_live_view(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
+                          keep_sec=(args.minutes or 1.0) * 60, headless=not args.headful)
+    return 0
+
+
+def cmd_session_secret(args) -> int:
+    """저장된 세션을 base64 로 GitHub 시크릿에 올림(값은 stdin — argv/로그에 안 남음)."""
+    from . import viewer
+    cfg, layout, ac = _load(args)
+    repo = args.repo or (f"{ac.owner}/{ac.repo}" if ac.owner and ac.repo else "")
+    viewer.session_to_secret(state_path=_session_path(args, layout), name=args.name,
+                             repo=repo, do_set=args.set)
+    return 0
+
+
 # -- 공통 실행 보조 ----------------------------------------------------------
 def _wait(proc, minutes, *, alive=None) -> None:
     deadline = time.time() + minutes * 60 if minutes else None
@@ -189,6 +226,27 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--print-cmd", action="store_true")
         if extra in ("run", "upload"):
             sp.add_argument("--dry-run", action="store_true")
+
+    # 웹뷰어(Google 로그인 세션) 명령 — Alfred 클라우드 녹화용(docs/ALFRED_CLOUD.md)
+    sp = sub.add_parser("login", help="창 브라우저로 alfred.camera 로그인 후 세션 저장")
+    sp.set_defaults(func=cmd_login)
+    sp.add_argument("--url", default="")
+    sp.add_argument("--state", default="")
+    sp.add_argument("--wait", type=float, default=0.0, help="무인: N초 뒤 저장(없으면 Enter 대기)")
+
+    sp = sub.add_parser("view", help="(CI) 저장된 세션으로 라이브뷰 유지")
+    sp.set_defaults(func=cmd_view)
+    sp.add_argument("--url", default="")
+    sp.add_argument("--state", default="")
+    sp.add_argument("--minutes", type=float, default=1.0)
+    sp.add_argument("--headful", action="store_true", help="Xvfb 에 창을 그려 x11grab 로 잡히게")
+
+    sp = sub.add_parser("session-secret", help="저장된 세션을 GitHub 시크릿으로 올림")
+    sp.set_defaults(func=cmd_session_secret)
+    sp.add_argument("--state", default="")
+    sp.add_argument("--name", default="ALFRED_SESSION_B64")
+    sp.add_argument("--repo", default="", help="owner/repo (비우면 alfred/github 설정에서)")
+    sp.add_argument("--set", action="store_true", help="실제로 gh 로 시크릿 설정(아니면 명령만 안내)")
     return p
 
 
