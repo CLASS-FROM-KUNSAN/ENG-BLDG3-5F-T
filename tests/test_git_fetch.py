@@ -164,3 +164,58 @@ def test_updater_resolve_git_uses_recovery(monkeypatch, tmp_path):
         assert seen["cmd"][0] == r"C:\mingit\cmd\git.exe"       # 복구한 git 으로 호출
     finally:
         updater._GIT_EXE = orig
+
+
+# -- 둘째 소스: MinGit zip 이 실패(404/해시 드리프트)하면 winget 으로 폴백 --------
+def test_mingit_fails_then_winget_second_source(tmp_path):
+    _p = _pin  # noqa: F841 (가독성)
+    # install_zip 이 실패하도록, opener 가 핀과 다른 크기의 zip 을 돌려줌(크기 불일치 -> download 예외)
+    pinned = _zip({"cmd/git.exe": b"EXE"})
+    import hashlib as _h
+    tools = tmp_path / "tools"
+    wglink = tmp_path / "LA" / "Microsoft" / "WinGet" / "Links"
+
+    def fake_run(cmd, **k):
+        if "install" in cmd:                                    # winget install -> git 이 '생김'
+            wglink.mkdir(parents=True, exist_ok=True)
+            (wglink / "git.exe").write_bytes(b"g")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return types.SimpleNamespace(returncode=0, stdout="git version 2.56.1", stderr="")  # works()
+
+    def fake_which(name):
+        return str(tmp_path / "winget.exe") if name == "winget" else None
+
+    def bad_opener(url):
+        return Resp(_zip({"cmd/git.exe": b"TOTALLY-DIFFERENT-LONGER"}))   # 크기/해시 불일치
+
+    import syncnote.git_fetch as M
+    orig_sha, orig_size = M.GIT_SHA256, M.GIT_SIZE
+    M.GIT_SHA256, M.GIT_SIZE = _h.sha256(pinned).hexdigest(), len(pinned)
+    try:
+        r = M.install(tools, root=tmp_path, run=fake_run, which=fake_which, opener=bad_opener,
+                      env={"LOCALAPPDATA": str(tmp_path / "LA")}, platform="win32",
+                      say=lambda _m: None)
+    finally:
+        M.GIT_SHA256, M.GIT_SIZE = orig_sha, orig_size
+    assert r.ok, r.tried
+    assert [s for s, _ in r.tried] == ["찾기", "MinGit zip", "winget"]   # zip 실패 -> winget 성공
+
+
+# -- git PATH 가시성: 받아 둔 번들 git 을 이 프로세스 PATH 에 올림(다운로드 안 함) ----
+def test_on_path_noop_when_system_git_present():
+    env = {"PATH": r"C:\sys"}
+    got = G.on_path(which=lambda n: r"C:\sys\git.exe" if n == "git" else None, env=env)
+    assert got.endswith("git.exe") and env["PATH"] == r"C:\sys"          # 안 건드림
+
+
+def test_on_path_adds_bundled_git_dir(tmp_path):
+    gdir = tmp_path / "tools" / "git" / "cmd"
+    gdir.mkdir(parents=True)
+    (gdir / "git.exe").write_bytes(b"g")
+    env = {"PATH": r"C:\sys"}
+    got = G.on_path(data_dir=tmp_path, root=tmp_path, which=lambda _n: None, env=env)
+    assert got and got.endswith("git.exe")
+    assert str(gdir).lower() in env["PATH"].lower()                      # PATH 앞에 붙음
+    before = env["PATH"]
+    G.on_path(data_dir=tmp_path, root=tmp_path, which=lambda _n: None, env=env)
+    assert env["PATH"] == before                                        # 멱등(중복 안 붙음)

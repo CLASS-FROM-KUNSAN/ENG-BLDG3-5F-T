@@ -26,6 +26,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 $Version    = '3.12.16'
 $Url        = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16+20261124-x86_64-pc-windows-msvc-install_only.tar.gz'
 $Sha256     = '8152ff5b6c6c044ddbbaa3531dda59cb9ce5bd6cb670d4c9ac2e3ab91afa8778'
+$Size       = 47497711   # bytes; an early guard before the SHA-256 (a wrong size = truncated/HTML)
 $AllowHosts = @('github.com', 'objects.githubusercontent.com', 'codeload.github.com')
 
 $dest = Join-Path $Repo '.python'
@@ -57,9 +58,11 @@ try {
     try { $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri $Url -OutFile $arc -UseBasicParsing }
     finally { $ProgressPreference = $prev }
 
+    $len = (Get-Item -LiteralPath $arc).Length
+    if ($len -ne $Size) { Say ('size mismatch - not installing (got ' + $len + ' / expected ' + $Size + '; truncated or an HTML error page)'); exit 4 }
     $got = (Get-FileHash -LiteralPath $arc -Algorithm SHA256).Hash.ToLower()
     if ($got -ne $Sha256) { Say ('SHA-256 mismatch - not installing (got ' + $got + ')'); exit 4 }
-    Say 'SHA-256 verified; extracting ...'
+    Say 'size + SHA-256 verified; extracting ...'
 
     $stage = Join-Path $work 'x'
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
