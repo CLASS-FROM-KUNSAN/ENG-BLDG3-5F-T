@@ -152,11 +152,12 @@ def _viewer_url(args, cfg) -> str:
 
 
 def cmd_login(args) -> int:
-    """창 있는 브라우저로 alfred.camera 를 열고, 사람이 Google 로그인하면 세션을 저장."""
+    """창 있는 브라우저로 alfred.camera 를 열고 세션을 저장. --real-chrome 면 평소 Chrome 프로필 재사용."""
     from . import viewer
     cfg, layout, _ac = _load(args)
     viewer.save_session(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
-                        wait=(args.wait or None))
+                        wait=(args.wait or None), use_real_chrome=args.real_chrome,
+                        chrome_profile=args.chrome_profile)
     return 0
 
 
@@ -233,6 +234,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--url", default="")
     sp.add_argument("--state", default="")
     sp.add_argument("--wait", type=float, default=0.0, help="무인: N초 뒤 저장(없으면 Enter 대기)")
+    sp.add_argument("--real-chrome", action="store_true",
+                    help="평소 쓰는 Chrome 프로필 재사용(이미 로그인됨 — Google OAuth 건너뜀). "
+                         "Chrome 을 완전히 닫고 실행하세요.")
+    sp.add_argument("--chrome-profile", default="Default", help="Chrome 서브프로필(기본 Default)")
 
     sp = sub.add_parser("view", help="(CI) 저장된 세션으로 라이브뷰 유지")
     sp.set_defaults(func=cmd_view)

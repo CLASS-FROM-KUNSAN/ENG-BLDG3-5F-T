@@ -14,6 +14,8 @@ Alfred 계정은 Google 로그인이라 CI 에서 이메일/비번 자동입력�
 from __future__ import annotations
 
 import base64
+import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -55,39 +57,74 @@ def _launch(pw, *, headless: bool, args: list[str] | None = None):
         raise
 
 
+def chrome_user_data_dir() -> Path:
+    """이 PC 의 '평소 쓰는 Chrome' 사용자 데이터 폴더."""
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / "Google" / "Chrome" / "User Data"
+
+
+# 세션에 담을 도메인 — Alfred 만. 실제 Chrome 프로필을 쓰면 storage_state 가 '모든 사이트' 쿠키를
+# 담으므로(은행·구글 등), Alfred 관련만 남겨 시크릿에 올립니다(프라이버시).
+SESSION_DOMAINS = ("alfred.camera",)
+
+
+def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
+    """storage_state 를 지정 도메인(기본 alfred.camera)만 남깁니다."""
+    def keep(val: str) -> bool:
+        v = str(val or "").lower()
+        return any(n in v for n in needles)
+    cookies = [c for c in state.get("cookies", []) if keep(c.get("domain", ""))]
+    origins = [o for o in state.get("origins", []) if keep(o.get("origin", ""))]
+    return {"cookies": cookies, "origins": origins}
+
+
 def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None = None,
-                 channel: str = "chrome", profile_dir: Path | None = None) -> Path:
-    """창 있는 **진짜 Chrome** 으로 url 을 열고, 사람이 로그인하면 세션을 state_path 에 저장.
+                 channel: str = "chrome", profile_dir: Path | None = None,
+                 use_real_chrome: bool = False, chrome_profile: str = "Default") -> Path:
+    """창 있는 **진짜 Chrome** 으로 url 을 열고, (이미 로그인돼 있으면) 세션을 state_path 에 저장.
 
-    Google OAuth 는 '자동화 브라우저'(Chrome for Testing)에서 '안전하지 않은 브라우저' 로 막습니다.
-    그래서 (1) channel="chrome" 로 설치된 **진짜 Chrome** 을, (2) 자동화 플래그(--enable-automation /
-    AutomationControlled)를 떼고, (3) 전용 영속 프로필(user-data-dir)로 띄웁니다 — 그래야 Google
-    로그인이 통과하고 로그인이 그 프로필에 유지됩니다. Chrome 이 없으면 번들 Chromium 으로 폴백
-    (그 경우 Google 로그인이 막힐 수 있습니다).
+    Google OAuth 는 Playwright 가 제어하는 브라우저에서 '안전하지 않은 브라우저' 로 끝내 막습니다
+    (빈 팝업에서 멈춤). 가장 확실한 길은 **로그인을 새로 하지 않고**, 당신이 **평소 쓰는 Chrome
+    프로필(이미 Alfred/Google 로그인됨)을 그대로 여는 것**입니다(use_real_chrome=True). 그러면
+    OAuth 없이 라이브뷰가 바로 뜨고, 그 쿠키/스토리지를 세션으로 저장합니다.
+    **주의: 이 경우 Chrome 을 완전히 닫고 실행하세요(프로필 잠금).**
 
+    use_real_chrome=False 면 전용 프로필에서 직접 로그인(대개 Google 이 막음 — 되면 좋고).
     wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
     """
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"
-    profile.mkdir(parents=True, exist_ok=True)
+    if use_real_chrome:
+        udd = chrome_user_data_dir()
+        profile = udd                       # 평소 Chrome User Data (서브프로필은 아래 arg 로 선택)
+        prof_args = [f"--profile-directory={chrome_profile}"]
+    else:
+        profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"
+        profile.mkdir(parents=True, exist_ok=True)
+        prof_args = []
     launch = {
         "user_data_dir": str(profile),
         "headless": False,
         "no_viewport": True,
         "ignore_default_args": ["--enable-automation"],
-        "args": ["--disable-blink-features=AutomationControlled", "--start-maximized"],
+        "args": ["--disable-blink-features=AutomationControlled", "--start-maximized", *prof_args],
     }
     with _sync_playwright() as pw:
         try:
             ctx = pw.chromium.launch_persistent_context(channel=channel, **launch)
         except Exception as exc:            # noqa: BLE001 — Chrome 없으면 번들로
+            if use_real_chrome:
+                raise                       # 실프로필엔 번들 폴백이 의미 없음(Chrome 종료 후 재시도)
             log.warning("진짜 Chrome(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
                         "(Google 로그인이 막힐 수 있음): %s", channel, exc)
             ctx = pw.chromium.launch_persistent_context(**launch)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(url, wait_until="domcontentloaded")
-        print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
+        if use_real_chrome:
+            print("\n[alfred] 당신의 Chrome 프로필로 열었습니다(이미 로그인돼 있으면 로그인 불필요).")
+            print("[alfred] 카메라 **라이브뷰**가 보이는지 확인하세요(안 보이면 거기서 라이브뷰로 이동).")
+        else:
+            print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
         if wait:
             print(f"[alfred] {int(wait)}초 뒤 세션을 저장합니다...")
             time.sleep(float(wait))
@@ -96,9 +133,14 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
                 input("[alfred] 다 됐으면 이 터미널에서 Enter 를 누르세요... ")
             except EOFError:
                 time.sleep(60)              # 무인(파이프) 이면 60초 뒤 저장
-        ctx.storage_state(path=str(state_path))
+        full = ctx.storage_state()
+        filtered = _filter_state(full)
+        state_path.write_text(json.dumps(filtered), encoding="utf-8")
         ctx.close()
-    print(f"[alfred] 세션 저장됨: {state_path}  (프로필: {profile})")
+    nc = len(filtered.get("cookies", []))
+    print(f"[alfred] 세션 저장됨: {state_path}  (alfred.camera 쿠키 {nc}개만; 다른 사이트 제외)")
+    if nc == 0:
+        print("[alfred] ⚠ alfred.camera 쿠키가 0개 — 라이브뷰가 로그인된 상태가 아니었을 수 있습니다.")
     return state_path
 
 
