@@ -55,19 +55,39 @@ def _launch(pw, *, headless: bool, args: list[str] | None = None):
         raise
 
 
-def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None = None) -> Path:
-    """창 있는 브라우저로 url 을 열고, 사람이 로그인하면 세션을 state_path 에 저장.
+def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None = None,
+                 channel: str = "chrome", profile_dir: Path | None = None) -> Path:
+    """창 있는 **진짜 Chrome** 으로 url 을 열고, 사람이 로그인하면 세션을 state_path 에 저장.
+
+    Google OAuth 는 '자동화 브라우저'(Chrome for Testing)에서 '안전하지 않은 브라우저' 로 막습니다.
+    그래서 (1) channel="chrome" 로 설치된 **진짜 Chrome** 을, (2) 자동화 플래그(--enable-automation /
+    AutomationControlled)를 떼고, (3) 전용 영속 프로필(user-data-dir)로 띄웁니다 — 그래야 Google
+    로그인이 통과하고 로그인이 그 프로필에 유지됩니다. Chrome 이 없으면 번들 Chromium 으로 폴백
+    (그 경우 Google 로그인이 막힐 수 있습니다).
 
     wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
     """
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
+    profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    launch = {
+        "user_data_dir": str(profile),
+        "headless": False,
+        "no_viewport": True,
+        "ignore_default_args": ["--enable-automation"],
+        "args": ["--disable-blink-features=AutomationControlled", "--start-maximized"],
+    }
     with _sync_playwright() as pw:
-        browser = _launch(pw, headless=False)   # 로그인은 눈으로 봐야 하니 창 있게
-        ctx = browser.new_context()
-        page = ctx.new_page()
+        try:
+            ctx = pw.chromium.launch_persistent_context(channel=channel, **launch)
+        except Exception as exc:            # noqa: BLE001 — Chrome 없으면 번들로
+            log.warning("진짜 Chrome(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
+                        "(Google 로그인이 막힐 수 있음): %s", channel, exc)
+            ctx = pw.chromium.launch_persistent_context(**launch)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(url, wait_until="domcontentloaded")
-        print("\n[alfred] 열린 브라우저에서 Google 로그인을 끝내고, 카메라 라이브뷰가 보이게 하세요.")
+        print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
         if wait:
             print(f"[alfred] {int(wait)}초 뒤 세션을 저장합니다...")
             time.sleep(float(wait))
@@ -75,10 +95,10 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
             try:
                 input("[alfred] 다 됐으면 이 터미널에서 Enter 를 누르세요... ")
             except EOFError:
-                time.sleep(60)                  # 무인(파이프) 이면 60초 뒤 저장
+                time.sleep(60)              # 무인(파이프) 이면 60초 뒤 저장
         ctx.storage_state(path=str(state_path))
-        browser.close()
-    print(f"[alfred] 세션 저장됨: {state_path}")
+        ctx.close()
+    print(f"[alfred] 세션 저장됨: {state_path}  (프로필: {profile})")
     return state_path
 
 
