@@ -456,7 +456,12 @@ def select_working_mic(*, duration_sec: float = 1.5,
         if not mic:
             return False
         name = str(getattr(mic, "name", "") or "").lower()
-        if is_mix_device(name):                 # '스테레오 믹스' 류는 마이크가 아님
+        # 스테레오 믹스 + VB-CABLE(가상 오디오 케이블)은 '진짜 마이크' 가 아니라 자동 선택에서
+        # 뺍니다 — resolve_mic_source 와 같은 기준(_skip_default_mic). 전에는 여기서 믹스만
+        # 빼서, 실마이크가 없는 PC(실기 HUM-4F)의 자동 선택이 CABLE Output 을 집어 무음으로
+        # 녹음했습니다. 사람이 mic_device 에 직접 'CABLE Output' 을 적으면 그건 이름으로 찾아
+        # 그대로 씁니다(이 자동 경로를 타지 않음).
+        if _skip_default_mic(name):
             return True
         return any(ex in name for ex in excl_set)
 

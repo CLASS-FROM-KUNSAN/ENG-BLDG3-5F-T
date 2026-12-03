@@ -377,9 +377,26 @@ def test_repair_env_rebuilds_venv_from_bundled_runtime():
     assert "pip install -r" in t, "requirements 를 재설치해야"
     assert "bootstrap_python.ps1" in t, "번들이 없으면 먼저 provision 해야"
     assert "Mutex" in t, "동시 호출(로그온 작업들)을 직렬화해야"
-    assert "RunAs" in t, "Program Files 를 못 쓰면 UAC 로 자가 승격해야"
+    # 핵심(user-writable 전환): 복구는 USER 위치(LOCALAPPDATA\sync-note\runtime)에 venv 를
+    # 만들어 Program Files 쓰기·UAC 가 필요 없어야 한다. 그래서 자가 승격(RunAs)도 없어야.
+    assert r"sync-note\runtime" in t and "LOCALAPPDATA" in t, \
+        "복구 venv 는 user-writable 위치(LOCALAPPDATA\\sync-note\\runtime)에 — 무UAC"
+    assert "RunAs" not in t, "더는 UAC 자가승격을 쓰지 않는다(user-writable 라 불필요)"
     # 건강하면 아무것도 안 함(복구는 깨졌을 때만)
     assert "import " in t and "LASTEXITCODE" in t, "venv 건강검사(healthy 면 no-op)"
+
+
+def test_find_python_and_common_look_in_the_user_recovery_location():
+    f = (SCRIPTS / "_find_python.bat").read_bytes().decode("ascii")
+    assert r"%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe" in f, \
+        "_find_python 이 user-writable 복구 venv 를 후보로 봐야(repo .venv 깨지면 폴백)"
+    assert r"%LOCALAPPDATA%\sync-note\runtime\.python\python\python.exe" in f
+    c = read("_common.bat")
+    # 복구 발화 조건: PY 가 repo .venv 도 user .venv 도 아닐 때(둘 다 못 쓸 때)
+    assert r'not "%PY%"=="%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe"' in c
+    # bootstrap 은 -Dest 로 설치 위치를 받을 수 있어야(repair 가 user 위치로 provision)
+    b = (SCRIPTS / "bootstrap_python.ps1").read_bytes().decode("ascii")
+    assert "$Dest" in b, "bootstrap_python.ps1 이 -Dest(설치 위치)를 받아야"
 
 
 def test_common_bat_self_heals_a_broken_venv():
