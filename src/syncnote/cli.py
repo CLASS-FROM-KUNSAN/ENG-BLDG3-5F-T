@@ -51,6 +51,15 @@ def _load(args) -> tuple[config_module.Config, Layout]:
     cfg = config_module.load(args.config, lenient=bool(getattr(args, "lenient_config", False)))
     layout = Layout(cfg.data_dir)
     layout.ensure()
+    # git 이 지워졌어도 다른 명령(remote-ops·incidents·doctor·release_sources)의 bare 'git'
+    # 호출이 updater 가 받아 둔 번들 git(data_dir/tools/git)을 찾게 PATH 에 올립니다. 다운로드는
+    # 하지 않습니다(없으면 그대로). 시스템 git 이 있으면 아무것도 안 함.
+    try:
+        from . import git_fetch
+
+        git_fetch.on_path(data_dir=cfg.data_dir)
+    except Exception as exc:                # noqa: BLE001 — PATH 보강 실패로 명령을 세우지 않음
+        log.debug("git PATH 보강 실패: %s", exc)
     setup_logging(
         layout.logs,
         level=args.log_level or str(cfg.get("general.log_level", "INFO")),
