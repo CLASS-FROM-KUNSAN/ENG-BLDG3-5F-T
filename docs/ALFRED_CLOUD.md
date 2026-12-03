@@ -28,12 +28,32 @@ GitHub Actions (수업시간 cron, ≤6h):
   (코드: `src/syncnote/alfred/pipeline.py`.)
 - 브라우저는 **헤드리스가 아니라 Xvfb 에 창을 그려야** x11grab 으로 잡힙니다(viewer.open_live_view).
 
+## 관리 창 (GUI) — `scripts\alfred_admin.bat`
+터미널 대신 창에서 버튼으로: **점검(doctor) / 로그인·세션 저장 / 세션 점검(verify) / 라이브뷰 /
+시크릿 업로드 / 조각 업로드 / 클라우드 녹화 실행(gh) / 설정 편집기 / 세션 폴더**. 각 동작은
+`python -m syncnote.alfred <명령>` 을 하위프로세스로 돌리고 출력을 로그창에 실시간 표시합니다
+(직접 실행: `py -m syncnote.alfred gui`). 두 런처(`alfred_admin.bat`·`timetable_edit.bat`)는
+**관리자 권한 실행을 원칙**으로 하되, 승격이 안 되는 계정에서는 그대로 실행합니다(best-effort).
+PySide6 가 필요합니다(없으면 설치 안내). 시작 시 **필수 Alfred 설정(expect_account/expect_device)**
+이 비어 있으면 배너로 알리고 [설정 편집기 열기] 로 채우게 합니다.
+
+> Alfred 설정(`viewer_url`·`backend`·`expect_account`·`expect_device` 등)은 **설정 편집기**
+> (`scripts\timetable_edit.bat`)와 **config.example.toml** 에서 관리합니다. `enabled=true` 면
+> `expect_account`/`expect_device` 는 **필수**(doctor 경고 + 클라우드는 `verify-session --require`
+> 가 차단).
+
 ## 준비 (사람이 하는 2단계 — 사용자 요청)
 1. **세션 저장(로컬, 창 브라우저):**
    ```
-   python -m syncnote.alfred login
-   # 열린 브라우저에서 Google 로그인 → 카메라 라이브뷰가 보이면 터미널에서 Enter
-   # → state/alfred_session.json 저장
+   # 권장: Chrome 을 완전히 닫고(트레이·백그라운드 포함) 평소 프로필을 그대로 연다 — 이미
+   #       Alfred/Google 로그인돼 있어 OAuth 없이 라이브뷰가 바로 뜬다.
+   python -m syncnote.alfred login --real-chrome
+   # 라이브뷰가 보이면 터미널에서 Enter → state/alfred_session.json 저장(alfred.camera 쿠키만)
+   #
+   # Chrome 을 닫기 싫으면(프로필 복사본, 세션이 빠질 수 있음):
+   #   python -m syncnote.alfred login --real-chrome --copy-profile
+   # 평소 프로필이 아닌 전용 프로필로 새로 로그인(대개 Google 이 자동화 브라우저를 막음):
+   #   python -m syncnote.alfred login
    ```
 2. **세션을 GitHub 시크릿으로:**
    ```
@@ -64,7 +84,23 @@ GitHub Actions (수업시간 cron, ≤6h):
   난관을 여기서 실측하며 해결(또는 한계 확인).
 - **단계 3**: 안정화되면 cron(수업 시간) + 재시도·실패알림. 필요 시 VM 로 승격.
 
+## 신원 게이트 (엉뚱한 카메라 수집 방지)
+한 레포(이 레포)가 여러 교실을 담으므로 **레포명↔기기명 유사도(퍼지) 매칭은 부적절**합니다
+(과매칭/누락). 대신 세션 안의 **명시적 식별자로 정확 일치**합니다. 세션 localStorage 에
+신뢰할 수 있는 신원이 있습니다: 로그인 계정(`*.email` / `*.appUserId`)과 카메라 리소스
+(`ac.viewer.device.resource`). 워크플로는 디코드한 세션이 **지정한** 계정/기기와 정확히 같을
+때만 수집하고, 다르면 job 을 실패시켜(녹화·업로드 안 함) 엉뚱한 카메라를 잡지 않습니다.
+
+- 설정: 시크릿 `ALFRED_EXPECT_ACCOUNT`(email 또는 appUserId), `ALFRED_EXPECT_DEVICE`
+  (device.resource). 레포에 PII 를 커밋하지 않도록 **값은 시크릿으로**.
+- 로컬 점검:  `python -m syncnote.alfred verify-session --state state/alfred_session.json
+  --expect-account <email>`  (일치=0, 불일치=1; ID 는 출력에 마스킹됨).
+- `--require`(CI 가 씀): 기대값이 하나도 없으면 통과시키지 않고 거부(의도적 1:1 지정 강제).
+- 설정은 `[alfred] expect_account/expect_device` 로도 가능하나, CI 는 env(시크릿)가 우선.
+
 ## 필요한 시크릿(러너)
+- `ALFRED_SESSION_B64`: 로컬에서 저장한 Google 로그인 세션(base64). `login` + `session-secret`.
+- `ALFRED_EXPECT_ACCOUNT` / `ALFRED_EXPECT_DEVICE`: 신원 게이트 기대값(위 참고).
 - `SYNCNOTE_GITHUB_TOKEN`: 업로드용 토큰(릴리스 쓰기). CI 에서 `python -m syncnote secrets
   set github` 로 넣거나 업로더가 env 로 읽게.
 - `ALFRED_EMAIL` / `ALFRED_PASSWORD`: 에뮬레이터 Alfred 로그인(단계 2).
