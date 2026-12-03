@@ -76,7 +76,9 @@ REM checkout (no .venv and no .python) is left to setup.bat. docs/SETUP.md "Pyth
 set "SN_HEAL="
 if exist "%REPO%\.venv\Scripts\python.exe" set "SN_HEAL=1"
 if exist "%REPO%\.python\python\python.exe" set "SN_HEAL=1"
-if defined SN_HEAL if /i not "%PY%"=="%REPO%\.venv\Scripts\python.exe" (
+if exist "%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe" set "SN_HEAL=1"
+if exist "%LOCALAPPDATA%\sync-note\runtime\.python\python\python.exe" set "SN_HEAL=1"
+if defined SN_HEAL if /i not "%PY%"=="%REPO%\.venv\Scripts\python.exe" if /i not "%PY%"=="%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe" (
     "%SN_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0repair_env.ps1" -Repo "%REPO%"
     call "%~dp0_find_python.bat"
     if not defined PY set "PY=%~dp0_no_python.bat"

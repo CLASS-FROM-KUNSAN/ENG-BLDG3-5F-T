@@ -57,6 +57,57 @@ def test_record_cmd_requires_audio_device():
         build_record_cmd("ffmpeg", RecordSpec(audio_device=""), "o.mkv", segment_sec=60)
 
 
+# -- 클라우드(linux 에뮬레이터) backend: x11grab + pulse ----------------------
+def test_linux_backend_uses_x11grab_and_pulse():
+    """PC 없이 깃허브에서 녹화: Android 에뮬레이터가 그리는 X 디스플레이를 x11grab, 오디오는
+    pulse. 업로드(alfred upload)는 OS 무관이므로 캡처 입력만 바뀐다. docs/ALFRED_CLOUD.md"""
+    spec = RecordSpec(backend="linux", display=":99", region="0,0,720,1280")
+    cmd = build_record_cmd("ffmpeg", spec, "a_%Y%m%d.mkv", segment_sec=300)
+    assert "x11grab" in cmd and "gdigrab" not in cmd
+    assert cmd[cmd.index("-video_size") + 1] == "720x1280"
+    assert ":99+0,0" in cmd                             # 디스플레이+영역
+    assert "pulse" in cmd and "dshow" not in cmd        # pulse 오디오(dshow 아님)
+    assert "libx264" in cmd and "segment" in cmd        # 인코딩·조각은 동일
+
+
+def test_linux_backend_audio_defaults_to_pulse_default():
+    # linux 는 audio_device 를 비워도 됨(pulse default). windows 와 달리 에러 아님.
+    cmd = build_record_cmd("ffmpeg", RecordSpec(backend="linux"), "a.mkv", segment_sec=60)
+    assert cmd[cmd.index("pulse") + 1 : cmd.index("pulse") + 3] == ["-i", "default"]
+
+
+def test_linux_backend_whole_display_when_no_region():
+    cmd = build_record_cmd("ffmpeg", RecordSpec(backend="linux", display=":99"), "a.mkv", segment_sec=60)
+    assert cmd[cmd.index("x11grab") : ].count("-i") >= 1 and ":99" in cmd
+    assert "-video_size" not in cmd                     # 영역 없으면 디스플레이 전체
+
+
+# -- Google 로그인 세션(웹뷰어) 명령 — Alfred 클라우드 녹화 -------------------
+def test_cli_has_session_subcommands():
+    from syncnote.alfred.__main__ import build_parser
+    p = build_parser()
+    for cmd in ("login", "view", "session-secret"):
+        ns = p.parse_args([cmd])
+        assert hasattr(ns, "func")
+
+
+def test_session_to_secret_writes_base64(tmp_path):
+    import base64
+
+    from syncnote.alfred import viewer
+    st = tmp_path / "alfred_session.json"
+    st.write_text('{"cookies":[]}', encoding="utf-8")
+    viewer.session_to_secret(state_path=st, do_set=False)      # 파일로만(gh 안 부름)
+    b64 = (tmp_path / "alfred_session.json.b64").read_text(encoding="ascii")
+    assert base64.b64decode(b64) == st.read_bytes()            # 왕복 일치
+
+
+def test_session_to_secret_requires_a_saved_session(tmp_path):
+    from syncnote.alfred import viewer
+    with pytest.raises(FileNotFoundError):
+        viewer.session_to_secret(state_path=tmp_path / "nope.json", do_set=False)
+
+
 # -- 중계 명령(강의 /live 와 분리된 mount) ------------------------------------
 def test_relay_cmd_targets_separate_mount_and_vbcable():
     ac = AlfredConfig.from_cfg(_cfg({"alfred": {"audio_device": "CABLE Output",
