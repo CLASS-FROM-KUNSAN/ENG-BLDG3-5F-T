@@ -131,6 +131,9 @@ def cmd_doctor(args) -> int:
     print(f"  업로드 태그     : {ac.tag_prefix}-YYYY-MM-DD -> {ac.owner}/{ac.repo}")
     print(f"  중계           : {'켜짐' if ac.relay_enabled else '꺼짐'} mount={ac.relay_mount} "
           f"({'icecast 비번 있음' if _icecast_secret() else 'icecast 비번 없음(secrets set icecast)'})")
+    gacc, gdev = _resolve_expect(args, ac)
+    gate = ("계정" if gacc else "") + ("+기기" if gacc and gdev else ("기기" if gdev else ""))
+    print(f"  신원 게이트     : {('정확일치 — ' + gate) if (gacc or gdev) else '꺼짐(expect_account/device 미설정)'}")
     problems = []
     if not ac.spec.audio_device:
         problems.append("alfred.audio_device 가 비어 있음")
@@ -138,6 +141,12 @@ def cmd_doctor(args) -> int:
         problems.append("업로드 레포(alfred.owner/repo 또는 github.owner/repo) 미설정")
     if ac.relay_enabled and not _icecast_secret():
         problems.append("중계가 켜졌는데 icecast 비번 없음")
+    if ac.enabled:
+        miss = [n for n, v in (("expect_account", ac.expect_account),
+                               ("expect_device", ac.expect_device)) if not v]
+        if miss:
+            problems.append("필수: 신원 기대값 미설정(alfred." + ", alfred.".join(miss)
+                            + ") — 엉뚱한 카메라 수집 방지 게이트, 설정 편집기에서 채우세요")
     print("  결과           : " + ("모두 정상" if not problems else "확인 필요 -> " + "; ".join(problems)))
     return 0 if not problems else 1
 
@@ -152,18 +161,68 @@ def _viewer_url(args, cfg) -> str:
 
 
 def cmd_login(args) -> int:
-    """창 있는 브라우저로 alfred.camera 를 열고, 사람이 Google 로그인하면 세션을 저장."""
+    """창 있는 브라우저로 alfred.camera 를 열고 세션을 저장. --real-chrome 면 평소 Chrome 프로필 재사용."""
     from . import viewer
     cfg, layout, _ac = _load(args)
     viewer.save_session(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
-                        wait=(args.wait or None))
+                        wait=(args.wait or None), use_real_chrome=args.real_chrome,
+                        chrome_profile=args.chrome_profile, copy_profile=args.copy_profile)
     return 0
+
+
+def _resolve_expect(args, ac) -> tuple[str, str]:
+    """기대 신원값 — 인자 > 환경변수(시크릿) > config 순."""
+    import os
+
+    from .identity import ENV_ACCOUNT, ENV_DEVICE
+    acc = (getattr(args, "expect_account", "") or os.environ.get(ENV_ACCOUNT, "")
+           or ac.expect_account).strip()
+    dev = (getattr(args, "expect_device", "") or os.environ.get(ENV_DEVICE, "")
+           or ac.expect_device).strip()
+    return acc, dev
+
+
+def _gate(args, layout, ac, *, require: bool) -> list[str] | None:
+    """신원 게이트. 통과면 None, 막아야 하면 문제 목록(비어도 게이트-오프 거부 시 반환)."""
+    from . import identity as idn
+    acc, dev = _resolve_expect(args, ac)
+    ident = idn.session_identity(_session_path(args, layout))
+    print(f"[alfred] 세션 신원: {ident.masked()}")
+    if not (acc or dev):
+        print("[alfred] [!] 기대값(expect_account/expect_device 또는 "
+              "ALFRED_EXPECT_ACCOUNT/DEVICE)이 없어 신원 게이트가 꺼져 있습니다.")
+        return [] if require else None
+    problems = idn.verify(ident, expect_account=acc, expect_device=dev)
+    if problems:
+        for p in problems:
+            print(f"[alfred] [X] {p}")
+        return problems
+    print("[alfred] [OK] 신원 일치 - 지정한 Alfred 계정/기기입니다.")
+    return None
+
+
+def cmd_verify_session(args) -> int:
+    """저장된 세션이 지정한 Alfred 계정/기기인지 정확 일치로 검증(엉뚱한 카메라 수집 방지)."""
+    cfg, layout, ac = _load(args)
+    problems = _gate(args, layout, ac, require=args.require)
+    if problems is None:
+        return 0
+    if not problems:   # 게이트-오프 + --require
+        print("[alfred] 신원 기대값이 설정되지 않아(게이트 꺼짐) --require 로 거부합니다.")
+        return 2
+    print("[alfred] 엉뚱한 세션/카메라일 수 있어 수집을 중단합니다.")
+    return 1
 
 
 def cmd_view(args) -> int:
     """(CI) 저장된 세션으로 라이브뷰를 열고 N 분 유지 — 그동안 alfred record 가 x11grab."""
     from . import viewer
-    cfg, layout, _ac = _load(args)
+    cfg, layout, ac = _load(args)
+    # 신원 게이트: 기대값이 설정돼 있으면 불일치 시 라이브뷰를 열지 않음(엉뚱한 카메라 방지).
+    problems = _gate(args, layout, ac, require=False)
+    if problems:
+        print("[alfred] 신원 불일치 — 라이브뷰를 열지 않습니다.")
+        return 1
     viewer.open_live_view(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
                           keep_sec=(args.minutes or 1.0) * 60, headless=not args.headful)
     return 0
@@ -177,6 +236,17 @@ def cmd_session_secret(args) -> int:
     viewer.session_to_secret(state_path=_session_path(args, layout), name=args.name,
                              repo=repo, do_set=args.set)
     return 0
+
+
+def cmd_gui(args) -> int:
+    """Alfred 관리 창(PySide6): 로그인/세션점검/시크릿/업로드/클라우드 실행을 버튼으로."""
+    try:
+        from . import admin_gui
+    except ImportError as exc:
+        from ..cli import missing_pyside_message
+        print(missing_pyside_message(exc))
+        return 1
+    return admin_gui.run(config_path=args.config)
 
 
 # -- 공통 실행 보조 ----------------------------------------------------------
@@ -233,6 +303,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--url", default="")
     sp.add_argument("--state", default="")
     sp.add_argument("--wait", type=float, default=0.0, help="무인: N초 뒤 저장(없으면 Enter 대기)")
+    sp.add_argument("--real-chrome", action="store_true",
+                    help="평소 쓰는 Chrome 프로필 재사용(이미 로그인됨 — Google OAuth 건너뜀). "
+                         "기본은 프로필을 직접 열므로 Chrome 을 완전히 닫고 실행하세요.")
+    sp.add_argument("--copy-profile", action="store_true",
+                    help="(--real-chrome 와 함께) Chrome 을 안 닫아도 되게 프로필을 임시 복사해 사용"
+                         "(실행 중 잠금이면 세션이 빠질 수 있음).")
+    sp.add_argument("--chrome-profile", default="Default", help="Chrome 서브프로필(기본 Default)")
 
     sp = sub.add_parser("view", help="(CI) 저장된 세션으로 라이브뷰 유지")
     sp.set_defaults(func=cmd_view)
@@ -240,6 +317,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--state", default="")
     sp.add_argument("--minutes", type=float, default=1.0)
     sp.add_argument("--headful", action="store_true", help="Xvfb 에 창을 그려 x11grab 로 잡히게")
+    sp.add_argument("--expect-account", default="", help="기대 Alfred 계정(email 또는 appUserId) — 정확 일치")
+    sp.add_argument("--expect-device", default="", help="기대 기기 리소스 ID(device.resource) — 정확 일치")
+
+    sp = sub.add_parser("gui", help="Alfred 관리 창(PySide6) — scripts/alfred_admin.bat 로 실행")
+    sp.set_defaults(func=cmd_gui)
+
+    sp = sub.add_parser("verify-session", help="저장된 세션이 지정한 계정/기기인지 정확 일치 검증")
+    sp.set_defaults(func=cmd_verify_session)
+    sp.add_argument("--state", default="")
+    sp.add_argument("--expect-account", default="", help="기대 Alfred 계정(email 또는 appUserId)")
+    sp.add_argument("--expect-device", default="", help="기대 기기 리소스 ID(device.resource)")
+    sp.add_argument("--require", action="store_true",
+                    help="기대값이 하나도 없으면(게이트 꺼짐) 통과시키지 말고 거부(CI 용)")
 
     sp = sub.add_parser("session-secret", help="저장된 세션을 GitHub 시크릿으로 올림")
     sp.set_defaults(func=cmd_session_secret)

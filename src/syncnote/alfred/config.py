@@ -22,6 +22,10 @@ class AlfredConfig:
     relay_mount: str
     relay_bitrate_kbps: int
     relay_codec: str
+    # 신원 검증 게이트(엉뚱한 카메라 수집 방지) — 정확 일치. 비우면 그 항목은 검사 안 함.
+    # 레포에 PII 를 커밋하지 않도록 CI 에선 환경변수(ALFRED_EXPECT_ACCOUNT/DEVICE)로 덮습니다.
+    expect_account: str
+    expect_device: str
 
     @classmethod
     def from_cfg(cls, cfg) -> AlfredConfig:
@@ -49,6 +53,8 @@ class AlfredConfig:
             relay_mount=str(g("alfred.relay_mount", "/alfred")),
             relay_bitrate_kbps=int(g("alfred.relay_bitrate_kbps", 96)),
             relay_codec=str(g("alfred.relay_codec", "mp3")),
+            expect_account=str(g("alfred.expect_account", "")),
+            expect_device=str(g("alfred.expect_device", "")),
         )
 
 

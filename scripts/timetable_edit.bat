@@ -1,4 +1,10 @@
 @echo off
+REM Run as administrator by principle (best-effort: continue if it cannot elevate).
+net session >nul 2>&1
+if not errorlevel 1 goto :sn_go
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs" >nul 2>&1
+if not errorlevel 1 exit /b
+:sn_go
 call "%~dp0_common.bat"
 REM  Timetable editor (GUI). Saving changes [[recording.timetable]] in config.toml.
 REM  If PySide6 is missing, explain why and offer to install it right here.

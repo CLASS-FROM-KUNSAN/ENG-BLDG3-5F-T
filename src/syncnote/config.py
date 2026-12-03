@@ -462,6 +462,13 @@ DEFAULTS: dict[str, Any] = {
         "relay_mount": "/alfred",        # icecast mount — 강의 /live 와 분리
         "relay_bitrate_kbps": 96,
         "relay_codec": "mp3",            # mp3 | aac
+        # 클라우드 녹화(docs/ALFRED_CLOUD.md): PC 없이 GitHub Actions 에서 웹뷰어 캡처
+        "backend": "windows",            # windows=PC gdigrab+dshow / linux=클라우드 x11grab+pulse
+        "display": ":0",                 # linux 백엔드의 X 디스플레이(클라우드는 :99)
+        "viewer_url": "",                # 비우면 alfred.camera/webapp/viewer/ 기본
+        # 신원 게이트(엉뚱한 카메라 수집 방지, 정확 일치) — enabled=true 면 필수.
+        "expect_account": "",            # 로그인 email 또는 appUserId (env ALFRED_EXPECT_ACCOUNT)
+        "expect_device": "",             # ac.viewer.device.resource (env ALFRED_EXPECT_DEVICE)
     },
 }
 
