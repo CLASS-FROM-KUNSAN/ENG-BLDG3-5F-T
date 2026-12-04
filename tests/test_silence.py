@@ -187,7 +187,7 @@ def test_silence_peak_reaches_the_track(tmp_path, monkeypatch):
 
     monkeypatch.setattr(audio_mod, "AudioTrack", Spy)
     monkeypatch.setattr(audio_mod.devices, "resolve_system_source",
-                        lambda name: object())
+                        lambda name, **kw: object())   # 녹화는 fallback=True 로 부른다
 
     rec = audio_mod.AudioRecorder(out_dir=tmp_path, mic_enabled=False,
                                   silence_peak=0.25)
