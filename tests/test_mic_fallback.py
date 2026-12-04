@@ -37,9 +37,16 @@ def test_fallback_switches_to_next_live_mic(tmp_path, monkeypatch):
     session = RecordingSession(cfg, Layout(tmp_path), "테스트")
     session._mic_source = MockMic("기본마이크-고장")
 
-    # devices.select_working_mic 대체 모의: 고장난 장치는 건너뛰고 살아있는 장치 반환
+    # devices.select_working_mic 대체 모의: 고장난 장치는 건너뛰고 살아있는 장치 반환.
+    # 실제 select 는 살아 있는 마이크를 고르면 non-dead probe(ProbeResult)도 함께 돌려준다 —
+    # _invalidate 는 그 probe 로 '진짜 신호가 잡히는 장치' 인지 보고 전환한다(빈/죽은 probes 면
+    # 죽은 fallback 과 구분 못 함). ProbeResult 처럼 peak/via/faint/error 를 갖춘 객체로 넘긴다.
+    from types import SimpleNamespace
+    live_probe = SimpleNamespace(name="보조-USB마이크", dead=False, peak=0.5,
+                                 error=None, via="", faint=False)
+
     def mock_select(**kw):
-        return MockMic("보조-USB마이크", dead=False), []
+        return MockMic("보조-USB마이크", dead=False), [live_probe]
 
     monkeypatch.setattr("syncnote.recorder.devices.select_working_mic", mock_select)
 
