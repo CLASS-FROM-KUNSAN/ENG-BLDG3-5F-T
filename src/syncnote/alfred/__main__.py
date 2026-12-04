@@ -113,8 +113,10 @@ def cmd_run(args) -> int:
 
 def cmd_upload(args) -> int:
     cfg, layout, ac = _load(args)
+    # 수동 실행은 '지금 시도' 의도 — 백오프를 무시한다.
     ok, failed = _upload.upload_pending(ac, layout, alfred_dir(layout),
-                                        machine_label=cfg.machine_label, dry_run=args.dry_run)
+                                        machine_label=cfg.machine_label, dry_run=args.dry_run,
+                                        force=True)
     print(f"Alfred 업로드: {ok}개 올림, {failed}개 실패")
     return 1 if failed else 0
 

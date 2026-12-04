@@ -185,6 +185,17 @@ class Summary:
     changes: list[str] = field(default_factory=list)
 
 
+def _is_auth_failure(msg: str) -> bool:
+    """업로드 실패가 '토큰 만료/거부(401·403)' 류인가 — 사람이 토큰을 갱신해야 풀린다.
+
+    일시적 네트워크 실패와 달리 스스로 복구되지 않으므로, 격리(수 시간 뒤)까지 기다리지 말고
+    첫 실패에 바로 알려야 한다(교차검증 #11).
+    """
+    m = str(msg).lower()
+    return any(k in m for k in ("401", "403", "bad credentials", "unauthorized",
+                                "forbidden", "토큰", "자격 증명"))
+
+
 class Guard:
     def __init__(self, root: Path, ledger: Ledger, hooks: Hooks, *, max_attempts: int = 6,
                  verify_remote: bool = True, now: Callable[[], float] = time.time) -> None:
@@ -332,6 +343,11 @@ class Guard:
         e.attempts += 1
         e.last_error = msg
         e.note(f"실패 {e.attempts}회: {msg}", now)
+        # 토큰 만료/거부는 스스로 복구되지 않는다 — 격리(수 시간 뒤)까지 묻어두지 말고 첫 실패에
+        # 바로 ERROR 로 띄워 인시던트로 올린다(교차검증 #11: GYM 401 이 ~13시간 늦게 보였음).
+        if e.attempts == 1 and _is_auth_failure(msg):
+            log.error("녹화 지킴이: 업로드 인증 실패 — GitHub 토큰이 만료/거부된 듯합니다. "
+                      "토큰을 갱신하세요(python -m syncnote secrets set github): %s", msg)
         if e.state in (FILE, VERIFIED, UPLOADED):
             e.stage = e.state
         if e.attempts >= self.max_attempts:

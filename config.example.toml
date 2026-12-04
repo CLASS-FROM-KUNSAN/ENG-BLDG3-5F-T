@@ -824,6 +824,11 @@ vad_start_sec = 0.1
 # 이 시간(초) 이상 문턱값 아래로 조용하면 녹음을 끝냅니다. 0보다 커야 합니다.
 vad_stop_sec  = 3.0
 
+# 작업 스케줄러가 매일 이 시각(HH:MM)에 터미널 녹음을 돌리게 합니다. 비우면 TerminalAudio
+# 작업을 등록하지 않습니다(그리고 자동 치유 대상도 아님). 채우면 로그온 PC 에서 매일 그 시각에
+# 돌고, 작업이 지워지거나 꺼지거나 옛 경로를 가리키면 자동으로 다시 등록됩니다.
+schedule_at = ""
+
 # ---------------------------------------------------------------------
 # [[recording.timetable]] 시간표
 #   record schedule([recording.triggers] schedule 이 켜져 있을 때) · stream schedule 과
@@ -967,6 +972,12 @@ restart_tasks = true
 #             비밀번호를 저장하세요. 접속 토큰은 쓰지 않습니다(require_token 무시).
 #             Tailscale 이 켜져 있고 mode 가 "funnel" 이면 쓸 수 없습니다(설정 오류).
 server = "builtin"
+
+# 작업 스케줄러가 로그온 시 StreamSchedule 작업을 등록해 시간표대로 수업마다 실시간 송출할지.
+# 작업이 지워지거나 꺼지거나 옛 경로를 가리키면 자동으로 다시 등록됩니다(stream schedule).
+#   true  = 켬 — 로그온 시 송출 스케줄 작업을 등록하고 자동 치유
+#   false = 끔 — 등록하지 않음(수동으로만)   [기본]
+schedule_enabled = false
 
 # 무엇을 송출할지. 가능한 값:
 # "system" : 스피커로 나가는 소리(온라인 강의 소리)   [기본]
