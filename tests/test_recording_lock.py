@@ -177,6 +177,20 @@ def test_a_lock_older_than_a_day_is_taken_over(tmp_path):
         assert L.read(path).label == "오늘것"
 
 
+def test_unverifiable_lock_older_than_a_session_is_taken_over():
+    """create_time 을 못 구하면(psutil 없음+핸들 실패 같은 degraded) PID 재사용을 못 거른다.
+    한 세션(수업)보다 오래된 잠금은 24h 를 기다리지 말고 푼다."""
+    info = L.LockInfo(os.getpid(), "degraded",
+                      time.time() - (L.UNVERIFIABLE_STALE_SEC + 60), create_time=0.0)
+    assert L._stale(info) is True
+
+
+def test_unverifiable_recent_lock_is_kept():
+    """아직 한 세션보다 짧으면(살아 있는 녹화일 수 있음) 보수적으로 유지한다."""
+    info = L.LockInfo(os.getpid(), "degraded", time.time() - 60, create_time=0.0)
+    assert L._stale(info) is False
+
+
 def test_the_lock_is_created_with_o_excl():
     """경쟁은 단일 프로세스 테스트로 재현되지 않습니다.
 
