@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import time
@@ -221,6 +222,14 @@ class AudioTrack(threading.Thread):
                 wav.close()
             except Exception:
                 pass
+            # 전원손실에도 완성된 조각이 디스크에 남게 강제 플러시(핫루프가 아니라 조각 닫을 때
+            # 1회). r+b 로 열어 쓰기권한 핸들을 얻어야 Windows FlushFileBuffers 가 실제로 동작한다
+            # (내용은 바꾸지 않음). journal/state 는 이미 _atomic_write 로 fsync 됨.
+            try:
+                with open(self.out_path, "r+b") as _fh:  # noqa: PTH123 — fsync 용 fd 필요
+                    os.fsync(_fh.fileno())
+            except OSError:
+                pass
             self.result.silent = self.result.peak < self.silence_peak
             log.info(
                 "[%s] 녹음 종료: %.1f초, 최대레벨 %.3f%s",
@@ -296,8 +305,9 @@ class AudioRecorder:
         self.tracks = []
         specs = []
         if self.system_enabled:
+            # 설정한 시스템 장치가 사라져도(이름 변경·교체) 침묵으로 잃지 말고 기본 루프백으로 폴백.
             specs.append(("system", self.system_device, self.system_gain_db,
-                          devices.resolve_system_source))
+                          lambda n: devices.resolve_system_source(n, fallback=True)))
         if self.mic_enabled:
             specs.append(("mic", self.mic_device, self.mic_gain_db,
                           devices.resolve_mic_source))

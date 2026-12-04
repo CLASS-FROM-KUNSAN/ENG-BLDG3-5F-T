@@ -220,6 +220,9 @@ DEFAULTS: dict[str, Any] = {
             "vad_threshold": "3%",
             "vad_start_sec": 0.1,
             "vad_stop_sec": 3.0,
+            # 작업 스케줄러가 매일 이 시각(HH:MM)에 터미널 녹음을 돌리게 — 비우면 TerminalAudio
+            # 작업을 등록하지 않음(자동 치유 대상도 아님). 채우면 등록·치유 대상이 됨.
+            "schedule_at": "",
         },
     },
     # 실시간 오디오 송출 (Tailscale 망 안에서만). `python -m syncnote stream start`
@@ -249,6 +252,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "stream": {
         "server": "builtin",
+        # true 면 작업 스케줄러가 로그온 시 StreamSchedule 을 등록해 시간표대로 송출(등록·치유 대상).
+        "schedule_enabled": False,
         "source": "system",
         "mic_auto_gain": True,
         "mic_auto_gain_max_db": 40.0,

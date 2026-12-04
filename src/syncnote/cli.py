@@ -284,7 +284,11 @@ def _doctor(args, rep: dict) -> int:
             print(f"    [O] Sync Note 작업   {st.describe()}")
             sched_items.append({"mark": "O", "name": "Sync Note 작업", "detail": st.describe()})
         else:
-            fix = "doctor.bat·setup.bat 이 이어서 등록합니다(python -m syncnote tasks ensure)"
+            if _tasks.needs_admin():
+                fix = ("관리자 권한이 필요합니다 — doctor.bat/setup.bat 을 관리자로 실행하고 UAC 에서 "
+                       "'예'(배경 자동 등록은 권한이 없어 못 고칩니다)")
+            else:
+                fix = "doctor.bat·setup.bat 이 이어서 등록합니다(python -m syncnote tasks ensure)"
             print(f"    [X] Sync Note 작업   {st.describe()} -> {fix}")
             sched_items.append({"mark": "X", "name": "Sync Note 작업",
                                 "detail": f"{st.describe()} — {fix}"})

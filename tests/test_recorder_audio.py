@@ -184,7 +184,7 @@ def test_recorder_continues_when_one_device_fails(tmp_path, monkeypatch):
     from syncnote.recorder import audio as audio_mod
 
     monkeypatch.setattr(audio_mod.devices, "resolve_system_source",
-                        lambda name="": FakeSource(0.5))
+                        lambda name="", **kw: FakeSource(0.5))   # 녹화는 fallback=True 로 부른다
     monkeypatch.setattr(audio_mod.devices, "resolve_mic_source",
                         lambda name="": (_ for _ in ()).throw(RuntimeError("마이크 없음")))
 
@@ -474,3 +474,13 @@ def test_a_very_quiet_mic_is_not_called_a_dead_path(tmp_path, caplog):
     assert track.result.silent, "임계값 아래라 무음이어야 합니다"
     assert track.result.peak > 0.0
     assert "정확히 0" not in caplog.text, caplog.text
+
+
+def test_wav_is_fsynced_on_close(tmp_path, monkeypatch):
+    """조각 WAV 를 닫을 때 디스크로 강제 플러시(fsync)해야 전원손실에도 완성 조각이 남는다."""
+    import syncnote.recorder.audio as A
+    synced = []
+    monkeypatch.setattr(A.os, "fsync", lambda fd: synced.append(fd))
+    _run_track(tmp_path, seconds=0.4)
+    assert synced, "조각 WAV close 시 fsync 가 호출돼야 합니다"
+    assert (tmp_path / "s.wav").exists()

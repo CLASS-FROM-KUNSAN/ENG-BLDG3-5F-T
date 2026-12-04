@@ -59,6 +59,42 @@ def test_optional_tasks_are_not_required():
     assert st.ok
 
 
+# --- 선택 작업 자동 치유(config 로 켤 때) ---------------------------------------
+def test_optional_plan_reads_config(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        '[recording.terminal]\nschedule_at = "09:00"\n[stream]\nschedule_enabled = true\n',
+        encoding="utf-8")
+    flags, names = T.optional_plan(tmp_path)
+    assert "-AudioAt" in flags and "09:00" in flags and "-Stream" in flags
+    assert set(names) == {"TerminalAudio", "StreamSchedule"}
+
+
+def test_optional_plan_empty_when_disabled(tmp_path):
+    (tmp_path / "config.toml").write_text("[general]\n", encoding="utf-8")
+    assert T.optional_plan(tmp_path) == ([], [])
+
+
+def test_enabled_optional_task_is_healed_when_missing():
+    """config 로 켠 선택 작업이 없으면 EXPECTED 처럼 missing 으로 잡혀 자동 등록 대상이 된다."""
+    st = T.evaluate([_task(n) for n in T.EXPECTED], REPO,
+                    extra_expected=("TerminalAudio",))
+    assert "TerminalAudio" in st.missing and not st.ok
+
+
+def test_register_passes_optional_flags(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text(
+        '[recording.terminal]\nschedule_at = "09:00"\n', encoding="utf-8")
+    seen = {}
+
+    def fake(args, timeout):
+        seen["args"] = list(args)
+        return _CP(0)
+
+    monkeypatch.setattr(T, "_powershell", fake)
+    T.register(tmp_path, elevate=False, user="u")
+    assert "-AudioAt" in seen["args"] and "09:00" in seen["args"]
+
+
 def test_could_not_read_is_not_ok_but_not_missing():
     st = T.evaluate(None, REPO)
     assert not st.checked and not st.ok and st.missing == []
@@ -136,6 +172,25 @@ def test_ensure_registers_only_when_something_is_missing(stamps, monkeypatch):
                                                                present=list(T.EXPECTED)))
     reg.clear()
     assert T.ensure(REPO).ok and reg == []
+
+
+def test_access_denied_in_background_records_needs_admin(stamps, monkeypatch):
+    """배경(비관리자) 등록이 권한 부족으로 실패하면 스탬프에 needs_admin 을 남겨 doctor 가 알림."""
+    monkeypatch.setattr(T, "check", lambda repo=None: T.Status(checked=True,
+                                                               missing=["RecordSchedule"]))
+    monkeypatch.setattr(T, "register", lambda repo=None, **kw: (T.ACCESS_DENIED, "access denied"))
+    st = T.ensure(REPO, elevate=False)
+    assert not st.ok
+    assert T.needs_admin(REPO) is True
+
+
+def test_successful_register_clears_needs_admin(stamps, monkeypatch):
+    seq = [T.Status(checked=True, missing=["RecordSchedule"]),
+           T.Status(checked=True, present=list(T.EXPECTED))]
+    monkeypatch.setattr(T, "check", lambda repo=None: seq.pop(0))
+    monkeypatch.setattr(T, "register", lambda repo=None, **kw: (0, ""))
+    T.ensure(REPO, elevate=True)
+    assert T.needs_admin(REPO) is False
 
 
 def test_ensure_never_raises(stamps, monkeypatch):

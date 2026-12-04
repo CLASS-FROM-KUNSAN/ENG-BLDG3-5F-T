@@ -13,8 +13,9 @@ scripts\\register_tasks.ps1 을 사람이 따로 실행해야 해서, 실제로 
   - 기본 작업(EXPECTED) 중 없는 것
   - 다른 폴더(옛 레포 — 예: Downloads 에서 Program Files 로 옮김)를 가리키는 것
   - 사용 안 함(Disabled)으로 꺼진 것
-선택 작업(TerminalAudio·StreamSchedule)은 사람이 -AudioAt/-Stream 으로 고른 것이라 보지
-않고, 다시 등록해도 건드리지 않습니다(register_tasks.ps1 은 이름이 같은 것만 바꿈).
+선택 작업(TerminalAudio·StreamSchedule)은 config 로 **켠 경우에만** 다룹니다
+(recording.terminal.schedule_at / stream.schedule_enabled). 켜면 자동 등록되고 EXPECTED 처럼
+없음/꺼짐/옛경로를 잡아 치유합니다(optional_plan). 끄면(기본) 등록도 치유도 하지 않습니다.
 """
 
 from __future__ import annotations
@@ -51,6 +52,45 @@ def repo_root() -> Path:
 
 def script_path(repo: Path | None = None) -> Path:
     return (repo or repo_root()) / "scripts" / "register_tasks.ps1"
+
+
+def optional_plan(repo: Path | None = None) -> tuple[list[str], list[str]]:
+    """config 가 켠 선택 작업만 → (register_tasks.ps1 플래그, 등록·치유 대상 작업 이름).
+
+    선택 작업(TerminalAudio/StreamSchedule)은 예전엔 사람이 수동으로만 등록했다. 이제 config
+    (recording.terminal.schedule_at / stream.schedule_enabled)로 켜면 자동 등록되고, 지워지거나
+    꺼지거나 옛 경로를 가리켜도 EXPECTED 처럼 자동 치유된다. 끄면(기본) 아무 영향 없음.
+    """
+    try:
+        from . import config as _config
+        cfg_path = (repo or repo_root()) / "config.toml"
+        cfg = _config.load(str(cfg_path) if cfg_path.exists() else None, lenient=True)
+    except Exception as exc:                 # noqa: BLE001 — 설정을 못 읽으면 선택 작업은 건드리지 않음
+        log.debug("선택 작업 설정을 읽지 못했습니다: %s", exc)
+        return [], []
+    flags: list[str] = []
+    names: list[str] = []
+    at = str(cfg.get("recording.terminal.schedule_at", "") or "").strip()
+    if at:
+        flags += ["-AudioAt", at]
+        names.append("TerminalAudio")
+    if bool(cfg.get("stream.schedule_enabled", False)):
+        flags.append("-Stream")
+        names.append("StreamSchedule")
+    return flags, names
+
+
+def _ps_flag_str(flags: list[str]) -> str:
+    """optional_plan 의 플래그 목록을 UAC 재실행용 PowerShell 인자 문자열로 (-AudioAt "09:00" -Stream)."""
+    out, i = "", 0
+    while i < len(flags):
+        if flags[i].startswith("-") and (i + 1 >= len(flags) or flags[i + 1].startswith("-")):
+            out += f" {flags[i]}"                    # 스위치(-Stream)
+            i += 1
+        else:
+            out += f' {flags[i]} "{flags[i + 1]}"'   # 값 있는 것(-AudioAt 09:00)
+            i += 2
+    return out
 
 
 def supported(repo: Path | None = None) -> bool:
@@ -140,15 +180,19 @@ def query() -> list[Task] | None:
     return out
 
 
-def evaluate(tasks: list[Task] | None, repo: Path | None = None) -> Status:
-    """작업 목록 → 상태. (query 와 나눠 테스트가 실제 작업 스케줄러 없이 확인)"""
+def evaluate(tasks: list[Task] | None, repo: Path | None = None,
+             *, extra_expected: tuple[str, ...] = ()) -> Status:
+    """작업 목록 → 상태. (query 와 나눠 테스트가 실제 작업 스케줄러 없이 확인)
+
+    extra_expected: config 로 켠 선택 작업(TerminalAudio/StreamSchedule). EXPECTED 처럼
+    없음/꺼짐/옛경로를 잡아 자동 치유 대상에 넣는다."""
     if tasks is None:
         return Status(checked=False, error="작업 스케줄러를 읽지 못했습니다")
     # 작업의 인자는 늘 Windows 경로라 Windows 규칙으로 맞춰 봅니다(구분자·대소문자).
     scripts = str(PureWindowsPath(repo or repo_root()) / "scripts").lower().rstrip("\\") + "\\"
     by_name = {t.name: t for t in tasks}
     st = Status(checked=True)
-    for name in EXPECTED:
+    for name in tuple(EXPECTED) + tuple(extra_expected):
         t = by_name.get(name)
         if t is None:
             st.missing.append(name)
@@ -164,7 +208,8 @@ def evaluate(tasks: list[Task] | None, repo: Path | None = None) -> Status:
 def check(repo: Path | None = None) -> Status:
     if not supported(repo):
         return Status(checked=False, error="Windows 레포 실행이 아님")
-    return evaluate(query(), repo)
+    _, optional_names = optional_plan(repo)
+    return evaluate(query(), repo, extra_expected=tuple(optional_names))
 
 
 def _is_admin() -> bool:
@@ -181,8 +226,9 @@ def register(repo: Path | None = None, *, elevate: bool = False,
     """register_tasks.ps1 실행. (종료 코드, 출력). 권한 부족이면 elevate 일 때 UAC 로 다시."""
     ps1 = str(script_path(repo))
     user = user or os.environ.get("USERNAME", "")
+    opt_flags, _ = optional_plan(repo)       # config 로 켠 선택 작업(-AudioAt/-Stream)
     # 묻는 일은 호출한 쪽이 먼저 함(ensure 의 ask, 뒤에서 하는 자동 등록은 묻지 않음) — 늘 -Yes
-    args = ["-File", ps1, "-Yes"] + (["-User", user] if user else [])
+    args = ["-File", ps1, "-Yes", *opt_flags] + (["-User", user] if user else [])
     try:
         cp = _powershell(args, timeout=300)
         rc, out = cp.returncode, (cp.stdout + cp.stderr).decode("utf-8", "replace")
@@ -192,6 +238,7 @@ def register(repo: Path | None = None, *, elevate: bool = False,
         log.warning("작업 등록이 권한 부족으로 거부돼 관리자 권한(UAC)으로 다시 시도합니다.")
         print("작업 스케줄러 등록에 관리자 권한이 필요합니다. 뜨는 창에서 '예' 를 누르세요.")
         inner = (f"-NoProfile -ExecutionPolicy Bypass -File \"{ps1}\" -Yes"
+                 + _ps_flag_str(opt_flags)
                  + (f" -User \"{user}\"" if user else ""))
         cmd = ("try { $p = Start-Process powershell -Verb RunAs -Wait -PassThru "
                "-WindowStyle Hidden -ArgumentList '" + inner.replace("'", "''") + "'; "
@@ -223,16 +270,25 @@ def _read_stamps() -> dict:
         return {}
 
 
-def _write_stamp(repo: Path, status: Status, note: str = "") -> None:
+def _write_stamp(repo: Path, status: Status, note: str = "", *, needs_admin: bool = False) -> None:
     data = _read_stamps()
     data[_key(repo)] = {"at": time.time(), "ok": status.ok, "detail": status.describe(),
-                        "note": note}
+                        "note": note, "needs_admin": bool(needs_admin)}
     try:
         p = _stamp_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     except OSError as exc:
         log.debug("자동 확인 기록 실패: %s", exc)
+
+
+def needs_admin(repo: Path | None = None) -> bool:
+    """마지막 자동 등록이 관리자 권한 부족(ACCESS_DENIED/UAC 취소)으로 실패했는가.
+
+    배경 자동 등록(비관리자)은 관리자/SSH 로 만들어진 기존 작업을 못 고치고 조용히 degrade 한다
+    (로그 파일에만 남음). doctor 가 이 플래그로 운영자에게 눈에 띄게 알리게 한다(교차검증 #6)."""
+    rec = _read_stamps().get(_key(repo or repo_root()))
+    return bool(rec and rec.get("needs_admin"))
 
 
 def due(repo: Path | None = None, now: float | None = None) -> bool:
@@ -362,15 +418,16 @@ def ensure(repo: Path | None = None, *, elevate: bool = False, force: bool = Fal
             log.warning("작업 스케줄러 등록이 빠져 있어 자동으로 등록합니다 — %s", st.describe())
         rc, out = register(repo, elevate=elevate)
         after = check(repo)
+        admin_needed = (not after.ok) and rc in (ACCESS_DENIED, UAC_CANCELLED)
         if after.ok:
             log.info("작업 스케줄러 등록 완료(%s).", after.describe())
         else:
             tail = out.strip().splitlines()[-3:]
             reason = ("관리자 권한이 필요합니다 — setup.bat 이나 doctor.bat 을 실행해 UAC 에서 '예'"
-                      if rc in (ACCESS_DENIED, UAC_CANCELLED) else f"종료 코드 {rc}")
+                      if admin_needed else f"종료 코드 {rc}")
             log.error("작업 스케줄러 자동 등록 실패(%s): %s | %s", reason, after.describe(),
                       " / ".join(tail))
-        _write_stamp(repo, after, note=f"register rc={rc}")
+        _write_stamp(repo, after, note=f"register rc={rc}", needs_admin=admin_needed)
         return after
     except Exception as exc:                          # noqa: BLE001 — 절대 막지 않음
         log.exception("작업 스케줄러 확인 중 오류")
