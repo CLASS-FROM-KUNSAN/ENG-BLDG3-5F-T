@@ -316,6 +316,14 @@ VLC 에서 `오디오 > 오디오 트랙` 을 열면 트랙 2개가 보여야 �
 `python -m syncnote tasks status`, 지금 등록: `python -m syncnote tasks ensure`.
 끄려면 환경 변수 `SYNCNOTE_NO_TASK_CHECK=1`.
 
+> **중요 — 자동 로그인 전제.** 작업은 `-LogonType Interactive`(로그온한 경우에만 실행,
+> 트리거 `AtLogOn`)로 등록됩니다. 즉 **수업 중 재부팅 후 잠금화면/로그인 화면에 머물면(아무도
+> 로그인 안 하면) 녹화·송출·녹화 지킴이가 로그온 전까지 시작되지 않습니다**(중단된 세션의
+> 복구도 멈춤). 무인 교실 PC 는 **자동 로그인(auto-login)을 켜 두세요** — Windows `netplwiz`
+> 또는 Sysinternals `Autologon` 으로 그 계정을 자동 로그인하게 설정하면, 재부팅 후 바로 로그온돼
+> 작업이 재개됩니다. (서비스/AtStartup 로 바꾸지 않는 이유: 녹화는 화면·오디오 세션이 필요해
+> 반드시 대화형 로그온 세션에서 돌아야 하기 때문입니다.)
+
 모든 스크립트와 자동 등록은 먼저 PowerShell 실행 정책을 확인하고, `.ps1` 을 실행할 수 없는
 정책이면 `RemoteSigned`(현재 사용자)로 영구 설정합니다(`scripts\exec_policy.ps1`,
 [SCRIPTS.md](SCRIPTS.md) 규칙 3).
