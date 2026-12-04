@@ -386,6 +386,29 @@ class RecordingSession:
         return self._stop_event.is_set()
 
     # -- 실행 --------------------------------------------------------
+    @staticmethod
+    def _try_provision_ffmpeg(result: SessionResult) -> bool:
+        """영상 유실 방지: ffmpeg 가 없으면 한 번 자동 설치 시도(교차검증 #4).
+
+        **핫패스라 바운드된 같은-프로세스 경로만** 쓴다 — pip 의 imageio-ffmpeg(약 40MB, 관리자
+        불필요, 설치 즉시 find_ffmpeg 가 같은 프로세스에서 찾음). winget/대용량 릴리스 다운로드는
+        여기서 쓰지 않는다: winget 은 이미 뜬 프로세스의 PATH 를 갱신하지 않아 못 찾고, 순차
+        타임아웃이 쌓이면 정해진 시각에 시작해야 하는 녹화를 수십 분 지연시킬 수 있다. 실패해도
+        치명적이지 않다 — 소리만 녹음하고 나중에 `record remux` 로 파일을 만든다.
+        """
+        try:
+            from .. import ffmpeg_fetch
+            log.warning("ffmpeg 가 없어 자동 설치를 시도합니다(영상 유실 방지, pip imageio-ffmpeg)…")
+            exe = ffmpeg_fetch.pip_install()
+            if exe:
+                log.warning("ffmpeg 자동 설치 성공: %s", exe)
+                return True
+            result.warnings.append("ffmpeg 자동 설치를 시도했으나 실패했습니다(소리만 녹음).")
+            return False
+        except Exception as exc:  # noqa: BLE001 — 설치 실패는 치명적이지 않음(소리만으로 계속)
+            log.warning("ffmpeg 자동 설치 실패(소리만 녹음): %s", exc)
+            return False
+
     def run(self, *, duration_minutes: float | None = None) -> SessionResult:
         cfg = self.cfg
         started = datetime.now()
@@ -409,16 +432,22 @@ class RecordingSession:
         # `record remux` 로 만듭니다. 세그먼트마다 실패를 반복하지 않게 처음에 한 번 봅니다.
         self.audio_only = False
         if audio_on:
-            from .ffmpeg_util import FFmpegMissing, find_ffmpeg
+            from .ffmpeg_util import FFmpegMissing, find_ffmpeg, reset_cache
             try:
                 find_ffmpeg()
             except FFmpegMissing:
-                self.audio_only = True
-                video_on = False
-                msg = ("ffmpeg 가 없어 소리만 녹음합니다(화면은 녹화되지 않음). "
-                       "ffmpeg 를 설치한 뒤 `python -m syncnote record remux` 로 파일을 만드세요.")
-                log.warning("%s", msg)
-                result.warnings.append(msg)
+                # 영상을 통째로 잃기 전에 ffmpeg 를 한 번 자동 설치 시도(무관리자·같은 프로세스).
+                self._try_provision_ffmpeg(result)
+                reset_cache()
+                try:
+                    find_ffmpeg()
+                except FFmpegMissing:
+                    self.audio_only = True
+                    video_on = False
+                    msg = ("ffmpeg 가 없어 소리만 녹음합니다(화면은 녹화되지 않음). "
+                           "ffmpeg 를 설치한 뒤 `python -m syncnote record remux` 로 파일을 만드세요.")
+                    log.warning("%s", msg)
+                    result.warnings.append(msg)
 
         log.info("=" * 58)
         log.info("녹화 시작: %s", self.label)
