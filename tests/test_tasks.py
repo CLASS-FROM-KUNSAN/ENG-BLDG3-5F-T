@@ -59,6 +59,42 @@ def test_optional_tasks_are_not_required():
     assert st.ok
 
 
+# --- 선택 작업 자동 치유(config 로 켤 때) ---------------------------------------
+def test_optional_plan_reads_config(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        '[recording.terminal]\nschedule_at = "09:00"\n[stream]\nschedule_enabled = true\n',
+        encoding="utf-8")
+    flags, names = T.optional_plan(tmp_path)
+    assert "-AudioAt" in flags and "09:00" in flags and "-Stream" in flags
+    assert set(names) == {"TerminalAudio", "StreamSchedule"}
+
+
+def test_optional_plan_empty_when_disabled(tmp_path):
+    (tmp_path / "config.toml").write_text("[general]\n", encoding="utf-8")
+    assert T.optional_plan(tmp_path) == ([], [])
+
+
+def test_enabled_optional_task_is_healed_when_missing():
+    """config 로 켠 선택 작업이 없으면 EXPECTED 처럼 missing 으로 잡혀 자동 등록 대상이 된다."""
+    st = T.evaluate([_task(n) for n in T.EXPECTED], REPO,
+                    extra_expected=("TerminalAudio",))
+    assert "TerminalAudio" in st.missing and not st.ok
+
+
+def test_register_passes_optional_flags(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text(
+        '[recording.terminal]\nschedule_at = "09:00"\n', encoding="utf-8")
+    seen = {}
+
+    def fake(args, timeout):
+        seen["args"] = list(args)
+        return _CP(0)
+
+    monkeypatch.setattr(T, "_powershell", fake)
+    T.register(tmp_path, elevate=False, user="u")
+    assert "-AudioAt" in seen["args"] and "09:00" in seen["args"]
+
+
 def test_could_not_read_is_not_ok_but_not_missing():
     st = T.evaluate(None, REPO)
     assert not st.checked and not st.ok and st.missing == []
