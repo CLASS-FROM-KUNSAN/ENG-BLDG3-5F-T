@@ -192,12 +192,32 @@ def test_the_session_asks_for_a_mic(tmp_path, monkeypatch):
     assert called, "자동 선택을 부르지 않았습니다"
 
 
-def test_an_explicit_mic_device_is_never_probed(tmp_path, monkeypatch):
-    """사람이 고른 것을 코드가 뒤집으면 안 됩니다."""
+def test_an_explicit_mic_device_present_is_never_probed(tmp_path, monkeypatch):
+    """사람이 고른 장치가 **있으면** 코드가 뒤집으면 안 됩니다(이름이 유일한 진실)."""
+    monkeypatch.setattr(devices, "mic_name_present", lambda name: True)   # 그 장치가 열거됨
     monkeypatch.setattr(devices, "select_working_mic",
-                        lambda **kw: pytest.fail("명시 지정인데 시험했습니다"))
+                        lambda **kw: pytest.fail("명시 지정이 있는데 시험했습니다"))
     s = session(tmp_path, **{"recording.audio.mic_device": "Focusrite"})
     assert s._resolve_mic() is None, "리졸버가 이름으로 찾아야 합니다"
+
+
+def test_explicit_mic_gone_falls_back_to_auto(tmp_path, monkeypatch):
+    """설정한 마이크가 **사라지면**(열거에 없음) 침묵 유실 대신 살아 있는 마이크로 폴백."""
+    chosen = FakeMic("USB 마이크", level=0.5)
+    monkeypatch.setattr(devices, "mic_name_present", lambda name: False)  # 그 장치가 사라짐
+    monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (chosen, []))
+    s = session(tmp_path, **{"recording.audio.mic_device": "Focusrite"})
+    assert s._resolve_mic() is chosen, "사라진 명시 장치면 자동 폴백해야 합니다"
+
+
+def test_explicit_mic_gone_but_auto_off_stays_strict(tmp_path, monkeypatch):
+    """auto_select 를 끈 사람의 뜻은 존중 — 사라져도 폴백하지 않는다(엄격)."""
+    monkeypatch.setattr(devices, "mic_name_present", lambda name: False)
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: pytest.fail("auto 를 껐는데 폴백했습니다"))
+    s = session(tmp_path, **{"recording.audio.mic_device": "Focusrite",
+                             "recording.audio.mic_auto_select": False})
+    assert s._resolve_mic() is None
 
 
 def test_auto_select_can_be_turned_off(tmp_path, monkeypatch):
@@ -336,3 +356,111 @@ def test_a_normal_default_does_not_nag(caplog):
         RecordingSession._log_mic_choice(
             FakeMic("인텔"), [devices.ProbeResult("인텔", 0.5)])
     assert not any(r.levelname in ("WARNING", "ERROR") for r in caplog.records)
+
+
+# --- #3: 전 구간 무음(죽은/음소거/잘못된 장치)이면 **살아 있는** 다른 장치로만 전환 ---
+from types import SimpleNamespace  # noqa: E402
+
+_LIVE = [SimpleNamespace(dead=False)]   # probe 가 신호를 잡음(살아 있음)
+_DEAD = [SimpleNamespace(dead=True)]    # probe 가 전부 무음(죽음/조용한 방)
+
+
+def _mic_silent():
+    return SimpleNamespace(name="mic", error=None, silent=True)
+
+
+def _mic_ok():
+    return SimpleNamespace(name="mic", error=None, silent=False)
+
+
+def test_single_silent_segment_does_not_switch(tmp_path, monkeypatch):
+    """한 번 조용했다고 좋은 마이크를 버리면 안 됨 — 연속 2회부터."""
+    s = session(tmp_path)
+    s._mic_source = FakeMic("배열 마이크")
+    seen = []
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (seen.append(1), (FakeMic("USB", level=0.5), _LIVE))[1])
+    s._handle_audio_track_errors([_mic_silent()], SimpleNamespace(warnings=[]))
+    assert not seen, "연속 2회 전에는 probe 도 하지 않는다"
+
+
+def test_silent_mic_switches_after_streak_to_live(tmp_path, monkeypatch):
+    s = session(tmp_path)
+    s._mic_source = FakeMic("배열 마이크")           # 지금 쓰는(무음으로 판명될) 장치
+    chosen = FakeMic("USB 마이크", level=0.5)
+    seen = []
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (seen.append(kw.get("exclude")), (chosen, _LIVE))[1])
+    res = SimpleNamespace(warnings=[])
+    s._handle_audio_track_errors([_mic_silent()], res)   # 1회
+    assert s._mic_source is not chosen
+    s._handle_audio_track_errors([_mic_silent()], res)   # 2회 → 전환
+    assert s._mic_source is chosen, "연속 무음이면 살아 있는 다른 장치로 전환"
+    assert "배열 마이크" in (seen[-1] or ()), "현재(무음) 장치를 제외하고 골라야 합니다"
+
+
+def test_silent_but_no_live_alternative_keeps_current(tmp_path, monkeypatch):
+    """조용한 방/대체 장치도 무음이면 좋은 마이크를 **유지**(B1/B2) — probe-dead 면 전환 안 함."""
+    s = session(tmp_path)
+    keep = FakeMic("배열 마이크")
+    s._mic_source = keep
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (FakeMic("죽은 것"), _DEAD))
+    res = SimpleNamespace(warnings=[])
+    for _ in range(4):
+        s._handle_audio_track_errors([_mic_silent()], res)
+    assert s._mic_source is keep, "살아 있는 대체가 없으면 현재 장치를 유지해야 한다"
+    assert s._mic_silence_switches == 0, "실제 전환이 없으면 상한 예산을 쓰지 않는다(B3)"
+
+
+def test_budget_preserved_until_a_live_device_appears(tmp_path, monkeypatch):
+    """B3: 전환 실패(대체 무음)는 예산을 쓰지 않고, 나중에 살아 있는 대체가 생기면 전환."""
+    s = session(tmp_path)
+    s._mic_source = FakeMic("배열 마이크")
+    live_chosen = FakeMic("USB", level=0.5)
+    state = {"live": False}
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (live_chosen, _LIVE) if state["live"] else (FakeMic("x"), _DEAD))
+    res = SimpleNamespace(warnings=[])
+    for _ in range(5):
+        s._handle_audio_track_errors([_mic_silent()], res)
+    assert s._mic_silence_switches == 0
+    state["live"] = True
+    s._handle_audio_track_errors([_mic_silent()], res)
+    assert s._mic_source is live_chosen
+
+
+def test_silent_mic_switch_is_capped(tmp_path, monkeypatch):
+    s = session(tmp_path)
+    s._mic_source = FakeMic("A")
+    calls = []
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (calls.append(1),
+                                      (FakeMic("A" + str(len(calls)), level=0.5), _LIVE))[1])
+    res = SimpleNamespace(warnings=[])
+    for _ in range(20):
+        s._handle_audio_track_errors([_mic_silent()], res)
+    assert len(calls) == s.MAX_SILENCE_SWITCHES, "끝없이 바꾸지 않고 상한에서 멈춰야 합니다"
+
+
+def test_good_mic_segment_resets_silence_streak(tmp_path, monkeypatch):
+    s = session(tmp_path)
+    s._mic_source = FakeMic("배열 마이크")
+    chosen = FakeMic("USB", level=0.5)
+    monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (chosen, _LIVE))
+    res = SimpleNamespace(warnings=[])
+    s._handle_audio_track_errors([_mic_silent()], res)   # streak 1
+    s._handle_audio_track_errors([_mic_ok()], res)       # 복구 → streak 리셋
+    s._handle_audio_track_errors([_mic_silent()], res)   # streak 1(2 아님) → 전환 안 함
+    assert s._mic_source is not chosen, "복구 뒤에는 다시 연속 2회가 필요"
+
+
+def test_explicit_silent_mic_is_not_switched(tmp_path, monkeypatch):
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: pytest.fail("명시 장치는 무음이어도 전환하면 안 됩니다"))
+    s = session(tmp_path, **{"recording.audio.mic_device": "Focusrite"})
+    s._mic_source = FakeMic("Focusrite")
+    res = SimpleNamespace(warnings=[])
+    for _ in range(4):
+        s._handle_audio_track_errors([_mic_silent()], res)   # select 안 불리면 통과
+    assert s._mic_source is not None
