@@ -296,8 +296,9 @@ class AudioRecorder:
         self.tracks = []
         specs = []
         if self.system_enabled:
+            # 설정한 시스템 장치가 사라져도(이름 변경·교체) 침묵으로 잃지 말고 기본 루프백으로 폴백.
             specs.append(("system", self.system_device, self.system_gain_db,
-                          devices.resolve_system_source))
+                          lambda n: devices.resolve_system_source(n, fallback=True)))
         if self.mic_enabled:
             specs.append(("mic", self.mic_device, self.mic_gain_db,
                           devices.resolve_mic_source))

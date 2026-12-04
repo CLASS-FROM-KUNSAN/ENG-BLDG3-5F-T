@@ -218,8 +218,13 @@ def list_devices() -> list[Device]:
     return out
 
 
-def resolve_system_source(name: str = ""):
-    """시스템 소리(스피커로 나가는 소리)를 잡는 루프백 입력을 찾습니다."""
+def resolve_system_source(name: str = "", *, fallback: bool = False):
+    """시스템 소리(스피커로 나가는 소리)를 잡는 루프백 입력을 찾습니다.
+
+    fallback=True 면 설정한 이름을 못 찾아도(장치 교체·이름 변경) 예외 대신 **기본 스피커
+    루프백으로 물러나** 시스템 오디오를 계속 잡습니다(녹화/송출에서 침묵 유실 방지). 기본은
+    strict(ValueError) — doctor/검증 호출은 틀린 이름을 그대로 알립니다.
+    """
     sc = _sc()
     if name:
         for mic in sc.all_microphones(include_loopback=True):
@@ -229,10 +234,13 @@ def resolve_system_source(name: str = ""):
         for spk in sc.all_speakers():
             if name.lower() in spk.name.lower():
                 return sc.get_microphone(id=str(spk.name), include_loopback=True)
-        raise ValueError(
-            f"시스템 오디오 장치를 찾지 못했습니다: {name!r}\n"
-            "python -m syncnote devices 로 정확한 이름을 확인하세요."
-        )
+        if not fallback:
+            raise ValueError(
+                f"시스템 오디오 장치를 찾지 못했습니다: {name!r}\n"
+                "python -m syncnote devices 로 정확한 이름을 확인하세요."
+            )
+        log.warning("설정된 시스템 오디오 장치 '%s' 를 찾지 못해 기본 스피커 루프백으로 폴백합니다.",
+                    name)
     spk = sc.default_speaker()
     return sc.get_microphone(id=str(spk.name), include_loopback=True)
 
