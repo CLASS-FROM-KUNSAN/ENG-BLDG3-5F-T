@@ -101,8 +101,11 @@ PySide6 가 필요합니다(없으면 설치 안내). 시작 시 **필수 Alfred
 ## 필요한 시크릿(러너)
 - `ALFRED_SESSION_B64`: 로컬에서 저장한 Google 로그인 세션(base64). `login` + `session-secret`.
 - `ALFRED_EXPECT_ACCOUNT` / `ALFRED_EXPECT_DEVICE`: 신원 게이트 기대값(위 참고).
-- `SYNCNOTE_GITHUB_TOKEN`: 업로드용 토큰(릴리스 쓰기). CI 에서 `python -m syncnote secrets
-  set github` 로 넣거나 업로더가 env 로 읽게.
+- 업로드 토큰(릴리스 쓰기): 업로더(`secrets.py`)는 env **`GITHUB_TOKEN`**(없으면 `GH_TOKEN`/
+  `GITHUB_PAT`)를 읽는다. 워크플로의 Upload 단계가 `GITHUB_TOKEN = secrets.SYNCNOTE_GITHUB_TOKEN
+  || secrets.GITHUB_TOKEN` 로 넣는다 — 전용 PAT 시크릿 `SYNCNOTE_GITHUB_TOKEN` 이 있으면 그걸,
+  없으면 Actions 자동 토큰(같은 레포 릴리스 쓰기엔 `permissions: contents: write` 로 충분)을 쓴다.
+  (주의: env 이름을 `SYNCNOTE_GITHUB_TOKEN` 으로만 두면 업로더가 못 읽는다 — 반드시 `GITHUB_TOKEN`.)
 - `ALFRED_EMAIL` / `ALFRED_PASSWORD`: 에뮬레이터 Alfred 로그인(단계 2).
 - (선택) `ALFRED_APK_URL`: 설치할 APK 위치(Play Store 설치는 Google 계정 필요).
 

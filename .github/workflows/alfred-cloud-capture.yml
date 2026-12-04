@@ -108,14 +108,6 @@ jobs:
         run: |
           python -m syncnote.alfred verify-session --state alfred_session.json --require
 
-      - name: Set upload token
-        if: ${{ github.event.inputs.dry_run != 'true' }}
-        env:
-          SYNCNOTE_GITHUB_TOKEN: ${{ secrets.SYNCNOTE_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          # TODO(단계1): CI 에서 토큰을 업로더가 읽게(키링 대신 env). 지금은 자리표시.
-          echo "token wired separately (keyring vs env) - see docs/ALFRED_CLOUD.md"
-
       - name: Record (live view on Xvfb + x11grab)
         env:
           PYTHONPATH: src
@@ -138,6 +130,10 @@ jobs:
         if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
           PYTHONPATH: src
+          # 업로더(secrets.py)가 읽는 이름은 GITHUB_TOKEN(+GH_TOKEN/GITHUB_PAT)이다. 커스텀 PAT
+          # (SYNCNOTE_GITHUB_TOKEN)이 있으면 그걸, 없으면 Actions 자동 토큰을 쓴다 — 같은 레포
+          # 릴리스 쓰기는 permissions: contents: write 로 충분하다.
+          GITHUB_TOKEN: ${{ secrets.SYNCNOTE_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           python -m syncnote.alfred upload || true
 
