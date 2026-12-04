@@ -218,10 +218,29 @@ def test_list_unreachable_falls_back_to_gyan_dev(tmp_path):
     assert r.ok and r.used.version == "gyan.dev" and r.used.sha256 == _sha(data)
 
 
+def test_gyan_without_sha_is_skipped_unless_allowed(tmp_path):
+    """gyan.dev 가 .sha256 을 안 주면(릴리스 목록도 불통) 해시 없이 조용히 설치하지 않는다."""
+    data = _zip(marker=b"gyan")
+    routes = {F.RELEASES_API: urllib.error.URLError("blocked"),
+              F.GYAN_URL + ".sha256": urllib.error.URLError("no sidecar"),
+              F.GYAN_URL: data}
+    # 기본(allow_unverified=False): 미검증 gyan 은 후보에서 빠져 시도조차 안 한다.
+    r = F.install(tmp_path, opener=opener_for(routes), run=runner(), say=lambda _m: None)
+    assert not r.ok
+    assert "gyan.dev" not in [v for v, _ in r.tried]
+    assert not (tmp_path / "ffmpeg").exists()
+    # 명시 허용(--allow-unverified) 시에만 해시 없이 설치.
+    r2 = F.install(tmp_path, opener=opener_for(routes), run=runner(),
+                   say=lambda _m: None, allow_unverified=True)
+    assert r2.ok and r2.used.version == "gyan.dev" and r2.used.sha256 == ""
+
+
 def test_everything_fails_reports_each_reason(tmp_path):
     routes = _routes(("9.1", _zip(marker=b"a"), "0" * 64), ("9.0", _zip(marker=b"b"), "0" * 64))
     r = F.install(tmp_path, opener=opener_for(routes), run=runner(), say=lambda _m: None)
-    assert not r.ok and [v for v, _ in r.tried] == ["9.1", "9.0", "gyan.dev"]
+    # gyan.dev 는 .sha256 가 없어(_routes 가 None) 미검증 설치 방지로 **건너뛴다** — 시도 목록엔
+    # 실제 받다 실패한 9.1·9.0 만 남는다.
+    assert not r.ok and [v for v, _ in r.tried] == ["9.1", "9.0"]
     assert not (tmp_path / "ffmpeg").exists()
 
 
