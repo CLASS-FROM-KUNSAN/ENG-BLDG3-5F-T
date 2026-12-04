@@ -293,7 +293,7 @@ def test_the_system_track_is_never_replaced(tmp_path, monkeypatch):
 
     sys_mic = FakeMic("스피커 루프백", level=0.5)
     monkeypatch.setattr(audio_mod.devices, "resolve_system_source",
-                        lambda name: sys_mic)
+                        lambda name, **kw: sys_mic)   # 녹화는 fallback=True 로 부른다
     rec = audio_mod.AudioRecorder(out_dir=tmp_path, system_enabled=True,
                                   mic_enabled=False,
                                   mic_source=FakeMic("엉뚱", level=0.5))
