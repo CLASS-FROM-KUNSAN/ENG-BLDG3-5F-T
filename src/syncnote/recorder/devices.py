@@ -237,6 +237,23 @@ def resolve_system_source(name: str = ""):
     return sc.get_microphone(id=str(spk.name), include_loopback=True)
 
 
+def mic_name_present(name: str) -> bool:
+    """이름(부분 일치)에 맞는 '진짜 마이크'가 지금 열거되는지. 열 수 없어도 목록에 있으면 True.
+
+    설정에 적은 마이크가 **사라졌는지**(드라이버 교체·USB 분리)를 판정하는 데 씁니다 —
+    사라졌으면 세션이 자동 폴백으로 살아 있는 마이크를 고릅니다(이름이 있으면 그게 유일한
+    진실이지만, 그 장치가 아예 없을 때 침묵으로 유실하는 것보다 폴백이 낫습니다).
+    """
+    if not name:
+        return False
+    try:
+        mics = _sc().all_microphones(include_loopback=False)
+    except Exception:  # noqa: BLE001 — 열거 자체 실패(soundcard/드라이버 문제)
+        return False
+    needle = str(name).strip().lower()
+    return any(needle in str(getattr(m, "name", "") or "").lower() for m in mics)
+
+
 def resolve_mic_source(name: str = ""):
     sc = _sc()
     if name:
