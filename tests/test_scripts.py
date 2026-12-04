@@ -433,3 +433,24 @@ def test_gui_launchers_self_elevate_best_effort(name):
     # 승격 실패/취소에도 이어서 실행되도록 폴백 라벨이 있어야(그대로 실행).
     assert ":sn_go" in text, f"{name}: 승격 실패 시 폴백 라벨(:sn_go)이 없습니다"
     assert "_common.bat" in text, f"{name}: 승격 뒤 공통 환경(_common.bat)을 부르지 않습니다"
+
+
+# ---------------------------------------------------------------------------
+#  self-heal 갭(교차검증 #9/#10) 회귀 방지.
+# ---------------------------------------------------------------------------
+def test_activity_host_self_heals_silently():
+    """네이티브 메시징 host 도 시스템 Python 제거 시 스스로 복구해야(단, stdout 안 더럽히게)."""
+    t = read("activity_host.bat")
+    assert "repair_env.ps1" in t, "activity_host 가 깨진 venv 를 복구(repair_env)하지 않습니다"
+    # 복구 호출은 stdout 을 지키려 전부 nul 로 돌려야 한다(프로토콜 프레임 보호).
+    line = next(ln for ln in t.splitlines() if "repair_env.ps1" in ln)
+    assert ">nul 2>&1" in line and "<nul" in line, "repair 출력을 nul 로 돌려 stdout 을 지켜야 합니다"
+    assert "_find_python.bat" in t.split("repair_env.ps1", 1)[1], "복구 뒤 파이썬을 다시 골라야 합니다"
+
+
+def test_common_heals_when_venv_wholly_deleted():
+    """.venv 를 통째로 지워 4개 마커가 모두 없어도, 커미셔닝 증거(config.toml)로 heal 발화."""
+    t = read("_common.bat")
+    # config.toml 로 SN_HEAL 을 켜는 줄(SYNCNOTE_CONFIG 줄과 달리 SN_HEAL=1 로 끝남).
+    assert 'config.toml" set "SN_HEAL=1"' in t, \
+        "SN_HEAL 트리거에 config.toml(커미셔닝 증거) 마커가 있어야 합니다"
