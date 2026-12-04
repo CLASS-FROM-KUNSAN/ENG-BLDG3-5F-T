@@ -184,7 +184,7 @@ def test_recorder_continues_when_one_device_fails(tmp_path, monkeypatch):
     from syncnote.recorder import audio as audio_mod
 
     monkeypatch.setattr(audio_mod.devices, "resolve_system_source",
-                        lambda name="": FakeSource(0.5))
+                        lambda name="", **kw: FakeSource(0.5))   # 녹화는 fallback=True 로 부른다
     monkeypatch.setattr(audio_mod.devices, "resolve_mic_source",
                         lambda name="": (_ for _ in ()).throw(RuntimeError("마이크 없음")))
 
