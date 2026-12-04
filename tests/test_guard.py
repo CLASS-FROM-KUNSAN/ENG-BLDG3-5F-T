@@ -183,6 +183,30 @@ def test_upload_failure_backs_off(w):
     assert e.state == G.VERIFIED and e.attempts == 1 and "네트워크" in e.last_error
 
 
+def test_auth_failure_is_surfaced_on_first_attempt(w, caplog):
+    """토큰 만료/거부(401)는 스스로 안 풀리므로 격리까지 기다리지 말고 첫 실패에 바로 ERROR."""
+    import logging
+    w.upload_error = Exception("GitHub 토큰이 거부됐습니다(401). 토큰이 만료됐거나 권한이 없습니다.")
+    g = w.guard()
+    with caplog.at_level(logging.ERROR):
+        g.tick()
+    e = _e(g)
+    assert e.state == G.VERIFIED and e.attempts == 1          # 아직 격리 아님(첫 실패)
+    assert any("인증 실패" in r.getMessage() for r in caplog.records), \
+        "401 은 첫 실패에 ERROR 로 떠야 합니다"
+
+
+def test_transient_network_failure_stays_quiet(w, caplog):
+    """일시적 네트워크 실패는 첫 실패에 ERROR 를 내지 않는다(격리 전까지 조용한 백오프)."""
+    import logging
+    w.upload_error = OSError("네트워크 끊김")
+    g = w.guard()
+    with caplog.at_level(logging.ERROR):
+        g.tick()
+    assert _e(g).attempts == 1
+    assert not any("인증 실패" in r.getMessage() for r in caplog.records)
+
+
 def test_old_silence_hold_marker_no_longer_blocks_upload(w):
     """사양 변경(사용자 요청 '무음 감지 시 업로드 차단 금지'): 예전 '무음 보류' 표시가 있어도 올림."""
     G.mark_held(_f(w), "장치 무음")
