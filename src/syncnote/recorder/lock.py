@@ -26,6 +26,12 @@ log = get_logger("recorder.lock")
 # 이보다 오래된 잠금은 PID 확인에 실패해도 빼앗습니다. PID 는 재사용되므로
 # '살아 있다' 가 항상 '그 녹화가 살아 있다' 를 뜻하지는 않습니다.
 STALE_SEC = 24 * 3600
+# create_time 을 못 구해(psutil 없음 + Windows 핸들 실패) PID 재사용을 걸러낼 수 없는 드문
+# degraded 상태에서 쓰는 더 짧은 상한. 한 번의 녹화(수업)보다 길다(record schedule 은 수업
+# 세션별로 잠금을 쥔다). 재사용된 PID 때문에 죽은 녹화의 잠금이 24시간 동안 새 녹화를 막지
+# 않게 한다. 실제 PC 는 OpenProcess(QUERY_LIMITED_INFO)로 create_time 을 구하므로 이 길로
+# 오지 않는다(그때는 create_time 비교로 정확히 걸러짐).
+UNVERIFIABLE_STALE_SEC = 6 * 3600
 
 
 class RecordingBusy(RuntimeError):
@@ -272,6 +278,14 @@ def read(path: Path) -> LockInfo | None:
         return None
 
 
+def _identity_verifiable(info: LockInfo) -> bool:
+    """잠금을 남긴 프로세스의 신원(create_time)을 확인할 수 있는가 = PID 재사용을 걸러낼 수 있는가.
+
+    저장된 create_time 이 있고, 지금 그 PID 의 create_time 도 구할 수 있어야 비교가 가능하다.
+    """
+    return bool(info.create_time) and bool(_create_time(info.pid))
+
+
 def _stale(info: LockInfo | None) -> bool:
     if info is None:
         return True
@@ -279,6 +293,10 @@ def _stale(info: LockInfo | None) -> bool:
     # 두 번 시작하는 것도 막아야 할 일입니다. 예전 실행이 같은 PID 로
     # 남긴 잠금은 create_time 이 달라서 아래에서 걸러집니다.
     if info.age_sec > STALE_SEC:
+        return True
+    # create_time 을 못 구해 PID 재사용을 걸러낼 수 없으면(드문 degraded), 한 번의 녹화보다
+    # 오래된 잠금은 죽은 녹화가 남긴 것으로 보고 푼다 — 재사용된 PID 때문에 하루종일 막히지 않게.
+    if not _identity_verifiable(info) and info.age_sec > UNVERIFIABLE_STALE_SEC:
         return True
     return not _alive(info.pid, info.create_time)
 
