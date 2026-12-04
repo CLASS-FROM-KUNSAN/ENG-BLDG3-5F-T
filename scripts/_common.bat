@@ -78,6 +78,10 @@ if exist "%REPO%\.venv\Scripts\python.exe" set "SN_HEAL=1"
 if exist "%REPO%\.python\python\python.exe" set "SN_HEAL=1"
 if exist "%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe" set "SN_HEAL=1"
 if exist "%LOCALAPPDATA%\sync-note\runtime\.python\python\python.exe" set "SN_HEAL=1"
+REM .venv wholly deleted AND no bundled/recovery runtime -> the 4 markers above are all
+REM absent, so heal never fired. config.toml means this PC was commissioned (a fresh
+REM clone has none -> that case is left to setup.bat).
+if exist "%REPO%\config.toml" set "SN_HEAL=1"
 if defined SN_HEAL if /i not "%PY%"=="%REPO%\.venv\Scripts\python.exe" if /i not "%PY%"=="%LOCALAPPDATA%\sync-note\runtime\.venv\Scripts\python.exe" (
     "%SN_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0repair_env.ps1" -Repo "%REPO%"
     call "%~dp0_find_python.bat"
