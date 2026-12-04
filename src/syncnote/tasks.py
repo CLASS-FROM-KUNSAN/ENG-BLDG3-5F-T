@@ -223,16 +223,25 @@ def _read_stamps() -> dict:
         return {}
 
 
-def _write_stamp(repo: Path, status: Status, note: str = "") -> None:
+def _write_stamp(repo: Path, status: Status, note: str = "", *, needs_admin: bool = False) -> None:
     data = _read_stamps()
     data[_key(repo)] = {"at": time.time(), "ok": status.ok, "detail": status.describe(),
-                        "note": note}
+                        "note": note, "needs_admin": bool(needs_admin)}
     try:
         p = _stamp_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     except OSError as exc:
         log.debug("자동 확인 기록 실패: %s", exc)
+
+
+def needs_admin(repo: Path | None = None) -> bool:
+    """마지막 자동 등록이 관리자 권한 부족(ACCESS_DENIED/UAC 취소)으로 실패했는가.
+
+    배경 자동 등록(비관리자)은 관리자/SSH 로 만들어진 기존 작업을 못 고치고 조용히 degrade 한다
+    (로그 파일에만 남음). doctor 가 이 플래그로 운영자에게 눈에 띄게 알리게 한다(교차검증 #6)."""
+    rec = _read_stamps().get(_key(repo or repo_root()))
+    return bool(rec and rec.get("needs_admin"))
 
 
 def due(repo: Path | None = None, now: float | None = None) -> bool:
@@ -362,15 +371,16 @@ def ensure(repo: Path | None = None, *, elevate: bool = False, force: bool = Fal
             log.warning("작업 스케줄러 등록이 빠져 있어 자동으로 등록합니다 — %s", st.describe())
         rc, out = register(repo, elevate=elevate)
         after = check(repo)
+        admin_needed = (not after.ok) and rc in (ACCESS_DENIED, UAC_CANCELLED)
         if after.ok:
             log.info("작업 스케줄러 등록 완료(%s).", after.describe())
         else:
             tail = out.strip().splitlines()[-3:]
             reason = ("관리자 권한이 필요합니다 — setup.bat 이나 doctor.bat 을 실행해 UAC 에서 '예'"
-                      if rc in (ACCESS_DENIED, UAC_CANCELLED) else f"종료 코드 {rc}")
+                      if admin_needed else f"종료 코드 {rc}")
             log.error("작업 스케줄러 자동 등록 실패(%s): %s | %s", reason, after.describe(),
                       " / ".join(tail))
-        _write_stamp(repo, after, note=f"register rc={rc}")
+        _write_stamp(repo, after, note=f"register rc={rc}", needs_admin=admin_needed)
         return after
     except Exception as exc:                          # noqa: BLE001 — 절대 막지 않음
         log.exception("작업 스케줄러 확인 중 오류")
