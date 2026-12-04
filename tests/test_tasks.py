@@ -138,6 +138,25 @@ def test_ensure_registers_only_when_something_is_missing(stamps, monkeypatch):
     assert T.ensure(REPO).ok and reg == []
 
 
+def test_access_denied_in_background_records_needs_admin(stamps, monkeypatch):
+    """배경(비관리자) 등록이 권한 부족으로 실패하면 스탬프에 needs_admin 을 남겨 doctor 가 알림."""
+    monkeypatch.setattr(T, "check", lambda repo=None: T.Status(checked=True,
+                                                               missing=["RecordSchedule"]))
+    monkeypatch.setattr(T, "register", lambda repo=None, **kw: (T.ACCESS_DENIED, "access denied"))
+    st = T.ensure(REPO, elevate=False)
+    assert not st.ok
+    assert T.needs_admin(REPO) is True
+
+
+def test_successful_register_clears_needs_admin(stamps, monkeypatch):
+    seq = [T.Status(checked=True, missing=["RecordSchedule"]),
+           T.Status(checked=True, present=list(T.EXPECTED))]
+    monkeypatch.setattr(T, "check", lambda repo=None: seq.pop(0))
+    monkeypatch.setattr(T, "register", lambda repo=None, **kw: (0, ""))
+    T.ensure(REPO, elevate=True)
+    assert T.needs_admin(REPO) is False
+
+
 def test_ensure_never_raises(stamps, monkeypatch):
     def boom(repo=None):
         raise RuntimeError("작업 스케줄러 서비스가 꺼짐")
