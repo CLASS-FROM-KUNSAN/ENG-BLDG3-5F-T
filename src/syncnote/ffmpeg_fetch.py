@@ -524,7 +524,14 @@ def _install_body(dest: Path, result: Result, reports: list, tried_sha: list[str
             c.version + ("" if c.sha256 else "(해시 없음)") for c in cands))
     else:
         say("[!] 쓸 수 있는 릴리스 후보가 없습니다. gyan.dev 로 시도합니다.")
-    cands.append(gyan_candidate(opener, sha=borrowed()))
+    gy = gyan_candidate(opener, sha=borrowed())
+    # gyan.dev 가 .sha256 사이드카를 못 주면 해시 없이 설치하게 됐다(릴리스 목록도 불통일 때).
+    # 미검증 바이트를 조용히 설치하지 않도록, 해시가 있거나 allow_unverified 일 때만 쓴다.
+    if gy.sha256 or allow_unverified:
+        cands.append(gy)
+    else:
+        say("[!] gyan.dev 해시(.sha256)를 받지 못해 그 후보는 건너뜁니다"
+            "(미검증 설치 방지 — 허용하려면 --allow-unverified).")
 
     result.list_failed, result.sources = listing_failed, lines
     dest.mkdir(parents=True, exist_ok=True)
