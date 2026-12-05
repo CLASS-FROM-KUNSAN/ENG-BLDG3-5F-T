@@ -74,6 +74,26 @@ def test_optional_plan_empty_when_disabled(tmp_path):
     assert T.optional_plan(tmp_path) == ([], [])
 
 
+def test_optional_plan_parses_config_once_until_it_changes(tmp_path, monkeypatch):
+    """명령마다 도는 check() 가 매번 설정을 다시 파싱하지 않는다(교차검증 E). 파일이 바뀌면 다시 읽음."""
+    import os
+
+    from syncnote import config as C
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[stream]\nschedule_enabled = true\n", encoding="utf-8")
+    calls = []
+    real = C.load
+    monkeypatch.setattr(C, "load", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    assert T.optional_plan(tmp_path)[1] == ["StreamSchedule"]
+    assert T.optional_plan(tmp_path)[1] == ["StreamSchedule"]
+    assert len(calls) == 1
+    cfg.write_text("[stream]\nschedule_enabled = false\n", encoding="utf-8")
+    st = cfg.stat()
+    os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))   # mtime 해상도와 무관하게 '바뀜'
+    assert T.optional_plan(tmp_path) == ([], [])
+    assert len(calls) == 2
+
+
 def test_enabled_optional_task_is_healed_when_missing():
     """config 로 켠 선택 작업이 없으면 EXPECTED 처럼 missing 으로 잡혀 자동 등록 대상이 된다."""
     st = T.evaluate([_task(n) for n in T.EXPECTED], REPO,
