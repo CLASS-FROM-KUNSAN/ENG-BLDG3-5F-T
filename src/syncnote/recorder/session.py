@@ -53,6 +53,12 @@ class Segment:
 
 _UNSET = object()
 
+# 녹화 핫패스에서 ffmpeg 자동설치 타임아웃(초) — 느린 네트워크가 정해진 시각 녹화를 오래 막지
+# 않게 짧게. 그리고 실패하면 이 프로세스에서 다시 시도하지 않는다(매 수업 2분씩 낭비 방지 —
+# record schedule 은 하루 종일 한 프로세스로 돌며 수업마다 run() 한다).
+_HOT_PATH_FFMPEG_TIMEOUT = 120
+_ffmpeg_provision_tried = False
+
 
 @dataclass
 class SessionResult:
@@ -228,7 +234,8 @@ class RecordingSession:
         # select_working_mic 는 **장치 객체**를 돌려준다(ProbeResult 아님). 그래서 장치의 .dead 는
         # 늘 없음 → 전부 죽었을 때도 fallback(죽은 장치)을 받아 무음을 녹음할 수 있었다. 살아 있는
         # probe 가 하나라도 있어야 '쓸 수 있는 마이크' 다.
-        alive = any(not getattr(p, "dead", True) for p in probes)
+        alive = any(not getattr(p, "dead", True) and not getattr(p, "faint", False)
+                    for p in probes)
         if new_mic is None or not alive:
             log.error("사용 가능한 마이크가 없습니다. 마이크 없이 계속 녹화합니다.")
             self._mic_source = None
@@ -272,8 +279,11 @@ class RecordingSession:
             channels=int(cfg.get("recording.audio.channels", 2)),
             exclude=exclude,
         )
-        # 장치의 .dead 는 늘 없음 — 살아 있는 probe 가 하나라도 있어야 실제로 신호가 잡히는 것.
-        alive = any(not getattr(p, "dead", True) for p in probes)
+        # 'dead'(정확히 0)만으로는 부족하다 — FAINT(빈 단자 전기잡음, <1e-3)인 장치로 바꾸면
+        # 거기서도 무음을 녹음한다. **진짜 신호(not dead and not faint)** 가 잡히는 장치로만 전환해,
+        # 조용한 방이거나 대체도 빈 단자면 현재 장치를 유지한다.
+        alive = any(not getattr(p, "dead", True) and not getattr(p, "faint", False)
+                    for p in probes)
         name = str(getattr(new_mic, "name", "") or "")
         if new_mic is None or not alive or name in exclude:
             log.warning("마이크가 전 구간 무음이지만, 실제로 신호가 잡히는 다른 마이크가 없습니다"
@@ -464,10 +474,14 @@ class RecordingSession:
         타임아웃이 쌓이면 정해진 시각에 시작해야 하는 녹화를 수십 분 지연시킬 수 있다. 실패해도
         치명적이지 않다 — 소리만 녹음하고 나중에 `record remux` 로 파일을 만든다.
         """
+        global _ffmpeg_provision_tried
+        if _ffmpeg_provision_tried:
+            return False                       # 이 프로세스에서 이미 시도함 — 매 수업 재시도 안 함
+        _ffmpeg_provision_tried = True
         try:
             from .. import ffmpeg_fetch
             log.warning("ffmpeg 가 없어 자동 설치를 시도합니다(영상 유실 방지, pip imageio-ffmpeg)…")
-            exe = ffmpeg_fetch.pip_install()
+            exe = ffmpeg_fetch.pip_install(timeout=_HOT_PATH_FFMPEG_TIMEOUT)
             if exe:
                 log.warning("ffmpeg 자동 설치 성공: %s", exe)
                 return True
