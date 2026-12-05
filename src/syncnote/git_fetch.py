@@ -41,8 +41,10 @@ GIT_SIZE = 52_686_313
 # 핀된 MinGit zip 이 사라지거나(404) 해시가 바뀌면 단일 소스라 복구가 막힙니다. 그때를 위한
 # 둘째 소스(관리자 권한 있는 맥락에서만 쓸 수 있음 — Limited 작업에선 실패해도 그냥 넘어감).
 WINGET_ID = "Git.Git"
+# --force: 레지스트리 고아 상태(폴더 삭제됐지만 설치됨 기록 남음)에서 winget 이 재설치를
+# 거부하는 걸 뚫는다. winget 1.4+ 전용, 구버전은 무시(해 없음). ffmpeg_fetch 와 같은 패턴.
 WINGET_ARGS = ["install", "--id", WINGET_ID, "-e", "--silent",
-               "--accept-package-agreements", "--accept-source-agreements"]
+               "--accept-package-agreements", "--accept-source-agreements", "--force"]
 USER_AGENT = "syncnote-setup (git recovery)"
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 

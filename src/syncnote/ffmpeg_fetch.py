@@ -657,9 +657,12 @@ def offline_zips(*folders: Path) -> list[Path]:
 # ---------------------------------------------------------------------------
 # winget — 없거나 정책으로 막혔으면 다음부터 건너뜀
 # ---------------------------------------------------------------------------
+# --force: 레지스트리는 '설치됨' 인데 실제 폴더/바이너리가 사라진 고아 상태(수동 삭제·Windows
+# 업데이트 손상 등)에서 winget 이 "No available upgrade found" 로 거부하던 걸 뚫는다. --force
+# 는 winget 1.4+ 플래그라 구버전에선 무시되고 평소와 똑같이 돈다(해 없음).
 WINGET_ARGS = ["install", "--id", "Gyan.FFmpeg", "-e", "--source", "winget", "--silent",
                "--disable-interactivity", "--accept-source-agreements",
-               "--accept-package-agreements"]
+               "--accept-package-agreements", "--force"]
 _POLICY = re.compile(r"group polic|그룹 정책|disabled by .*polic|관리자가 .*차단", re.I)
 
 
