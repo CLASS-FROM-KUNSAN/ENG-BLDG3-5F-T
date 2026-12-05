@@ -273,6 +273,20 @@ def _doctor(args, rep: dict) -> int:
         if mark == "X":
             ok = False
 
+    # 패키지 복구 능력 — pip/winget 이 실제로 PyPI·Store 까지 왕복할 수 있는지(docs/RESILIENCE.md
+    # Step 0 진단). 이상 신호를 운영자가 눈으로 보고, 어느 교실 PC 에서 어떤 실패 패턴이 나오는지
+    # 데이터 수집. 수정은 안 함.
+    from . import pkg_diag as _pkg_diag
+
+    print("\n  패키지 복구 능력(진단)")
+    diag_items = section("패키지 복구 능력(진단)")
+    for pr in _pkg_diag.run_all():
+        print(f"    [{pr.mark}] {pr.name:<16} {pr.detail}")
+        diag_items.append({"mark": pr.mark, "name": pr.name, "detail": pr.detail})
+        # X 는 운영자가 확인해야 하는 신호지만, 아직 스스로 못 고치는 영역이라 doctor 를 빨갛게
+        # 만들지는 않는다(기존 녹색 PC 가 이 추가만으로 red 가 되지 않게). 복구 사다리가 붙은 뒤에
+        # 그 중 수정 가능 항목만 ok 에 반영.
+
     # 작업 스케줄러 — 등록이 빠지면 시간표·감지 녹화와 지킴이가 한 번도 돌지 않습니다.
     from . import tasks as _tasks
 
