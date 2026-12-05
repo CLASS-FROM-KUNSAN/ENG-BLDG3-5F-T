@@ -375,6 +375,12 @@ def test_auto_prefers_a_zip_dropped_into_tools_before_the_network(tmp_path):
     assert r.ok and seen == ["ffmpeg-9.1-essentials_build.zip"]
 
 
+def test_winget_args_carry_force_to_break_through_orphaned_registry():
+    """레지스트리는 '설치됨' 이지만 폴더가 삭제된 고아 상태에서 winget 이 재설치를 거부하는
+    문제를 뚫기 위해 --force 가 들어 있어야 한다(ffmpeg 자가복구 재귀 테스트 발견)."""
+    assert "--force" in F.WINGET_ARGS
+
+
 def test_permanent_winget_failure_is_remembered_and_skipped_next_time(tmp_path):
     calls = []
     perm = lambda: calls.append(1) or F.WingetOutcome(reason="winget 이 없음", permanent=True)  # noqa: E731
