@@ -23,7 +23,7 @@ BACKOFF_MIN = (5, 15, 60)
 
 def _is_auth_failure(msg: str) -> bool:
     m = str(msg).lower()
-    return any(k in m for k in ("401", "403", "bad credentials", "unauthorized",
+    return any(k in m for k in ("(401)", "(403)", "bad credentials", "unauthorized",
                                 "forbidden", "토큰", "자격 증명"))
 
 
