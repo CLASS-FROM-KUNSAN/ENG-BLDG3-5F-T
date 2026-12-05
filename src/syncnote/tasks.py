@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
@@ -217,15 +219,43 @@ def query() -> list[Task] | None:
     return out
 
 
+_QUOTED_PATH = re.compile(r'"([^"]+\.(?:bat|vbs|ps1|cmd|exe))"', re.IGNORECASE)
+
+
+def _action_targets(arguments: str) -> list[str]:
+    """작업 Action 인자에서 실제 실행될 스크립트 경로들을 뽑아낸다(.bat/.vbs/.ps1 등).
+
+    교실 PC Action 은 보통 '"...\\scripts\\hidden.vbs" "...\\scripts\\<name>.bat"' 형태.
+    따옴표로 감싼 확장자 가진 경로를 전부 돌려준다."""
+    return _QUOTED_PATH.findall(arguments or "")
+
+
+def _action_target_missing(arguments: str, *, exists: Callable[[str], bool] = os.path.exists
+                           ) -> bool:
+    """Action 이 가리키는 파일 중 **하나라도** 실제로 사라졌으면 True.
+
+    배경: 폴더만 지워지고 Task Scheduler 레지스트리 항목은 남는 경우(수동 삭제·repo 이동
+    후 미등록·업데이트 중단 등). query() 는 Task 는 보이지만, 로그온 때 작업이 '파일 없음'
+    으로 조용히 실패해 녹화가 하루 종일 안 돈다.
+    """
+    targets = _action_targets(arguments)
+    if not targets:
+        return False
+    return any(not exists(t) for t in targets)
+
+
 def evaluate(tasks: list[Task] | None, repo: Path | None = None,
-             *, extra_expected: tuple[str, ...] = ()) -> Status:
+             *, extra_expected: tuple[str, ...] = (),
+             exists: Callable[[str], bool] = os.path.exists) -> Status:
     """작업 목록 → 상태. (query 와 나눠 테스트가 실제 작업 스케줄러 없이 확인)
 
     extra_expected: config 로 켠 선택 작업(TerminalAudio/StreamSchedule). EXPECTED 처럼
-    없음/꺼짐/옛경로를 잡아 자동 치유 대상에 넣는다."""
+    없음/꺼짐/옛경로를 잡아 자동 치유 대상에 넣는다.
+
+    exists: 테스트용 — 실제 파일시스템 대신 fake 로 교체."""
     if tasks is None:
         return Status(checked=False, error="작업 스케줄러를 읽지 못했습니다")
-    # 작업의 인자는 늘 Windows 경로라 Windows 규칙으로 맞춰 봅니다(구분자·대소문자).
+    # 작업의 인자는 늘 Windows 경로라 Windows 규칙으로 맞춥니다(구분자·대소문자).
     scripts = str(PureWindowsPath(repo or repo_root()) / "scripts").lower().rstrip("\\") + "\\"
     by_name = {t.name: t for t in tasks}
     st = Status(checked=True)
@@ -236,6 +266,10 @@ def evaluate(tasks: list[Task] | None, repo: Path | None = None,
             continue
         st.present.append(name)
         if scripts not in t.arguments.lower():
+            st.stale.append(name)
+        elif _action_target_missing(t.arguments, exists=exists):
+            # 폴더만 지워진 고아 Task — '다른 폴더를 가리킴' 과 같은 치유 경로(register_tasks)
+            # 로 보내 재등록. 등록 자체는 있어도 실행 파일이 없으면 로그온 때 조용히 실패.
             st.stale.append(name)
         elif t.state.strip().lower() == "disabled":
             st.disabled.append(name)
