@@ -856,15 +856,20 @@ def find_usable(say: Callable[[str], None] = None) -> str:
     return exe
 
 
-def pip_install(*, run: Callable = subprocess.run, say: Callable[[str], None] = None) -> str:
-    """1단계: pip 의 imageio-ffmpeg(ffmpeg 실행 파일 동봉). 쓸 수 있으면 그 경로, 아니면 ''."""
+def pip_install(*, run: Callable = subprocess.run, say: Callable[[str], None] = None,
+                timeout: float = 900) -> str:
+    """1단계: pip 의 imageio-ffmpeg(ffmpeg 실행 파일 동봉). 쓸 수 있으면 그 경로, 아니면 ''.
+
+    timeout(초): setup/doctor 는 넉넉히(기본 900), 녹화 핫패스는 짧게 줘서 느린 네트워크가
+    정해진 시각 녹화를 오래 막지 않게 한다.
+    """
     say = say or _say
     from .recorder import ffmpeg_util
 
     say("pip 로 imageio-ffmpeg 를 설치합니다... (약 40MB)")
     try:
         p = run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                 "imageio-ffmpeg>=0.5"], timeout=900)
+                 "imageio-ffmpeg>=0.5"], timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         say(f"      [X] pip 를 실행하지 못했습니다: {exc}")
         return ""
