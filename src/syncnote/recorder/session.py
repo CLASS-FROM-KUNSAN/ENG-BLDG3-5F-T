@@ -53,6 +53,12 @@ class Segment:
 
 _UNSET = object()
 
+# 녹화 핫패스에서 ffmpeg 자동설치 타임아웃(초) — 느린 네트워크가 정해진 시각 녹화를 오래 막지
+# 않게 짧게. 그리고 실패하면 이 프로세스에서 다시 시도하지 않는다(매 수업 2분씩 낭비 방지 —
+# record schedule 은 하루 종일 한 프로세스로 돌며 수업마다 run() 한다).
+_HOT_PATH_FFMPEG_TIMEOUT = 120
+_ffmpeg_provision_tried = False
+
 
 @dataclass
 class SessionResult:
@@ -464,10 +470,14 @@ class RecordingSession:
         타임아웃이 쌓이면 정해진 시각에 시작해야 하는 녹화를 수십 분 지연시킬 수 있다. 실패해도
         치명적이지 않다 — 소리만 녹음하고 나중에 `record remux` 로 파일을 만든다.
         """
+        global _ffmpeg_provision_tried
+        if _ffmpeg_provision_tried:
+            return False                       # 이 프로세스에서 이미 시도함 — 매 수업 재시도 안 함
+        _ffmpeg_provision_tried = True
         try:
             from .. import ffmpeg_fetch
             log.warning("ffmpeg 가 없어 자동 설치를 시도합니다(영상 유실 방지, pip imageio-ffmpeg)…")
-            exe = ffmpeg_fetch.pip_install()
+            exe = ffmpeg_fetch.pip_install(timeout=_HOT_PATH_FFMPEG_TIMEOUT)
             if exe:
                 log.warning("ffmpeg 자동 설치 성공: %s", exe)
                 return True
