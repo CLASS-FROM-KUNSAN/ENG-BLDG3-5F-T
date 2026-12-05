@@ -95,6 +95,22 @@ def test_layout_structure(tmp_path):
         assert d.is_dir()
 
 
+def test_layout_ensure_is_idempotent_over_reparse_point_parent(tmp_path, monkeypatch):
+    """데이터 폴더 상위가 junction/reparse point 면 Python 3.14 pathlib 가 exist_ok=True 를
+    못 살리고 FileExistsError 를 던진다. 폴더로 이미 존재하면 성공으로 취급해야 한다."""
+    from pathlib import Path
+    layout = Layout(tmp_path)
+    layout.ensure()                                           # 1차: 평범하게 만듦
+    # Path.mkdir 가 3.14 pathlib 처럼 FileExistsError 를 던지게 바꾼다. 폴더가 이미 있으므로
+    # ensure() 는 안전하게 삼키고 넘어가야 한다.
+    real = Path.mkdir
+    def raising(self, *a, **k):
+        raise FileExistsError(183, "fake junction/reparse", str(self))
+    monkeypatch.setattr(Path, "mkdir", raising)
+    layout.ensure()                                           # 터지면 안 됨
+    monkeypatch.setattr(Path, "mkdir", real)
+
+
 def test_layout_sanitises_components(tmp_path):
     layout = Layout(tmp_path)
     path = layout.menu_dir("2026-2학기", "과목/이름:x", "강의자료실")
