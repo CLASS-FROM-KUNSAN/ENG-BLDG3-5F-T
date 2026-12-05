@@ -186,7 +186,7 @@ def test_install_ffmpeg_uses_winget_without_prompts_then_falls_back_to_zip():
     line = next(ln for ln in text.splitlines() if "winget install" in ln)
     assert line.strip().lower().startswith("call ")        # .bat 별칭이어도 돌아오게
     for opt in ("--id Gyan.FFmpeg", "-e", "--source winget", "--accept-source-agreements",
-                "--accept-package-agreements", "--disable-interactivity"):
+                "--accept-package-agreements", "--disable-interactivity", "--force"):
         assert opt in line, opt
     # 결과는 PATH(이 창엔 반영 안 됨)가 아니라 winget 이 만든 파일로 확인
     assert r"WinGet\Links\ffmpeg.exe" in text and "Gyan.FFmpeg*" in text

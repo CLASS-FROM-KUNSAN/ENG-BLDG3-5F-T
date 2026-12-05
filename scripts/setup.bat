@@ -121,7 +121,8 @@ if defined TS_EXE (
         call "%~dp0_say.bat" setup_ts_no_winget
     ) else (
         call "%~dp0_say.bat" setup_ts_winget
-        winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements
+        REM --force: break through orphaned winget registry (folder gone but 'installed' recorded).
+        winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements --force
         if errorlevel 1 (
             call "%~dp0_say.bat" setup_ts_failed
         ) else (
