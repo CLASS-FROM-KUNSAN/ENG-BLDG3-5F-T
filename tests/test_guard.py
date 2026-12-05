@@ -489,3 +489,13 @@ def test_verify_media_no_length_is_fatal(tmp_path, monkeypatch):
     monkeypatch.setattr(fu, "find_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr(fu, "duration_of", lambda p: None)
     assert G.verify_media(tmp_path / "a.mkv").level == G.FATAL
+
+
+def test_is_auth_failure_precision():
+    """토큰 거부는 잡고, 숫자에 401/403 이 섞인 일시 오류는 오탐하지 않는다(2차 리뷰 B)."""
+    assert G._is_auth_failure("GitHub 토큰이 거부됐습니다(401). 만료/권한")
+    assert G._is_auth_failure("토큰 거절됨(403)")
+    assert G._is_auth_failure("Bad credentials")
+    assert not G._is_auth_failure("read 4013 bytes then connection reset")
+    assert not G._is_auth_failure("timeout after 1403 ms")
+    assert not G._is_auth_failure("네트워크 끊김")

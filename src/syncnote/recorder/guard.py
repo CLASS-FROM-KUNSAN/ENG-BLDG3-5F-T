@@ -192,7 +192,7 @@ def _is_auth_failure(msg: str) -> bool:
     첫 실패에 바로 알려야 한다(교차검증 #11).
     """
     m = str(msg).lower()
-    return any(k in m for k in ("401", "403", "bad credentials", "unauthorized",
+    return any(k in m for k in ("(401)", "(403)", "bad credentials", "unauthorized",
                                 "forbidden", "토큰", "자격 증명"))
 
 

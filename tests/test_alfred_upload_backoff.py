@@ -97,3 +97,9 @@ def test_dry_run_does_not_touch_backoff(tmp_path, monkeypatch):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-q"])
+
+
+def test_is_auth_failure_precision():
+    assert U._is_auth_failure("GitHub 토큰이 거부됐습니다(401)")
+    assert not U._is_auth_failure("read 4013 bytes")
+    assert not U._is_auth_failure("네트워크 끊김")
