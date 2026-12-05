@@ -108,9 +108,10 @@ DEFAULTS: dict[str, Any] = {
         },
         "upload": {
             "enabled": True,
-            # 대상 저장소가 public 이면 올리지 않습니다(동급생 이름·화면·파일명
-            # 등 개인정보가 섞일 수 있음). 정말 공개하려면 false 로 끄세요.
-            "block_public": True,
+            # 대상 저장소가 public 이면 올리지 않는 안전장치(동급생 이름·화면·파일명 등
+            # 개인정보가 섞일 수 있음). **사용자 요청으로 기본은 끔(false)** — public 레포에도
+            # 올립니다. 개인정보가 걱정되면 레포를 private 로 두거나 이 값을 true 로 켜세요.
+            "block_public": False,
             "exclude_menus": list(SENSITIVE_MENUS),
             "allow_extensions": [],
             "max_file_mb": 0,
