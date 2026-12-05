@@ -177,17 +177,13 @@ def test_a_lock_older_than_a_day_is_taken_over(tmp_path):
         assert L.read(path).label == "오늘것"
 
 
-def test_unverifiable_lock_older_than_a_session_is_taken_over():
-    """create_time 을 못 구하면(psutil 없음+핸들 실패 같은 degraded) PID 재사용을 못 거른다.
-    한 세션(수업)보다 오래된 잠금은 24h 를 기다리지 말고 푼다."""
+def test_unverifiable_live_lock_is_kept_until_the_day_cap():
+    """create_time 을 못 구해도(degraded) 살아 있는 PID 의 잠금은 24h 전엔 빼앗지 않는다.
+
+    잠금은 하트비트가 없어 나이로 생사를 가를 수 없다. 짧은 상한은 오래 도는 살아 있는 녹화의
+    잠금을 빼앗아 녹화 두 개가 동시에 돌게 만든다(교차검증 D)."""
     info = L.LockInfo(os.getpid(), "degraded",
-                      time.time() - (L.UNVERIFIABLE_STALE_SEC + 60), create_time=0.0)
-    assert L._stale(info) is True
-
-
-def test_unverifiable_recent_lock_is_kept():
-    """아직 한 세션보다 짧으면(살아 있는 녹화일 수 있음) 보수적으로 유지한다."""
-    info = L.LockInfo(os.getpid(), "degraded", time.time() - 60, create_time=0.0)
+                      time.time() - 8 * 3600, create_time=0.0)
     assert L._stale(info) is False
 
 
