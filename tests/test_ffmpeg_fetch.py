@@ -29,6 +29,28 @@ GOOD_DEVICES = " D  dshow\n D  gdigrab         GDI API Windows frame grabber\n"
 GOOD_ENCODERS = " V....D libx264  H.264\n A....D aac      AAC (Advanced Audio Coding)\n"
 
 
+def test_say_survives_cp949_console_with_em_dash(monkeypatch, capsys):
+    """Windows cmd 는 기본 cp949. em dash(U+2014) 등이 print 에 들어가면 UnicodeEncodeError 로
+    자가복구가 바로 멈추던 문제(실기 hum-3f-1331 에서 재현). _say 가 삼키고 치환 출력해야 한다."""
+    import sys
+
+    class CP949Stdout:
+        encoding = "cp949"
+        def __init__(self):
+            self.buf = ""
+        def write(self, s):
+            # 실제 cp949 인코딩을 흉내 — em dash 가 들어오면 터지게.
+            s.encode("cp949")
+            self.buf += s
+        def flush(self):
+            pass
+    fake = CP949Stdout()
+    monkeypatch.setattr(sys, "stdout", fake)
+    F._say("출처: gyan 됨 — 해시 확인")           # em dash 포함
+    assert "출처" in fake.buf
+    # 치환 문자(?) 또는 다른 안전 문자로 나오면 통과. 중요한 건 예외가 안 나오는 것.
+
+
 def _zip(top="ffmpeg-x", marker=b"ok") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
