@@ -129,4 +129,12 @@ class Layout:
 
     def ensure(self) -> None:
         for p in (self.eclass, self.recordings, self.transcripts, self.logs, self.state, self.tmp):
-            p.mkdir(parents=True, exist_ok=True)
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except FileExistsError:
+                # Python 3.14 pathlib 은 중간 경로가 junction/reparse point 면 exist_ok=True 를
+                # 못 살려 FileExistsError 를 그대로 던진다. 폴더(또는 폴더에 연결된 junction)로
+                # 이미 존재하면 성공으로 취급 — 녹화 데이터 폴더를 symlink 로 옮겨 쓰는 설치를
+                # 끊지 않게.
+                if not p.is_dir():
+                    raise

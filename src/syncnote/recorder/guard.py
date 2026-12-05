@@ -238,7 +238,13 @@ class Guard:
     # -- 한 파일 --------------------------------------------------------
     def _step(self, f: Path, e: Entry) -> None:
         now = self.now()
-        st = f.stat()
+        try:
+            st = f.stat()
+        except FileNotFoundError:
+            # 스캔 직후 파일이 사라짐(이동·삭제·연결 끊김). 재시도 백오프 낭비 없이 바로 격리.
+            # 다음 스캔에서 media_files 가 안 집으면 ledger 에서도 제거됨(line 231 근처).
+            self._fail_missing(e, now)
+            return
         if (e.size, e.mtime) != (st.st_size, st.st_mtime):
             if e.size != -1:
                 e.note("파일이 바뀜 — 처음부터 다시 확인", now)
@@ -337,6 +343,15 @@ class Guard:
     def _advance(self, e: Entry, state: str) -> None:
         e.state = e.stage = state
         e.attempts, e.next_try, e.last_error = 0, 0.0, ""
+
+    def _fail_missing(self, e: Entry, now: float) -> None:
+        """파일이 사라진 경우: 재시도 의미 없음, 즉시 격리."""
+        e.attempts += 1
+        e.last_error = "파일 없음 — 격리"
+        e.note("파일이 사라짐 — 격리(재시도 안 함)", now)
+        e.state = QUARANTINE
+        e.next_try = now + QUARANTINE_RETRY_MIN * 60
+        log.warning("녹화 지킴이: %s 가 사라져 격리합니다", Path(e.path).name)
 
     def _fail(self, e: Entry, msg: str) -> None:
         now = self.now()
