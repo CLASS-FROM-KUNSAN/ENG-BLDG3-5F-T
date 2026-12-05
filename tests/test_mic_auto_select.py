@@ -361,8 +361,9 @@ def test_a_normal_default_does_not_nag(caplog):
 # --- #3: 전 구간 무음(죽은/음소거/잘못된 장치)이면 **살아 있는** 다른 장치로만 전환 ---
 from types import SimpleNamespace  # noqa: E402
 
-_LIVE = [SimpleNamespace(dead=False)]   # probe 가 신호를 잡음(살아 있음)
-_DEAD = [SimpleNamespace(dead=True)]    # probe 가 전부 무음(죽음/조용한 방)
+_LIVE = [SimpleNamespace(dead=False, faint=False)]   # probe 가 진짜 신호를 잡음
+_DEAD = [SimpleNamespace(dead=True, faint=False)]    # probe 가 전부 무음(죽음/조용한 방)
+_FAINT = [SimpleNamespace(dead=False, faint=True)]   # 빈 단자 전기잡음 수준(신호 아님)
 
 
 def _mic_silent():
@@ -397,6 +398,20 @@ def test_silent_mic_switches_after_streak_to_live(tmp_path, monkeypatch):
     s._handle_audio_track_errors([_mic_silent()], res)   # 2회 → 전환
     assert s._mic_source is chosen, "연속 무음이면 살아 있는 다른 장치로 전환"
     assert "배열 마이크" in (seen[-1] or ()), "현재(무음) 장치를 제외하고 골라야 합니다"
+
+
+def test_silent_does_not_switch_to_a_faint_device(tmp_path, monkeypatch):
+    """대체 장치가 FAINT(빈 단자 전기잡음)면 신호가 아니므로 전환하지 않고 현재 장치를 유지."""
+    s = session(tmp_path)
+    keep = FakeMic("배열 마이크")
+    s._mic_source = keep
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (FakeMic("빈 단자"), _FAINT))   # dead 아님이지만 faint
+    res = SimpleNamespace(warnings=[])
+    for _ in range(4):
+        s._handle_audio_track_errors([_mic_silent()], res)
+    assert s._mic_source is keep, "faint 장치(진짜 신호 아님)로는 전환하면 안 됩니다"
+    assert s._mic_silence_switches == 0
 
 
 def test_silent_but_no_live_alternative_keeps_current(tmp_path, monkeypatch):
