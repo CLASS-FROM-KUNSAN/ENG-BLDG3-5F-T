@@ -316,6 +316,7 @@ docs\
   RISKS.md               위험 메뉴와 법적 주의
   TROUBLESHOOTING.md     안 될 때
   ONSITE_CHECKLIST.md    교실 PC 본체에 앉아야 닫히는 작업들
+  RESILIENCE.md          자가복구 사다리(.venv/Python/git/pip/winget)
   TESTING.md             테스트와 개발 중 잡은 버그들
   CLOUD_SYNC.md          PC 없이 수집하기 (GitHub Actions)
   TERMINAL_AUDIO.md      소리만 녹음 + cron / 작업 스케줄러
