@@ -250,6 +250,36 @@ def test_deleted_file_leaves_the_ledger(w):
     assert g.ledger.entries == {}
 
 
+def test_file_vanishing_between_scan_and_step_is_quarantined_not_retried(w, monkeypatch):
+    """scan 직후 파일이 사라져 _step 의 stat() 이 FileNotFoundError 를 내는 레이스. 재시도 백오프를
+    낭비하지 않고 즉시 격리로 전이해야 한다(교차검증: hum-4f-1436 녹화 지킴이 반복 재시도)."""
+    import syncnote.recorder.guard as GM
+
+    g = w.guard()
+    # media_files 가 파일을 집은 뒤, _step 안에서 stat 이 실패하는 상황을 좁게 재현.
+    original_step = g._step
+
+    def flaky_step(f, e):
+        # stat 만 사라진 것처럼 → _step 내부의 try/except FileNotFoundError 를 탄다.
+        class _NoStat:
+            def stat(self_):
+                raise FileNotFoundError(2, "No such file", str(f))
+            def __getattr__(self_, k):
+                return getattr(f, k)
+            def __fspath__(self_):
+                return str(f)
+            name = f.name
+        return original_step(_NoStat(), e)
+    monkeypatch.setattr(g, "_step", flaky_step)
+    g.tick()
+    e = _e(g) if g.ledger.entries else None
+    assert e is not None, "entry 가 사라지면 안 됨(이번 tick 은 아직 ledger 에 남김)"
+    assert e.state == GM.QUARANTINE
+    assert "파일" in (e.last_error or "") and "없음" in (e.last_error or "")
+    # 격리는 QUARANTINE_RETRY_MIN (하루) 뒤에 — 재시도 백오프 사이클 안 탐.
+    assert e.next_try > g.now() + (GM.QUARANTINE_RETRY_MIN - 1) * 60
+
+
 def test_media_files_skips_work_audio_leftover_and_temp(tmp_path):
     root = tmp_path / "r"
     keep = root / "d" / "s" / f"{STEM}.mkv"
