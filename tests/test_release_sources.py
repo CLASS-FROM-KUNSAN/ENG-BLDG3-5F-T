@@ -259,7 +259,7 @@ def test_unverified_candidates_need_the_flag_and_a_real_file(tmp_path, monkeypat
     routes = {F.RELEASES_API: urllib.error.URLError("x"), RS.asset_url("8.0"): data}
     r = F.install(tmp_path, opener=_opener(routes), run=_ffmpeg_ok, tool_run=tools.run,
                   sleep=lambda _s: None, say=lambda _m: None)
-    assert not r.ok and [v for v, _ in r.tried] == ["gyan.dev"]          # 기본: 해시 없는 건 안 씀
+    assert not r.ok and [v for v, _ in r.tried] == []          # 기본: 해시 없는 건 아예 안 씀(gyan 포함)
 
     r = F.install(tmp_path, opener=_opener(routes), run=_ffmpeg_ok, tool_run=tools.run,
                   sleep=lambda _s: None, say=lambda _m: None, allow_unverified=True)
