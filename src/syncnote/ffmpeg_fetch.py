@@ -56,8 +56,17 @@ if os.name != "nt":
 
 
 def _say(msg: str) -> None:
-    """바로 내보냅니다 — bat 창에서 pip·다운로드 출력과 순서가 섞이지 않게."""
-    print(msg, flush=True)
+    """바로 내보냅니다 - bat 창에서 pip·다운로드 출력과 순서가 섞이지 않게.
+
+    Windows cmd 는 기본 cp949 라 em dash(U+2014) 등 cp949 바깥 문자가 들어가면 print 가
+    UnicodeEncodeError 로 터진다(ffmpeg 자가복구가 바로 멈춤). 안전하게 인코딩해서 보낸다.
+    """
+    try:
+        print(msg, flush=True)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        sys.stdout.write(msg.encode(enc, errors="replace").decode(enc, errors="replace") + "\n")
+        sys.stdout.flush()
 
 
 class Fatal(Exception):
@@ -508,7 +517,7 @@ def _install_body(dest: Path, result: Result, reports: list, tried_sha: list[str
                               max_tries=max_tries, cache=cache, skip=skip,
                               save=lambda book: RS.save_cache(cache_path, book, cache))
     reports[:] = got
-    lines = [f"{r.name} {'됨' if r.ok else '안 됨'} — {r.note}" for r in reports]
+    lines = [f"{r.name} {'됨' if r.ok else '안 됨'} - {r.note}" for r in reports]
     for ln in lines:
         say("출처: " + ln)
     listing_failed = not any(r.ok for r in reports if r.name in ("API", "gh", "git", "저장된 목록"))
