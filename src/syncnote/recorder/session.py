@@ -228,7 +228,8 @@ class RecordingSession:
         # select_working_mic 는 **장치 객체**를 돌려준다(ProbeResult 아님). 그래서 장치의 .dead 는
         # 늘 없음 → 전부 죽었을 때도 fallback(죽은 장치)을 받아 무음을 녹음할 수 있었다. 살아 있는
         # probe 가 하나라도 있어야 '쓸 수 있는 마이크' 다.
-        alive = any(not getattr(p, "dead", True) for p in probes)
+        alive = any(not getattr(p, "dead", True) and not getattr(p, "faint", False)
+                    for p in probes)
         if new_mic is None or not alive:
             log.error("사용 가능한 마이크가 없습니다. 마이크 없이 계속 녹화합니다.")
             self._mic_source = None
@@ -272,8 +273,11 @@ class RecordingSession:
             channels=int(cfg.get("recording.audio.channels", 2)),
             exclude=exclude,
         )
-        # 장치의 .dead 는 늘 없음 — 살아 있는 probe 가 하나라도 있어야 실제로 신호가 잡히는 것.
-        alive = any(not getattr(p, "dead", True) for p in probes)
+        # 'dead'(정확히 0)만으로는 부족하다 — FAINT(빈 단자 전기잡음, <1e-3)인 장치로 바꾸면
+        # 거기서도 무음을 녹음한다. **진짜 신호(not dead and not faint)** 가 잡히는 장치로만 전환해,
+        # 조용한 방이거나 대체도 빈 단자면 현재 장치를 유지한다.
+        alive = any(not getattr(p, "dead", True) and not getattr(p, "faint", False)
+                    for p in probes)
         name = str(getattr(new_mic, "name", "") or "")
         if new_mic is None or not alive or name in exclude:
             log.warning("마이크가 전 구간 무음이지만, 실제로 신호가 잡히는 다른 마이크가 없습니다"
