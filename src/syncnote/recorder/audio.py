@@ -141,6 +141,24 @@ class AudioTrack(threading.Thread):
             log.error("[%s] %s", self.track_name, self.result.error)
             return
 
+        # 주기적 flush/fsync — 세그먼트가 길 때(예: 기본 30분) 크래시·전원손실이 나도
+        # 마지막 N초만 잃도록. wave 모듈은 flush 가 없으므로 내부 파일 핸들에 직접.
+        _FSYNC_INTERVAL_SEC = 30.0
+        next_fsync_at = time.time() + _FSYNC_INTERVAL_SEC
+
+        def _flush_wav() -> None:
+            try:
+                fh = getattr(wav, "_file", None)
+                if fh is None:
+                    return
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except (OSError, AttributeError):
+                    pass
+            except Exception:                    # noqa: BLE001 — 플러시 실패로 녹음을 끊지 않음
+                pass
+
         try:
             wav.setnchannels(self.channels)
             wav.setsampwidth(2)  # int16
@@ -200,6 +218,10 @@ class AudioTrack(threading.Thread):
                     pcm = (clipped * 32767.0).astype("<i2")
                     wav.writeframes(pcm.tobytes())
                     self.result.frames += len(data)
+                    # 주기적 fsync: 세그먼트 중단 시 손실을 ~30초로 제한
+                    if time.time() >= next_fsync_at:
+                        _flush_wav()
+                        next_fsync_at = time.time() + _FSYNC_INTERVAL_SEC
 
                     if self.tap is not None:
                         try:
