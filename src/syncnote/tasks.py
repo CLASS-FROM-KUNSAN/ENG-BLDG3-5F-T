@@ -54,6 +54,9 @@ def script_path(repo: Path | None = None) -> Path:
     return (repo or repo_root()) / "scripts" / "register_tasks.ps1"
 
 
+_plan_cache: dict = {}
+
+
 def optional_plan(repo: Path | None = None) -> tuple[list[str], list[str]]:
     """config 가 켠 선택 작업만 → (register_tasks.ps1 플래그, 등록·치유 대상 작업 이름).
 
@@ -61,10 +64,19 @@ def optional_plan(repo: Path | None = None) -> tuple[list[str], list[str]]:
     (recording.terminal.schedule_at / stream.schedule_enabled)로 켜면 자동 등록되고, 지워지거나
     꺼지거나 옛 경로를 가리켜도 EXPECTED 처럼 자동 치유된다. 끄면(기본) 아무 영향 없음.
     """
+    cfg_path = (repo or repo_root()) / "config.toml"
+    try:
+        mtime = cfg_path.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+    key = (str(cfg_path), mtime)
+    # 명령마다 도는 배경 점검(check)이 매번 설정을 다시 파싱하지 않게 — 파일이 바뀌면(mtime) 다시 읽음.
+    if _plan_cache.get("key") == key:
+        flags, names = _plan_cache["plan"]
+        return list(flags), list(names)
     try:
         from . import config as _config
-        cfg_path = (repo or repo_root()) / "config.toml"
-        cfg = _config.load(str(cfg_path) if cfg_path.exists() else None, lenient=True)
+        cfg = _config.load(str(cfg_path) if mtime is not None else None, lenient=True)
     except Exception as exc:                 # noqa: BLE001 — 설정을 못 읽으면 선택 작업은 건드리지 않음
         log.debug("선택 작업 설정을 읽지 못했습니다: %s", exc)
         return [], []
@@ -77,6 +89,7 @@ def optional_plan(repo: Path | None = None) -> tuple[list[str], list[str]]:
     if bool(cfg.get("stream.schedule_enabled", False)):
         flags.append("-Stream")
         names.append("StreamSchedule")
+    _plan_cache["key"], _plan_cache["plan"] = key, (tuple(flags), tuple(names))
     return flags, names
 
 
