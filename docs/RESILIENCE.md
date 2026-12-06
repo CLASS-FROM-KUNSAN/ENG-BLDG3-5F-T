@@ -65,6 +65,25 @@ Step 1–6 을 전부 만들 필요는 없을 수 있음. Step 0 진단을 세 P
 - **사람이 읽을 수 있는 로그** — `[pkg-heal] soundcard: pip ok` 처럼 어디서 성공·실패했는지 한 줄씩.
 - **진단은 수정 아님** — Step 0 은 상태만. 자동 수정은 Step 1 부터이고 각 Step 은 이전이 실패했을 때만.
 
+## 사용자 백업 작업 자동 등록 (doctor 조용 등록)
+
+운영자가 `Register-AutoBackupTask.ps1` + `ResticDriveBackup.ps1` 쌍을 어느 폴더에든 심어 두고 Task 등록 명령을 잊은 경우: `ResticDriveBackup` Scheduled Task 가 아예 존재하지 않아 USB/외장 드라이브 백업이 **한 번도 돌지 않는다**. 로그가 없어 발견이 늦는다.
+
+`doctor` 가 지나가는 김에 `src/syncnote/task_register.py` → `scripts/ensure_user_backup_task.ps1` 을 돌려 조용히 등록 시도:
+
+1. Task 이미 등록돼 있으면 → silent no-op (출력 없음).
+2. 디스크에 쌍이 없으면 → silent no-op.
+3. 쌍 발견 + 관리자 권한 → `Register-AutoBackupTask.ps1` 실행 (hidden window).
+4. 쌍 발견 + 관리자 권한 **없음** → 한 줄 "등록 필요(관리자)" 로만 알림, UAC 프롬프트 금지.
+
+스캔 대상(공통 도구 폴더):
+- 각 고정/이동식 드라이브의 `Tools / Scripts / Automation / Backup / DriveBackup` 하위 (-Depth 3)
+- `%USERPROFILE%\Documents`, `%USERPROFILE%\Desktop`
+
+doctor 출력 예:
+- 등록 성공: `사용자 백업 작업 자동 등록: ResticDriveBackup (D:\Tools\Register-AutoBackupTask.ps1)`
+- 관리자 필요: `사용자 백업 작업 등록 필요(관리자): ResticDriveBackup — ... 를 관리자로 실행`
+
 ## 참고
 
 - `scripts/bootstrap_python.ps1` — python-build-standalone 다운로드 패턴 (pinned, SHA-256).
