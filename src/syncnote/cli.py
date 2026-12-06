@@ -287,6 +287,18 @@ def _doctor(args, rep: dict) -> int:
         # 만들지는 않는다(기존 녹색 PC 가 이 추가만으로 red 가 되지 않게). 복구 사다리가 붙은 뒤에
         # 그 중 수정 가능 항목만 ok 에 반영.
 
+    # 외부 사용자 작업(예: AutoDriveBackup) 이 창 숨김 없이 돌면 로그온 때 검은 PowerShell 창이
+    # 번쩍인다. doctor 가 지나가는 김에 조용히 hidden.vbs 로 감싼다. 이미 감싸져 있으면 no-op.
+    try:
+        from . import task_wrap as _tw
+        _wr = _tw.ensure_wrapped()
+        if _wr.wrapped:
+            print(f"\n  외부 사용자 작업 창 숨김 적용: {', '.join(_wr.wrapped)}")
+            section("외부 사용자 작업").append(
+                {"mark": "O", "name": "wrap", "detail": ", ".join(_wr.wrapped)})
+    except Exception as exc:                        # noqa: BLE001 — doctor 를 끊지 않음
+        log.debug("외부 작업 감싸기 실패(무시): %s", exc)
+
     # 작업 스케줄러 — 등록이 빠지면 시간표·감지 녹화와 지킴이가 한 번도 돌지 않습니다.
     from . import tasks as _tasks
 
