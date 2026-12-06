@@ -49,7 +49,10 @@ call "%~dp0_say.bat" ff_winget_install
 REM --accept-*-agreements   : answer Y to every 'Do you agree ...?' prompt
 REM --source winget         : no regional-agreement prompt from the msstore source
 REM --disable-interactivity : if any prompt is left, end instead of waiting
-call winget install --id Gyan.FFmpeg -e --source winget --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
+REM --force: break through orphaned winget registry entries where the folder was
+REM deleted but registry still says 'installed' (then winget refuses as "no upgrade
+REM available"). winget 1.4+ flag; older winget ignores it. Same as ffmpeg_fetch.py.
+call winget install --id Gyan.FFmpeg -e --source winget --silent --disable-interactivity --accept-source-agreements --accept-package-agreements --force
 call :winget_found
 if not errorlevel 1 (
     call "%~dp0_say.bat" ff_done_at

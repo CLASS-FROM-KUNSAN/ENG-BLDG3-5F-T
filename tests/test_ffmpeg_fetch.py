@@ -330,6 +330,26 @@ def test_pip_install_reports_failure_and_rechecks_after_success(monkeypatch):
     assert F.pip_install(run=ok, say=lambda _m: None) == "C:/site/ffmpeg.exe" and resets
 
 
+def test_pip_install_force_reinstalls_when_dist_info_lies(monkeypatch):
+    """pip 이 'Requirement already satisfied' 로 반환해도 실제 바이너리가 없으면
+    --force-reinstall 로 한 번 더 시도(실기 hum-3f-1331: dist-info 만 남고 패키지 디렉터리 삭제)."""
+    from syncnote.recorder import ffmpeg_util as U
+
+    calls = []
+    def runner(cmd, **k):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0)
+    # pip_ffmpeg: 첫 번째 호출은 None(디렉터리 없음), 두 번째 호출은 경로(force-reinstall 후).
+    pipe = iter([None, "C:/site/ffmpeg.exe"])
+    monkeypatch.setattr(U, "pip_ffmpeg", lambda: next(pipe))
+    monkeypatch.setattr(U, "reset_cache", lambda: None)
+    assert F.pip_install(run=runner, say=lambda _m: None) == "C:/site/ffmpeg.exe"
+    # 두 번째 호출에 --force-reinstall 있어야 함.
+    assert len(calls) == 2
+    assert "--force-reinstall" not in calls[0]
+    assert "--force-reinstall" in calls[1]
+
+
 def test_find_usable_rejects_a_found_ffmpeg_without_features(monkeypatch):
     from syncnote.recorder import ffmpeg_util as U
 
@@ -373,6 +393,12 @@ def test_auto_prefers_a_zip_dropped_into_tools_before_the_network(tmp_path):
     r = _auto(tmp_path, from_zip=lambda z: seen.append(z.name) or "C:/t/ffmpeg.exe",
               pip=lambda: pytest.fail("네트워크 단계까지 가면 안 됨"))
     assert r.ok and seen == ["ffmpeg-9.1-essentials_build.zip"]
+
+
+def test_winget_args_carry_force_to_break_through_orphaned_registry():
+    """레지스트리는 '설치됨' 이지만 폴더가 삭제된 고아 상태에서 winget 이 재설치를 거부하는
+    문제를 뚫기 위해 --force 가 들어 있어야 한다(ffmpeg 자가복구 재귀 테스트 발견)."""
+    assert "--force" in F.WINGET_ARGS
 
 
 def test_permanent_winget_failure_is_remembered_and_skipped_next_time(tmp_path):

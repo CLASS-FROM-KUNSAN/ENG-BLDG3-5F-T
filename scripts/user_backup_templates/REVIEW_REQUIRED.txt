@@ -1,0 +1,13 @@
+﻿=== 사용자 검토 필요 (reviewer note) ===
+이 PC 는 파티션이 여러 개이거나 추가 디스크가 있습니다.
+기본 배치는 C:\Tools 스크립트 + C:\DriveBackup 백업 저장소입니다.
+
+필요하면 다음 둘을 수동으로 바꾸세요:
+  1) Register-AutoBackupTask.ps1 를 돌리기 전에
+       .\Register-AutoBackupTask.ps1 -BackupRoot 'D:\DriveBackup'
+     로 백업 대상 드라이브를 지정.
+  2) 스크립트를 다른 드라이브에 두고 싶으면 두 .ps1 을 그쪽
+     .\Tools 로 옮기고 거기서 Register 를 실행.
+
+메모장으로 재저장하지 마세요 — UTF-8 BOM 이 날아가 PowerShell 5.1 이
+한글을 cp949 로 잘못 읽습니다.
