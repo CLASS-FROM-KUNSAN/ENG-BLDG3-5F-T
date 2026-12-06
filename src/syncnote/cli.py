@@ -287,6 +287,42 @@ def _doctor(args, rep: dict) -> int:
         # 만들지는 않는다(기존 녹색 PC 가 이 추가만으로 red 가 되지 않게). 복구 사다리가 붙은 뒤에
         # 그 중 수정 가능 항목만 ok 에 반영.
 
+    # 운영자가 심어둔 백업 도구(ResticDriveBackup) 가 Scheduled Task 로 등록돼 있지 않으면
+    # 조용히 등록 시도. 이미 있거나 디스크에 쌍이 없으면 아무 출력 없이 넘어감.
+    try:
+        from . import task_register as _treg
+        _rr = _treg.ensure_user_backup_task()
+        _sec = None
+        if _rr.state in ("registered", "deployed+registered"):
+            word = "자동 등록" if _rr.state == "registered" else "템플릿 배포 + 자동 등록"
+            print(f"\n  사용자 백업 작업 {word}: AutoDriveBackup ({_rr.detail})")
+            _sec = section("사용자 백업 작업")
+            _sec.append({"mark": "O", "name": "AutoDriveBackup",
+                         "detail": f"{word} — {_rr.detail}"})
+        elif _rr.state == "deployed":
+            print(f"\n  사용자 백업 작업 템플릿 배포됨(관리자 필요): AutoDriveBackup — "
+                  f"{_rr.detail} 를 관리자로 실행. 파티션/추가 디스크가 있다면 같은 폴더의 "
+                  f"REVIEW_REQUIRED.txt 를 먼저 보세요.")
+            section("사용자 백업 작업").append(
+                {"mark": "!", "name": "AutoDriveBackup",
+                 "detail": f"템플릿 배포, 관리자 필요 — {_rr.detail}"})
+        elif _rr.state == "needs-admin":
+            print(f"\n  사용자 백업 작업 등록 필요(관리자): AutoDriveBackup — "
+                  f"{_rr.detail} 를 관리자로 실행")
+            section("사용자 백업 작업").append(
+                {"mark": "!", "name": "AutoDriveBackup",
+                 "detail": f"관리자 필요 — {_rr.detail}"})
+        elif _rr.state == "syntax-error":
+            print(f"\n  사용자 백업 작업 구문 오류: {_rr.detail}")
+            section("사용자 백업 작업").append(
+                {"mark": "X", "name": "AutoDriveBackup",
+                 "detail": f"구문 오류 — {_rr.detail}"})
+        elif _rr.state == "error":
+            log.debug("AutoDriveBackup 자동 등록 오류(무시): %s", _rr.detail)
+    except Exception as exc:                        # noqa: BLE001 — doctor 를 끊지 않음
+        log.debug("사용자 백업 작업 확인 실패(무시): %s", exc)
+        log.debug("외부 작업 감싸기 실패(무시): %s", exc)
+
     # 작업 스케줄러 — 등록이 빠지면 시간표·감지 녹화와 지킴이가 한 번도 돌지 않습니다.
     from . import tasks as _tasks
 

@@ -99,6 +99,14 @@ try {
     & $venvPy -m pip install -r $reqs
     if ($LASTEXITCODE -ne 0) { Say ('pip install failed (exit ' + $LASTEXITCODE + ')'); exit 4 }
 
+    # 3b) half-installed post-check. pip 'Requirement already satisfied' can lie when the
+    # package directory is gone but dist-info remains (manual delete, Windows Update damage).
+    # Import each critical package in-process; --force-reinstall only the broken ones. ASCII
+    # comments only (this .ps1 is pinned by tests to pure ASCII).
+    $env:PYTHONPATH = Join-Path $Repo 'src'
+    Say 'verifying critical packages import (and force-reinstalling any half-installed) ...'
+    & $venvPy -m syncnote.pkg_verify --heal
+
     if (Test-VenvHealthy) { Say 'recovery venv rebuilt and healthy'; exit 0 }
     Say 'venv rebuilt but still not healthy'; exit 5
 }

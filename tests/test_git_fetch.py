@@ -167,6 +167,13 @@ def test_updater_resolve_git_uses_recovery(monkeypatch, tmp_path):
 
 
 # -- 둘째 소스: MinGit zip 이 실패(404/해시 드리프트)하면 winget 으로 폴백 --------
+def test_winget_args_carry_force_to_break_through_orphaned_registry():
+    """레지스트리 고아 상태(Git.Git 이 '설치됨' 인데 폴더 삭제)에서 재설치를 뚫기 위해 --force
+    가 들어가 있어야 한다. ffmpeg_fetch 와 같은 패턴."""
+    from syncnote import git_fetch as G
+    assert "--force" in G.WINGET_ARGS
+
+
 def test_mingit_fails_then_winget_second_source(tmp_path):
     _p = _pin  # noqa: F841 (가독성)
     # install_zip 이 실패하도록, opener 가 핀과 다른 크기의 zip 을 돌려줌(크기 불일치 -> download 예외)
