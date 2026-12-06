@@ -321,6 +321,7 @@ def _doctor(args, rep: dict) -> int:
             log.debug("AutoDriveBackup 자동 등록 오류(무시): %s", _rr.detail)
     except Exception as exc:                        # noqa: BLE001 — doctor 를 끊지 않음
         log.debug("사용자 백업 작업 확인 실패(무시): %s", exc)
+        log.debug("외부 작업 감싸기 실패(무시): %s", exc)
 
     # 작업 스케줄러 — 등록이 빠지면 시간표·감지 녹화와 지킴이가 한 번도 돌지 않습니다.
     from . import tasks as _tasks
