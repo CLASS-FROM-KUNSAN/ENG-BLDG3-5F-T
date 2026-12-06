@@ -65,6 +65,7 @@ Step 1–6 을 전부 만들 필요는 없을 수 있음. Step 0 진단을 세 P
 - **사람이 읽을 수 있는 로그** — `[pkg-heal] soundcard: pip ok` 처럼 어디서 성공·실패했는지 한 줄씩.
 - **진단은 수정 아님** — Step 0 은 상태만. 자동 수정은 Step 1 부터이고 각 Step 은 이전이 실패했을 때만.
 
+
 ## 사용자 백업 작업 자동 등록 (doctor 조용 등록)
 
 운영자가 `Register-AutoBackupTask.ps1` + `ResticDriveBackup.ps1` 쌍을 어느 폴더에든 심어 두고 Task 등록 명령을 잊은 경우: `ResticDriveBackup` Scheduled Task 가 아예 존재하지 않아 USB/외장 드라이브 백업이 **한 번도 돌지 않는다**. 로그가 없어 발견이 늦는다.
