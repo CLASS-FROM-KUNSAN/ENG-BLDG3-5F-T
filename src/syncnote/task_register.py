@@ -23,8 +23,18 @@ from pathlib import Path
 
 @dataclass
 class RegisterResult:
-    """돌려줄 상태 하나: 등록됨/등록 필요(관리자)/쌍 없음(no-op)/이미 있음/오류."""
-    state: str                       # 'registered' | 'needs-admin' | 'not-found' | 'already' | 'error'
+    """돌려줄 상태 하나.
+
+    - 'already'               이미 등록됨 — silent no-op.
+    - 'registered'            기존 쌍을 찾아 등록 성공.
+    - 'deployed+registered'   리포 템플릿을 C:\\Tools 로 배포하고 등록 성공.
+    - 'deployed'              배포는 했지만 관리자 권한 없어 등록 못 함.
+    - 'needs-admin'           기존 쌍 발견했지만 관리자 권한 없음.
+    - 'not-found'             쌍 없음 + 배포도 못 함(템플릿 없음) — 할 일 없음.
+    - 'syntax-error'          배포/기존 스크립트에 구문 오류 — 등록 거부.
+    - 'error'                 그 밖의 실패(stderr·rc 비 0).
+    """
+    state: str
     detail: str = ""
 
 
@@ -54,12 +64,12 @@ def ensure_user_backup_task(repo: Path | None = None, *,
     if not out:
         return RegisterResult("already")             # 이미 등록됨 — 조용한 no-op
     first = out.splitlines()[0].strip()
-    if first.startswith("registered:"):
-        return RegisterResult("registered", first.split(":", 1)[1].strip())
-    if first.startswith("needs-admin:"):
-        return RegisterResult("needs-admin", first.split(":", 1)[1].strip())
+    for tag in ("deployed+registered", "registered", "deployed", "needs-admin",
+                "syntax-error"):
+        if first.startswith(tag + ":"):
+            return RegisterResult(tag, first.split(":", 1)[1].strip())
     if first == "not-found":
-        return RegisterResult("not-found")           # 쌍이 디스크에 없음 — 할 일 없음
+        return RegisterResult("not-found")
     if first.startswith("register-failed"):
         return RegisterResult("error", first)
     return RegisterResult("error", first[:200])

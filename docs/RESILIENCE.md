@@ -65,24 +65,38 @@ Step 1–6 을 전부 만들 필요는 없을 수 있음. Step 0 진단을 세 P
 - **사람이 읽을 수 있는 로그** — `[pkg-heal] soundcard: pip ok` 처럼 어디서 성공·실패했는지 한 줄씩.
 - **진단은 수정 아님** — Step 0 은 상태만. 자동 수정은 Step 1 부터이고 각 Step 은 이전이 실패했을 때만.
 
-## 사용자 백업 작업 자동 등록 (doctor 조용 등록)
+## 사용자 백업 작업 자동 등록·배포 (doctor 조용 등록)
 
-운영자가 `Register-AutoBackupTask.ps1` + `ResticDriveBackup.ps1` 쌍을 어느 폴더에든 심어 두고 Task 등록 명령을 잊은 경우: `ResticDriveBackup` Scheduled Task 가 아예 존재하지 않아 USB/외장 드라이브 백업이 **한 번도 돌지 않는다**. 로그가 없어 발견이 늦는다.
+운영자가 `Register-AutoBackupTask.ps1` + `AutoDriveBackup.ps1` (레거시 이름 `ResticDriveBackup.ps1` 도 허용) 쌍을 어느 폴더에든 심어 두고 Task 등록 명령을 잊은 경우: `AutoDriveBackup` Scheduled Task 가 아예 존재하지 않아 USB/외장 드라이브 백업이 **한 번도 돌지 않는다**. 로그가 없어 발견이 늦는다. 심지어 **쌍 자체가 없는** PC 도 있다.
 
-`doctor` 가 지나가는 김에 `src/syncnote/task_register.py` → `scripts/ensure_user_backup_task.ps1` 을 돌려 조용히 등록 시도:
+`doctor` 가 지나가는 김에 `src/syncnote/task_register.py` → `scripts/ensure_user_backup_task.ps1` 을 돌려 조용히 등록 시도. 다섯 상태 분기:
 
-1. Task 이미 등록돼 있으면 → silent no-op (출력 없음).
-2. 디스크에 쌍이 없으면 → silent no-op.
-3. 쌍 발견 + 관리자 권한 → `Register-AutoBackupTask.ps1` 실행 (hidden window).
-4. 쌍 발견 + 관리자 권한 **없음** → 한 줄 "등록 필요(관리자)" 로만 알림, UAC 프롬프트 금지.
+| 상황 | 처리 |
+|---|---|
+| Task 이미 등록돼 있음 | silent no-op (출력 없음) |
+| 디스크에 쌍 발견 + 관리자 | `Register-AutoBackupTask.ps1` hidden 실행 → **registered** |
+| 쌍 발견 + 관리자 아님 | **needs-admin** 한 줄만 (UAC 프롬프트 금지) |
+| 쌍 없음 + 관리자 | `scripts/user_backup_templates/` 에서 `C:\Tools\` 로 템플릿 **배포** + hidden 등록 → **deployed+registered** |
+| 쌍 없음 + 관리자 아님 | 템플릿 배포까지만, `C:\Tools\Register-AutoBackupTask.ps1 를 관리자로 실행` 안내 → **deployed** |
 
-스캔 대상(공통 도구 폴더):
-- 각 고정/이동식 드라이브의 `Tools / Scripts / Automation / Backup / DriveBackup` 하위 (-Depth 3)
-- `%USERPROFILE%\Documents`, `%USERPROFILE%\Desktop`
+### 배포 템플릿의 기본 배치
+
+- 스크립트: `C:\Tools\AutoDriveBackup.ps1`, `C:\Tools\Register-AutoBackupTask.ps1`
+- 백업 저장소: `C:\DriveBackup`
+- 리포 안의 원본은 `scripts/user_backup_templates/` 에 UTF-8 BOM 으로 보관. `Copy-Item` 으로 byte-exact 배포(메모장 재저장 금지 안내 포함).
+
+### 멀티 디스크 PC 분기
+
+`Win32_DiskDrive` 가 2개 이상이거나, 시스템 드라이브가 아닌 고정 디스크(DriveType=3) 가 128 GB 초과면 **파티션/추가 디스크가 있다고 판단**. 그 경우 `C:\Tools\` 로 똑같이 배포하되 **`REVIEW_REQUIRED.txt`** 를 동봉해 사람이 백업 저장소 경로(`-BackupRoot D:\DriveBackup` 등)를 다시 정하도록 안내. 원칙은 C: 드라이브이지만, 추가 디스크 운영 시 `.\Tools` 방식 예외를 열어 둠.
+
+### 구문 검사 선행
+
+배포 직후 `[Parser]::ParseFile` 로 BOM 손상·메모장 재저장을 선제적으로 잡음. 깨진 스크립트를 스케줄러에 올리면 5 분마다 조용히 실패만 반복하므로.
 
 doctor 출력 예:
-- 등록 성공: `사용자 백업 작업 자동 등록: ResticDriveBackup (D:\Tools\Register-AutoBackupTask.ps1)`
-- 관리자 필요: `사용자 백업 작업 등록 필요(관리자): ResticDriveBackup — ... 를 관리자로 실행`
+- 등록 성공: `사용자 백업 작업 자동 등록: AutoDriveBackup (D:\Tools\Register-AutoBackupTask.ps1)`
+- 배포+등록: `사용자 백업 작업 템플릿 배포 + 자동 등록: AutoDriveBackup (C:\Tools\Register-AutoBackupTask.ps1)`
+- 배포만: `사용자 백업 작업 템플릿 배포됨(관리자 필요): AutoDriveBackup — ... 관리자로 실행. 파티션/추가 디스크가 있다면 REVIEW_REQUIRED.txt 를 먼저 보세요.`
 
 ## 참고
 

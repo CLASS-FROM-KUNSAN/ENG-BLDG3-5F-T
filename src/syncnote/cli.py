@@ -292,16 +292,33 @@ def _doctor(args, rep: dict) -> int:
     try:
         from . import task_register as _treg
         _rr = _treg.ensure_user_backup_task()
-        if _rr.state == "registered":
-            print(f"\n  사용자 백업 작업 자동 등록: ResticDriveBackup ({_rr.detail})")
+        _sec = None
+        if _rr.state in ("registered", "deployed+registered"):
+            word = "자동 등록" if _rr.state == "registered" else "템플릿 배포 + 자동 등록"
+            print(f"\n  사용자 백업 작업 {word}: AutoDriveBackup ({_rr.detail})")
+            _sec = section("사용자 백업 작업")
+            _sec.append({"mark": "O", "name": "AutoDriveBackup",
+                         "detail": f"{word} — {_rr.detail}"})
+        elif _rr.state == "deployed":
+            print(f"\n  사용자 백업 작업 템플릿 배포됨(관리자 필요): AutoDriveBackup — "
+                  f"{_rr.detail} 를 관리자로 실행. 파티션/추가 디스크가 있다면 같은 폴더의 "
+                  f"REVIEW_REQUIRED.txt 를 먼저 보세요.")
             section("사용자 백업 작업").append(
-                {"mark": "O", "name": "ResticDriveBackup", "detail": f"등록됨 — {_rr.detail}"})
+                {"mark": "!", "name": "AutoDriveBackup",
+                 "detail": f"템플릿 배포, 관리자 필요 — {_rr.detail}"})
         elif _rr.state == "needs-admin":
-            print(f"\n  사용자 백업 작업 등록 필요(관리자): ResticDriveBackup — {_rr.detail} 를 관리자로 실행")
+            print(f"\n  사용자 백업 작업 등록 필요(관리자): AutoDriveBackup — "
+                  f"{_rr.detail} 를 관리자로 실행")
             section("사용자 백업 작업").append(
-                {"mark": "!", "name": "ResticDriveBackup", "detail": f"관리자 필요 — {_rr.detail}"})
+                {"mark": "!", "name": "AutoDriveBackup",
+                 "detail": f"관리자 필요 — {_rr.detail}"})
+        elif _rr.state == "syntax-error":
+            print(f"\n  사용자 백업 작업 구문 오류: {_rr.detail}")
+            section("사용자 백업 작업").append(
+                {"mark": "X", "name": "AutoDriveBackup",
+                 "detail": f"구문 오류 — {_rr.detail}"})
         elif _rr.state == "error":
-            log.debug("ResticDriveBackup 자동 등록 오류(무시): %s", _rr.detail)
+            log.debug("AutoDriveBackup 자동 등록 오류(무시): %s", _rr.detail)
     except Exception as exc:                        # noqa: BLE001 — doctor 를 끊지 않음
         log.debug("사용자 백업 작업 확인 실패(무시): %s", exc)
 
