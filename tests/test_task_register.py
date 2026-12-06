@@ -85,3 +85,27 @@ def test_ps_nonzero_rc_is_error(monkeypatch, tmp_path):
     repo = _mock_repo(tmp_path)
     r = R.ensure_user_backup_task(repo, run=lambda a, **k: _Cp(rc=2, err=b"boom"))
     assert r.state == "error" and "rc=2" in r.detail
+
+
+def test_deployed_registered_is_captured(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.platform", "win32")
+    repo = _mock_repo(tmp_path)
+    r = R.ensure_user_backup_task(
+        repo, run=lambda a, **k: _Cp(rc=0, out=b"deployed+registered: C:\\Tools\\Register-AutoBackupTask.ps1\n"))
+    assert r.state == "deployed+registered" and "C:\\Tools" in r.detail
+
+
+def test_deployed_without_admin_is_captured(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.platform", "win32")
+    repo = _mock_repo(tmp_path)
+    r = R.ensure_user_backup_task(
+        repo, run=lambda a, **k: _Cp(rc=0, out=b"deployed: C:\\Tools\\Register-AutoBackupTask.ps1\n"))
+    assert r.state == "deployed" and "C:\\Tools" in r.detail
+
+
+def test_syntax_error_is_captured(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.platform", "win32")
+    repo = _mock_repo(tmp_path)
+    r = R.ensure_user_backup_task(
+        repo, run=lambda a, **k: _Cp(rc=0, out=b"syntax-error: C:\\Tools\\AutoDriveBackup.ps1\n"))
+    assert r.state == "syntax-error" and "AutoDriveBackup.ps1" in r.detail
