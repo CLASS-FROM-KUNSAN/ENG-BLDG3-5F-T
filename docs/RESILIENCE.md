@@ -65,6 +65,32 @@ Step 1–6 을 전부 만들 필요는 없을 수 있음. Step 0 진단을 세 P
 - **사람이 읽을 수 있는 로그** — `[pkg-heal] soundcard: pip ok` 처럼 어디서 성공·실패했는지 한 줄씩.
 - **진단은 수정 아님** — Step 0 은 상태만. 자동 수정은 Step 1 부터이고 각 Step 은 이전이 실패했을 때만.
 
+## 외부 사용자 작업 창 숨김 자동 적용 (doctor 조용 치유)
+
+운영자가 직접 등록한 Scheduled Task(예: `AutoDriveBackup` — D:\\DriveBackup 로 rclone 복사) 가
+`powershell.exe -File "...\\script.ps1"` 로 등록돼 있고 `-WindowStyle Hidden` 이 없으면 로그온
+때마다 검은 PowerShell 창이 번쩍인다. 우리 자체 Task 는 전부 `wscript.exe hidden.vbs` 로 감싸
+그런 일이 없는데, 외부 Task 는 그 가공을 거치지 않는다.
+
+`doctor` 가 지나가는 김에 `src/syncnote/task_wrap.py` → `scripts/wrap_user_tasks.ps1` 를 돌려
+Allowlist 의 Task 를 **조용히 감싼다**(이미 감싸져 있으면 no-op). 감쌀 때:
+
+- Task 인자에서 `.ps1 / .bat / .cmd` 경로를 찾아 **그 경로의 디렉터리에** `hidden.vbs` 복사
+  (D:\\, C:\\, E:\\ 어디 있든 자동 — '자기 완결' 패턴).
+- Export-ScheduledTask 로 XML 꺼낸 뒤 raw-text regex 로
+  `<Command>` / `<Arguments>` / `<UserId>` 를 패치:
+  - `<Command>` → `wscript.exe`
+  - `<Arguments>` → `"hidden.vbs 경로" "원래 Execute" "arg1" ...`
+  - `<UserId>MACHINE\\user` → `<UserId>user` (한글 머신명 + SSH 컨텍스트에서 SID 매핑 실패
+    `ERROR_NONE_MAPPED` 회피)
+- `Register-ScheduledTask -Xml ... -User <USERPROFILE 에서 추출한 이름> -Force` 로 재등록.
+  - `Set-ScheduledTask -Action` 은 기존 Principal 재검색을 유발해 SSH 세션에서 실패하므로 안 씀.
+
+안전장치:
+- 기본 Allowlist 는 `AutoDriveBackup` 만. 임의의 외부 작업을 다 건드리지 않음.
+- Execute 가 `powershell.exe / pwsh.exe / cmd.exe` 가 아니면 pass.
+- 실패해도 doctor 전체를 중단하지 않음 (`except Exception: log.debug(...)`).
+
 ## 참고
 
 - `scripts/bootstrap_python.ps1` — python-build-standalone 다운로드 패턴 (pinned, SHA-256).
