@@ -37,14 +37,17 @@ def _task(name, repo=REPO, state="Ready"):
 
 # --- 판정 -------------------------------------------------------------------
 
+_YES = lambda _p: True       # noqa: E731 — 액션 파일 존재 가정(단위 테스트는 레포 없음)
+
+
 def test_all_expected_tasks_present_is_ok():
-    st = T.evaluate([_task(n) for n in T.EXPECTED], REPO)
+    st = T.evaluate([_task(n) for n in T.EXPECTED], REPO, exists=_YES)
     assert st.ok and st.missing == [] and len(st.present) == len(T.EXPECTED)
 
 
 def test_no_tasks_at_all_is_reported_as_missing():
     """강의실 PC 에서 실제로 있었던 상태."""
-    st = T.evaluate([], REPO)
+    st = T.evaluate([], REPO, exists=_YES)
     assert not st.ok and st.missing == list(T.EXPECTED)
     assert "RecordSchedule" in st.describe()
 
@@ -52,19 +55,43 @@ def test_no_tasks_at_all_is_reported_as_missing():
 def test_tasks_pointing_at_an_old_clone_are_stale():
     """Downloads 에서 Program Files 로 옮기면 작업은 옛 폴더의 스크립트를 부릅니다."""
     old = Path(r"C:\Users\1121\Downloads\GYM-W-HALL-2F")
-    st = T.evaluate([_task(n, repo=old) for n in T.EXPECTED], REPO)
+    st = T.evaluate([_task(n, repo=old) for n in T.EXPECTED], REPO, exists=_YES)
     assert not st.ok and st.stale == list(T.EXPECTED)
 
 
 def test_a_disabled_task_is_reported():
     tasks = [_task(n, state="Disabled" if n == "RecordWatch" else "Ready") for n in T.EXPECTED]
-    st = T.evaluate(tasks, REPO)
+    st = T.evaluate(tasks, REPO, exists=_YES)
     assert not st.ok and st.disabled == ["RecordWatch"]
 
 
 def test_optional_tasks_are_not_required():
-    st = T.evaluate([_task(n) for n in T.EXPECTED + T.OPTIONAL], REPO)
+    st = T.evaluate([_task(n) for n in T.EXPECTED + T.OPTIONAL], REPO, exists=_YES)
     assert st.ok
+
+
+def test_task_action_target_missing_is_treated_as_stale_for_rereg():
+    """Task 는 등록돼 있지만 액션 .bat 이 실제로 사라졌으면 stale 로 표시해 재등록 유도.
+    (폴더만 지워지고 레지스트리 항목은 남는 고아 Task — 로그온 때 조용히 실패)"""
+    tasks = [_task(n) for n in T.EXPECTED]
+    # 'x.bat' 만 없다고 흉내 — _task 가 쓰는 액션 파일 이름.
+    def exists(p):
+        return not p.endswith("x.bat")
+    st = T.evaluate(tasks, REPO, exists=exists)
+    assert not st.ok
+    assert st.stale == list(T.EXPECTED)
+
+
+def test_task_action_target_present_is_ok_even_with_unusual_quoting():
+    """간단 유닛: _action_target_missing 이 따옴표 경로를 제대로 뽑는지."""
+    args = r'"C:\Program Files\HUM-3F-1331\scripts\hidden.vbs" "C:\Program Files\HUM-3F-1331\scripts\record.bat"'
+    assert T._action_targets(args) == [
+        r"C:\Program Files\HUM-3F-1331\scripts\hidden.vbs",
+        r"C:\Program Files\HUM-3F-1331\scripts\record.bat",
+    ]
+    # 둘 다 있으면 missing False, 하나라도 없으면 True.
+    assert T._action_target_missing(args, exists=lambda _: True) is False
+    assert T._action_target_missing(args, exists=lambda p: "record.bat" not in p) is True
 
 
 # --- 선택 작업 자동 치유(config 로 켤 때) ---------------------------------------
@@ -151,7 +178,7 @@ def test_optional_plan_does_not_fall_back_to_home_on_stat_permission_error(tmp_p
 def test_enabled_optional_task_is_healed_when_missing():
     """config 로 켠 선택 작업이 없으면 EXPECTED 처럼 missing 으로 잡혀 자동 등록 대상이 된다."""
     st = T.evaluate([_task(n) for n in T.EXPECTED], REPO,
-                    extra_expected=("TerminalAudio",))
+                    extra_expected=("TerminalAudio",), exists=_YES)
     assert "TerminalAudio" in st.missing and not st.ok
 
 
