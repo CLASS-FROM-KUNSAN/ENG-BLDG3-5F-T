@@ -168,6 +168,11 @@ DEFAULTS: dict[str, Any] = {
             "silence_peak": 1e-5,
             "mic_auto_select": True,
             "mic_probe_sec": 1.5,
+            # 자동 선택에서 '쓸 만한 신호' 하한(최대 진폭, 0~1). mic_probe_sec 동안
+            # 한 번도 이 값을 넘지 못한 마이크는 살아 있다고 보지 않습니다.
+            # 1e-4 = -80 dBFS. 실측: 빈 단자 4.3e-5, 정상 마이크 3.9e-4.
+            # 거부가 아니라 순위 강등이라, 전부 미달이면 그중 가장 센 것을 씁니다.
+            "mic_silent_peak": 1e-4,
             "use_vad": False,
             "vad_model_path": "",
         },
@@ -279,6 +284,10 @@ DEFAULTS: dict[str, Any] = {
         "on_max_duration": "rollback",
         "idle_stop_minutes": 0,
         "min_uptime_sec": 5,
+        # source="mic" 일 때 min_uptime_sec 동안 이 최대 진폭을 한 번도 못 넘으면 '무음 장치'
+        # 로 적어 두고 다음 후보를 봅니다(거부가 아니라 순위 강등 — 끝내 없으면 그걸로 송출).
+        # 1e-4 = -80 dBFS. '정확히 0' 만 거르면 빈 단자(실측 4.1e-5)를 통과시킵니다.
+        "silent_peak": 1e-4,
         "restart_on_failure": 0,
         "restart_backoff_sec": 5,
         "restart_backoff_max_sec": 120,
