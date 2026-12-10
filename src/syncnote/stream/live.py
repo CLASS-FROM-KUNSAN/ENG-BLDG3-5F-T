@@ -36,10 +36,14 @@ ON_MAX_DURATION = ("rollback", "stop")
 @dataclass
 class StreamSettings:
     server: str = "builtin"
-    source: str = "system"
+    # 교실 수업에서 들어야 하는 것은 말소리입니다. "system"(스피커 루프백)은 PC 가 재생하는
+    # 소리만 보내므로 교실에서 하는 말이 한 마디도 들어가지 않습니다(둘은 배타적).
+    source: str = "mic"
     # source = "mic" 일 때 자동 증폭(recorder/autogain.py) — 수업 중 마이크가 -58 dBFS 로 들리지 않았음
     mic_auto_gain: bool = True
     mic_auto_gain_max_db: float = 40.0
+    # device 를 비웠을 때 OS 기본 마이크를 그대로 믿지 않고 시험해 고릅니다.
+    mic_auto_select: bool = True
     capture: str = "auto"
     device: str = ""
     codec: str = "mp3"
@@ -104,7 +108,7 @@ _FLOAT = ("max_duration_minutes", "idle_stop_minutes", "min_uptime_sec", "restar
           "restart_backoff_max_sec", "pre_roll_minutes", "post_roll_minutes", "mic_auto_gain_max_db",
           "silent_peak")
 _BOOL = ("player_page", "require_token", "fallback_default_device", "follow_timetable",
-         "mic_auto_gain")
+         "mic_auto_gain", "mic_auto_select")
 
 
 def settings_from(cfg) -> StreamSettings:
@@ -423,14 +427,26 @@ class Session:
                 if name:
                     return name
         except Exception as exc:
-            log.debug("대체 마이크 탐색 실패: %s", exc)
+            # debug 로 두면 기본 로그 수준에서 **조용히 묻힙니다**. 마이크 선택이 통째로
+            # 실패했는데 아무 자취가 없으면, 왜 엉뚱한 장치로 송출됐는지 나중에 알 수 없습니다.
+            log.warning("대체 마이크 탐색 실패(기본 장치로 진행): %s", exc)
         return None
 
     def _try_start(self) -> bool:
-        """마지막으로 잘 돌던 장치 -> 설정한 장치 -> 기본 장치 순으로 띄웁니다."""
+        """마지막으로 잘 돌던 장치 -> (자동 선택한 마이크) -> 설정한 장치 -> 기본 장치 순."""
         s = self.settings
+        # source="mic" 이고 장치를 안 적었으면, OS 기본 마이크를 그대로 믿지 않고 먼저
+        # 시험해 고릅니다. 실기 PC 의 기본 마이크가 신호 0 인 가상 장치('Audio Share')라,
+        # 이게 없으면 매번 죽은 장치로 시작해 min_uptime_sec 를 버린 뒤에야 대체를 찾습니다.
+        auto: str | None = None
+        if (s.source == "mic" and not s.device and getattr(s, "mic_auto_select", True)
+                and self._good_device is None):
+            auto = self._find_alternate_mic(exclude=[])
+            if auto:
+                log.info("자동 선택한 마이크로 시작합니다: '%s'", auto)
         order: list[str] = []
-        for dev in (self._good_device, s.device, "" if s.fallback_default_device else None):
+        for dev in (self._good_device, auto, s.device,
+                    "" if s.fallback_default_device else None):
             if dev is not None and dev not in order:
                 order.append(dev)
 
