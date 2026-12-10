@@ -1,0 +1,99 @@
+# 조사 자료 (research)
+
+한국어 강의 전사·녹음·화자분리·운율주석에 대한 조사를 주제별로 정리한 것. 원본은
+**49개 파일 / 118만 자 / 인용 3007건(고유 URL 2174개)** 의 조사 기록이며, 긴 문단 5661개 중
+중복이 74개뿐이어서 중복 제거가 아니라 **재구성**해 담았다. 원본 txt 는 이 리포에 넣지 않았다.
+
+> 선례: [transcribe/cleanup.py](../../src/syncnote/transcribe/cleanup.py) 는 이미 자매 리포의
+> `codyssey_final docs/research/speak-hallucination.md:116` 을 파일·줄 번호까지 인용한다.
+> 같은 방식을 이 리포 안에 만든 것이다.
+
+## 읽는 순서
+
+구현과 직결된 것부터.
+
+| 문서 | 다루는 것 | 구현 상태 |
+|---|---|---|
+| [03-whisper-korean.md](03-whisper-korean.md) | 모델 크기별 한국어 CER, 환각 메커니즘과 억제 4층 | **적용됨** |
+| [02-vad.md](02-vad.md) | Silero/WebRTC 비교, 구간 병합·패딩·최소 길이 | **적용됨** |
+| [01-recording-quality.md](01-recording-quality.md) | 마이크 배치·입력 음량·클리핑·감시·원본 불변 | **부분** |
+| [06-annotation-evaluation.md](06-annotation-evaluation.md) | 관찰/해석 분리, 결측 의미, 평가 JSON Schema | **부분** |
+| [08-reference-implementations.md](08-reference-implementations.md) | 자료의 후보 대신 무엇을 택했고 왜인가 | 기록 |
+| [04-diarization-separation.md](04-diarization-separation.md) | pyannote, SepFormer, RTTM·DER, 겹침 | 미적용 |
+| [05-prosody-boundaries.md](05-prosody-boundaries.md) | AP/IP 경계, 조사·어미 보존율, 과분할 | 미적용 |
+| [07-thresholds-validation.md](07-thresholds-validation.md) | 중첩 교차검증, 그룹 분할, 소량 데이터 | 미적용 |
+
+## 표기 관례
+
+[RISKS.md](../RISKS.md) 의 신뢰도 표기를 그대로 쓴다.
+
+| 표기 | 뜻 |
+|---|---|
+| `[확인]` | 이 리포의 코드나 실행 결과로 직접 확인함 |
+| `[출처]` | 논문·문서를 인용했고 그 수치를 그대로 옮김 |
+| `[추정]` | 근거 있는 판단이지만 측정하거나 확인한 값이 아님 |
+
+각 문서 끝에는 **`## 확정하지 못한 것`** 절이 있다. 원본 자료가 반복해서 *"제공된 자료로는
+확정할 수 없다"* 고 경계하므로, 그 경계를 지워 버리지 않으려고 둔 절이다.
+**그 절의 값을 근거로 쓰지 말 것.**
+
+## 구현 상황표
+
+자료의 권고가 실제로 어디에 들어갔는지. 코드 경로는 클릭해서 확인할 수 있다.
+
+### 적용됨
+
+| 자료의 권고 | 어디에 |
+|---|---|
+| VAD 로 무음을 전사기에 넘기지 않기 | `transcribe.batch.vad_filter` + [transcribe/batch.py](../../src/syncnote/transcribe/batch.py) `VadOptions` |
+| VAD 앞뒤 패딩·최소 음성 길이 조정 | `[transcribe.vad]` — `speech_pad_ms`, `min_speech_ms`, `threshold` |
+| beam 1 (환각률 최저 보고) | `transcribe.decode.beam_size` |
+| 무음 뒤 이전 문맥 끊기 | `transcribe.decode.condition_on_previous_text = false` |
+| 결정적 디코딩으로 시작 | `transcribe.decode.temperature` 사다리의 첫 값 0 |
+| 용어·표기 규칙만 짧게 프롬프트 | `transcribe.decode.initial_prompt` / `term_file`, 400자 상한 |
+| 반복·상투어·저신뢰 후처리 | [transcribe/cleanup.py](../../src/syncnote/transcribe/cleanup.py) `Cleaner` |
+| 의심 결과를 삭제하지 말고 검토로 | `<파일>.review.json` (`transcribe.cleanup.review_max`) |
+| 관찰값을 판정과 함께 저장 | [transcribe/formats.py](../../src/syncnote/transcribe/formats.py) `Segment.no_speech_prob`/`avg_logprob`/`status` |
+| 쓴 설정을 레코드에 적기(재현성) | `<파일>.json` 의 `meta.decode` / `meta.vad` |
+| 실시간 결과와 최종 결과 분리 | `<label>_realtime.txt` 대 `<stem>.json` |
+| 원자적 중간 저장·다시 실행 가능 | `transcribe_queue.json`, 조각 닫을 때 `fsync` |
+| 전역 시간축 보존 | 조각마다 `started_at`, mux 의 `-itsoffset` |
+| 마이크가 작을 때 구간별 증폭 | [recorder/autogain.py](../../src/syncnote/recorder/autogain.py) (`dynaudnorm`, 실측 peak +28.5 dB) |
+| 장치 끊김 시 전환 + 시간축 유지 | [recorder/dshow_mic.py](../../src/syncnote/recorder/dshow_mic.py) `ResilientRecorder` |
+| 신호 0 인 장치 건너뛰기 | [recorder/devices.py](../../src/syncnote/recorder/devices.py) `select_working_mic` |
+| 파일 분할 + 중단 복구 | `recording.segment_minutes`, [recorder/recover.py](../../src/syncnote/recorder/recover.py) |
+| 장치별 레벨 단계 점검 | `python -m syncnote audio-check` |
+
+### 부분
+
+| 자료의 권고 | 지금 상태 |
+|---|---|
+| 원본과 처리본을 모두 보존 | 트랙별 원본 WAV 는 남지만, 전처리본 개념이 없다(잡음 제거를 하지 않음) |
+| 구간별 `level_status` 기록 | 트랙 전체의 최대레벨만 남고 구간별 기록은 없다 |
+| 녹음 중 신호 끊김 이벤트 기록 | 무음 누적 경고는 있으나 `signal_drop` 같은 구조화 이벤트는 없다 |
+| 녹음 조건별 프로필 | PC 별 `config.toml` 이 사실상 그 역할. 장소 프로필은 없다 |
+| 시험 문장 고정 | `audio-check` 가 안내만 하고 고정 문장은 없다 |
+| 평가 JSON Schema | 스키마 전문을 [06](06-annotation-evaluation.md) 에 정리했으나 파일로 넣지 않았다(기준 전사가 없어 빈 구조만 남음) |
+
+### 미적용 — 연구로만
+
+| 항목 | 왜 안 했는지 |
+|---|---|
+| 화자 분리(pyannote.audio) | torch 새 의존성 + HuggingFace 토큰 + 교실 PC CPU 부담 |
+| 음원 분리(SepFormer/Asteroid) | 위와 같고, 신호 품질과 전사 품질의 상관이 약하다고 보고됨 |
+| 운율 AP/IP 주석 | 사람 주석자와 음향 분석 도구가 선행 조건 |
+| 조사·어미 보존율 측정 | 사람이 만든 기준 전사가 필요 |
+| 파인튜닝 | 학습 자료·GPU 가 선행 조건 |
+| 중첩 교차검증·능동학습 | 조정할 모델이 없다 |
+| 공용 시간 구간 객체 | 화자 분리를 붙일 때 필요해질 자리 |
+
+## 자료 자체에 대한 메모
+
+`[확인]` 49개 파일이 균질하지 않다.
+
+- `과분할과-미분할-발생-시-보정-전략은.txt` 는 **음성이 아니라 이미지 분할**에 대한
+  답변이다(Watershed, salt-and-pepper 잡음). 도메인이 어긋났고 인용 0건 —
+  [07](07-thresholds-validation.md) 5절에 그대로 적어 두었다.
+- `데이터가-적을-때-발생하는-문제점은.txt` 도 인용 0건이고 서술 양식이 다르다(도메인은 맞다).
+- `1이어서-계속-이어서.txt`(2.9만 자)는 헤딩이 `출처` 하나뿐이다.
+- 나머지 파일은 인용이 평균 60건 이상이고 서술 양식이 일정하다.
