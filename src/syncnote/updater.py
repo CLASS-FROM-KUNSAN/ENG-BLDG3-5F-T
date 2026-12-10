@@ -2,13 +2,20 @@
 
 강의실 PC 들은 사람이 SSH·원격으로 들어가 `git pull` 을 해야 고친 코드가 들어갔습니다. 그래서
 작업 스케줄러의 AutoUpdate 작업(scripts\\update.bat → `syncnote update`)이 로그온 10분 뒤부터
-한 시간마다 이것을 합니다.
+**1분마다** 이것을 합니다.
 
-  1. 녹화 중이면 하지 않음(다음 번에). 녹화 중에 코드·.bat 을 바꾸면 돌고 있는 것과 섞입니다.
+  1. 녹화 중에도 `git pull` 까지는 합니다(`[update] while_recording`, 기본 켬). 고친 코드가
+     수업이 끝날 때까지 못 들어오면 하루 종일 고장 난 채로 도는 PC 가 생깁니다. 대신 녹화를
+     깨뜨리는 두 가지 — **패키지 설치(3)와 프로그램 재시작(4)** — 만 녹화가 끝난 뒤로 미룹니다
+     (1분마다 도니 녹화가 끝나면 곧바로 이어서 합니다).
+     ※ 받은 코드와 돌고 있는 프로세스가 잠시 섞일 수 있습니다. 이미 메모리에 올라간 모듈은
+       그대로지만, 나중에 처음 import 되는 모듈은 새 코드입니다. 그게 싫으면 false 로 두세요.
   2. `git pull --no-rebase --no-edit <remote> <branch>` — 사람이 하던 그대로(병합 커밋 허용).
      비밀번호·편집기를 묻지 않게(GIT_TERMINAL_PROMPT=0, GCM_INTERACTIVE=never, 시간 제한).
      충돌이 나면 `git merge --abort` 로 되돌리고 기록만 함(파일은 그대로).
-  3. requirements.txt 가 바뀌었으면 이 파이썬(.venv)으로 pip install -r.
+  3. requirements.txt 가 바뀌었고 **녹화 중이 아니면** 이 파이썬(.venv)으로 pip install -r.
+     녹화가 쓰고 있는 numpy·soundcard 를 교체하면 Windows 가 파일을 잠가 실패하거나
+     (WinError 5/32) 녹화가 그 자리에서 죽습니다.
   4. 코드(src·scripts)가 바뀌었고 녹화 중이 아니면 녹화 프로그램 작업(RecordSchedule·RecordWatch·
      RecordGuard·StreamSchedule)을 다시 시작 — 돌고 있는 파이썬은 옛 코드를 그대로 쥐고 있고,
      cmd 는 실행 중인 .bat 이 바뀌면 엉뚱한 줄을 실행하므로 프로세스 묶음(wscript→cmd→python)을
@@ -125,12 +132,18 @@ def _head(repo: Path) -> str:
 
 def update(repo: Path | None = None, *, state_dir: Path | None = None, remote: str = "origin",
            branch: str = "main", install_requirements: bool = True, restart_tasks: bool = True,
-           dry_run: bool = False, pip_runner=None, restarter=None) -> Result:
-    """한 번 확인하고 필요하면 받습니다. 예외를 던지지 않음."""
+           dry_run: bool = False, pip_runner=None, restarter=None,
+           while_recording: bool = True) -> Result:
+    """한 번 확인하고 필요하면 받습니다. 예외를 던지지 않음.
+
+    while_recording: 녹화 중에도 `git pull` 까지는 할지(기본 켬). 켜도 **패키지 설치와
+    프로그램 재시작은 녹화가 끝난 뒤로 미룹니다** — 둘 다 돌고 있는 녹화를 깨뜨립니다.
+    """
     repo = Path(repo or repo_root())
     try:
         res = _update(repo, state_dir, remote, branch, install_requirements, restart_tasks,
-                      dry_run, pip_runner or _pip_install, restarter or restart_recording_tasks)
+                      dry_run, pip_runner or _pip_install, restarter or restart_recording_tasks,
+                      while_recording)
     except Exception as exc:  # noqa: BLE001 — 업데이트 실패로 아무것도 멈추지 않음
         log.exception("자동 업데이트 중 오류")
         res = Result("failed", f"{type(exc).__name__}: {exc}")
@@ -139,10 +152,18 @@ def update(repo: Path | None = None, *, state_dir: Path | None = None, remote: s
 
 
 def _update(repo, state_dir, remote, branch, install_requirements, restart_tasks, dry_run,
-            pip_runner, restarter) -> Result:
+            pip_runner, restarter, while_recording: bool = True) -> Result:
     if not (repo / ".git").exists():
         return Result("skipped", "git 레포가 아닙니다(설치본) — 업데이트하지 않음")
-    if state_dir is not None:
+    # 녹화 중에도 git pull 까지는 합니다(while_recording, 기본 켬). 고친 코드가 수업이
+    # 끝날 때까지 못 들어오면, 하루 종일 고장 난 채로 도는 PC 가 생깁니다.
+    #
+    # 다만 **패키지 설치와 프로그램 재시작은 아래에서 따로 막습니다**. 둘은 성격이 다릅니다.
+    #   - git pull  : 디스크의 파일만 바꿉니다. 이미 메모리에 올라간 모듈은 그대로입니다.
+    #   - pip 설치  : 녹화가 **쓰고 있는** numpy·soundcard 를 교체합니다. Windows 가 파일을
+    #                 잠가 실패하거나(WinError 5/32), 운 나쁘면 녹화가 그 자리에서 죽습니다.
+    #   - 재시작    : 돌고 있는 녹화를 그냥 끝냅니다.
+    if state_dir is not None and not while_recording:
         busy = recording_now(state_dir)
         if busy:
             return Result("skipped", f"녹화 중이라 다음에 합니다('{busy}')")
@@ -170,11 +191,16 @@ def _update(repo, state_dir, remote, branch, install_requirements, restart_tasks
     changed = [ln for ln in git(repo, "diff", "--name-only", old, new).stdout.splitlines() if ln]
     res = Result("updated", f"{old[:7]} → {new[:7]} ({len(changed)}개 파일)", old=old, new=new,
                  changed=changed)
+    # 받는 동안 녹화가 새로 시작됐을 수 있으므로 여기서 다시 봅니다.
+    busy = recording_now(state_dir) if state_dir is not None else ""
     if install_requirements and "requirements.txt" in changed:
-        res.pip = "ok" if pip_runner(repo) else "failed"
+        if busy:
+            # 녹화가 쓰고 있는 패키지를 교체하면 파일 잠금으로 실패하거나 녹화가 죽습니다.
+            res.message += f" — 녹화 중('{busy}')이라 패키지 설치는 다음 업데이트 때"
+        else:
+            res.pip = "ok" if pip_runner(repo) else "failed"
     code = [f for f in changed if f.startswith(("src/", "scripts/")) or f == "requirements.txt"]
     if restart_tasks and code:
-        busy = recording_now(state_dir) if state_dir is not None else ""
         if busy:
             res.message += f" — 녹화 중('{busy}')이라 프로그램은 다음 업데이트 때 다시 시작"
         else:

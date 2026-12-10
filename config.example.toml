@@ -956,10 +956,14 @@ poll_interval_minutes = 30
 
 [update]
 # 레포 자동 업데이트(작업 스케줄러 AutoUpdate → scripts\update.bat → `syncnote update`).
-# 로그온 10분 뒤부터 한 시간마다 `git pull --no-rebase --no-edit <remote> <branch>` 를 합니다.
-# 녹화 중에는 하지 않고, 충돌이 나면 되돌리고 기록만 합니다(파일은 그대로).
+# 로그온 10분 뒤부터 **1분마다** `git pull --no-rebase --no-edit <remote> <branch>` 를 합니다.
+# 충돌이 나면 되돌리고 기록만 합니다(파일은 그대로).
 #   true  = 켬 — 주기적으로 받습니다   [기본]
 #   false = 끔 — 받지 않습니다(직접 git pull)
+#
+# 주기를 1분으로 둔 이유: 60분이면 고친 코드가 들어가기까지 교실 PC 가 최대 한 시간을
+# 고장 난 채로 돕니다. 최신일 때의 1회 비용은 `git fetch` + `merge-base` 뿐이라 쌉니다.
+# 주기를 바꾸려면 scripts\register_tasks.ps1 의 -UpdateIntervalMinutes 로 다시 등록하세요.
 enabled = true
 # 받을 원격과 브랜치(git pull <remote> <branch>).
 remote = "origin"
@@ -972,6 +976,20 @@ install_requirements = true
 #   true  = 켬 — 받은 코드를 바로 씁니다   [기본]
 #   false = 끔 — 다음 로그온 때부터 씁니다
 restart_tasks = true
+
+# 녹화 중에도 `git pull` 까지는 할지.
+#   true  = 켬 — 녹화 중에도 받습니다   [기본]
+#   false = 끔 — 녹화가 끝날 때까지 아무것도 하지 않습니다(예전 동작)
+#
+# 켜도 **녹화를 깨뜨리는 두 가지는 녹화가 끝난 뒤로 미룹니다**(1분마다 도니 곧 이어서 합니다):
+#   - 위 install_requirements — 녹화가 쓰고 있는 numpy·soundcard 를 교체하면 Windows 가
+#     파일을 잠가 실패하거나(WinError 5/32) 녹화가 그 자리에서 죽습니다.
+#   - 위 restart_tasks — 돌고 있는 녹화를 그냥 끝냅니다.
+# git pull 자체는 디스크의 파일만 바꾸므로, 이미 메모리에 올라간 모듈은 그대로입니다.
+#
+# ※ 받은 코드와 돌고 있는 프로세스가 **잠시 섞일 수 있습니다**. 나중에 처음 import 되는
+#   모듈만 새 코드가 됩니다. 수업 중 그 위험을 피하고 싶으면 false 로 두세요.
+while_recording = true
 
 [stream]
 # 송출 서버 종류. 가능한 값:
