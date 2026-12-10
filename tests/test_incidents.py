@@ -83,6 +83,29 @@ def test_redact():
     assert "<사용자>" in out and "<번호>" in out and "<IP>" in out
 
 
+def test_redact_hides_the_user_even_in_an_escaped_path():
+    """경로가 파이썬 repr 로 들어오면 역슬래시가 이중이 된다.
+
+    예전 패턴은 역슬래시 하나만 받아서 이 형태를 전부 놓쳤고, 공개 저장소의 이슈
+    56개·353곳에 실제 계정명('ADMIN')이 그대로 올라갔다(2026-12-11 확인).
+    """
+    text = (r"전사 실패: [Errno 2] Invalid data found when processing input: "
+            r"'C:\\Users\\ADMIN\\AppData\\Local\\sync-note\\x.wav'")
+    out = I.redact(text)
+    assert "ADMIN" not in out
+    assert "<사용자>" in out
+
+
+def test_redact_hides_the_user_in_an_escaped_posix_path():
+    out = I.redact(r"열지 못했습니다: '\/home\/teacher\/a.wav'")
+    assert "teacher" not in out and "<사용자>" in out
+
+
+def test_redact_still_hides_a_plain_windows_path():
+    out = I.redact(r"C:\Users\ADMIN\AppData\Local\x.wav")
+    assert "ADMIN" not in out and "<사용자>" in out
+
+
 def test_normalize_groups_similar_messages():
     a = I.normalize(r"세그먼트 3 실패: 'C:\x\a.wav' 12.5초")
     b = I.normalize(r"세그먼트 7 실패: 'D:\y\b.wav' 3초")
