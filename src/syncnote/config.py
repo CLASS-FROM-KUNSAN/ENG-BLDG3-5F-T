@@ -255,6 +255,15 @@ DEFAULTS: dict[str, Any] = {
         "branch": "main",
         "install_requirements": True,
         "restart_tasks": True,
+        # 녹화 중에도 git pull 까지는 할지. 기본 켬 — 고친 코드가 수업이 끝날 때까지 못
+        # 들어오면 하루 종일 고장 난 채로 도는 PC 가 생긴다.
+        #
+        # 켜도 녹화를 깨뜨리는 두 가지는 녹화가 끝난 뒤로 미룬다(1분마다 도니 곧 이어서 함):
+        #   - pip install : 녹화가 쓰는 numpy·soundcard 교체 -> 파일 잠금 실패(WinError 5/32)
+        #                   또는 녹화가 그 자리에서 죽음
+        #   - 작업 재시작  : 돌고 있는 녹화를 그냥 끝냄
+        # 받은 코드와 돌고 있는 프로세스가 잠시 섞이는 것이 싫으면 false.
+        "while_recording": True,
     },
     "stream": {
         "server": "builtin",
