@@ -422,6 +422,42 @@ def test_repair_env_does_not_pile_up_broken_venvs():
 #  GUI 런처는 관리자 권한으로 실행을 원칙(best-effort): 승격 시도 후 안 되면 그대로 실행.
 #  회귀 방지: 승격 패턴(-Verb RunAs)과, 승격해도 공통 환경(_common.bat)을 부르는지 확인.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+#  ensure_user_backup_task.ps1 — doctor 가 조용히 부르는 등록기.
+#  리눅스 CI 에서 돌릴 수 없으니 계약만 글자로 핀한다.
+# ---------------------------------------------------------------------------
+def test_ensure_user_backup_task_is_ascii_only():
+    # 비 ASCII 한 글자라도 섞이면 PS 5.1 이 CP949 로 잘못 읽어 깨질 수 있다.
+    # (스크립트가 스스로 ASCII-only 를 약속하므로 그 약속을 핀한다.)
+    b = (SCRIPTS / "ensure_user_backup_task.ps1").read_bytes()
+    bad = [i for i, c in enumerate(b) if c > 127]
+    assert not bad, f"ensure_user_backup_task.ps1 에 비 ASCII 바이트: offsets {bad[:5]}"
+
+
+def test_ensure_user_backup_task_contract():
+    t = (SCRIPTS / "ensure_user_backup_task.ps1").read_bytes().decode("ascii")
+    # 이미 등록돼 있으면 조용히 종료(멱등).
+    assert "Get-ScheduledTask" in t and "exit 0" in t
+    # 쌍 탐색 -> 없으면 템플릿 배포 -> 관리자면 등록, 아니면 조용히 보고.
+    assert "Find-Pair" in t and "Deploy-Templates" in t and "Is-Admin" in t
+    # 깨진 스크립트 치유: 원본은 .broken-<ts> 로 보존하고 템플릿으로 교체.
+    assert "Heal-Broken" in t and "Parse-Clean" in t and ".broken-" in t
+    # 비관리자에서 UAC 를 띄우지 않는다(조용 원칙): Start-Process -Verb RunAs 금지.
+    assert "RunAs" not in t, "비관리자에서 UAC 승격을 띄우면 '조용히' 원칙 위반"
+    # 멀티디스크 PC 안내 노트.
+    assert "Count-FixedDisks" in t and "REVIEW_REQUIRED.txt" in t
+
+
+def test_user_backup_templates_present_and_bom():
+    tdir = SCRIPTS / "user_backup_templates"
+    for name in ("AutoDriveBackup.ps1", "Register-AutoBackupTask.ps1", "REVIEW_REQUIRED.txt"):
+        p = tdir / name
+        assert p.exists(), f"템플릿 누락: {name}"
+        head = p.read_bytes()[:3]
+        assert head == codecs.BOM_UTF8, \
+            f"{name}: PS 5.1 이 CP949 로 오독하지 않도록 UTF-8 BOM 이 있어야"
+
+
 @pytest.mark.parametrize("name", ["alfred_admin.bat", "timetable_edit.bat"])
 def test_gui_launchers_self_elevate_best_effort(name):
     text = read(name)

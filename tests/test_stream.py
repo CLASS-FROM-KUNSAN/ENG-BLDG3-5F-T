@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -417,6 +418,11 @@ def fake_session(monkeypatch, *, bad_devices=(), **kw) -> live.Session:
 
     monkeypatch.setattr(live.Session, "_start_encoder", start)
     monkeypatch.setattr(live.Session, "_wait_healthy", lambda self, sec: self._encoder.alive)
+    # source 기본값이 "mic" 이라 _try_start 가 마이크 자동 선택을 부릅니다. 막아 두지 않으면
+    # 테스트가 **실제 오디오 장치를 프로브**해 몇 초씩 걸리고(마감 시각이 지나 버림) 결과도
+    # PC 마다 달라집니다. 자동 선택 자체를 보는 테스트는 이 뒤에 다시 패치하면 됩니다.
+    from syncnote.recorder import devices as _devices
+    monkeypatch.setattr(_devices, "select_working_mic", lambda **kw: (None, []))
     return sess
 
 
@@ -663,6 +669,114 @@ def test_stream_starts_with_a_silent_device_when_nothing_has_sound(monkeypatch):
     monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (None, []))
     assert sess._try_start()                                        # 무음이어도 송출 시작
     assert sess._good_device == ""
+
+
+def test_the_default_source_is_the_microphone():
+    """교실에서 들어야 하는 것은 말소리다. "system"(스피커 루프백)은 PC 가 재생하는 소리만
+    보내므로 교실에서 하는 말이 한 마디도 안 들어간다. 둘은 배타적이라 기본을 골라야 한다."""
+    assert live.StreamSettings().source == "mic"
+    assert cfgmod.DEFAULTS["stream"]["source"] == "mic"
+
+
+def test_mic_autogain_is_on_for_the_default_mic_stream():
+    """마이크 송출은 증폭이 없으면 사실상 안 들린다(실기 마이크 -68 dBFS)."""
+    s = live.StreamSettings()
+    sess = live.Session(settings=s)
+    assert s.mic_auto_gain and "dynaudnorm" in sess._audio_filter()
+
+
+def test_mic_stream_auto_selects_a_live_mic_before_starting(monkeypatch):
+    """OS 기본 마이크를 그대로 믿지 않는다.
+
+    실기 PC 의 기본 마이크는 신호가 비트 단위 0 인 가상 장치('Audio Share')였다. 자동 선택이
+    없으면 매번 그 죽은 장치로 시작해 min_uptime_sec 를 버린 뒤에야 대체를 찾는다.
+    """
+    from syncnote.recorder import devices
+
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": ""})
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (SimpleNamespace(name="살아있는 마이크"), []))
+    assert sess._try_start()
+    assert FakeEncoder.started[0] == "살아있는 마이크", FakeEncoder.started
+
+
+def test_an_explicit_device_is_not_overridden_by_auto_select(monkeypatch):
+    """사람이 장치를 적었으면 그 장치를 쓴다 — 자동 선택이 끼어들면 안 된다."""
+    from syncnote.recorder import devices
+
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": "내가 고른 마이크"})
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (SimpleNamespace(name="자동"), []))
+    assert sess._try_start()
+    assert FakeEncoder.started[0] == "내가 고른 마이크"
+
+
+def test_auto_select_can_be_turned_off(monkeypatch):
+    from syncnote.recorder import devices
+
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": "",
+                                               "mic_auto_select": False})
+    called = []
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (called.append(1), (None, []))[1])
+    assert sess._try_start()
+    assert called == [], "꺼져 있으면 프로브하지 않아야"
+
+
+def test_system_source_does_not_probe_microphones(monkeypatch):
+    """루프백 송출은 마이크와 무관하다 — 쓸데없이 장치를 열지 않아야."""
+    from syncnote.recorder import devices
+
+    sess = fake_session(monkeypatch, settings={"source": "system", "device": ""})
+    called = []
+    monkeypatch.setattr(devices, "select_working_mic",
+                        lambda **kw: (called.append(1), (None, []))[1])
+    assert sess._try_start()
+    assert called == []
+
+
+def test_stream_rejects_an_empty_jack_that_is_not_exactly_zero(monkeypatch):
+    """예전 판정(peak == 0.0)의 구멍: 아무것도 꽂히지 않은 단자는 0 이 아니라 전기 잡음이
+    흐른다(실기 Focusrite 실측 4.1e-5). 그래서 '죽었는데 0 은 아닌' 장치를 통과시켜
+    그 장치로 수업 내내 사실상 무음을 송출했다. 이제 silent_peak 미만이면 다음 후보를 본다.
+    """
+    from syncnote.recorder import devices
+
+    real_healthy = live.Session._wait_healthy
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": "빈단자",
+                                               "fallback_default_device": True})
+    monkeypatch.setattr(live.Session, "_wait_healthy", real_healthy)
+    sess.settings.min_uptime_sec = 1
+    sess.settings.silent_peak = 1e-4
+
+    def start_enc(self, dev):
+        self._encoder = FakeMicEncoder(dev, peak=4.1e-5 if dev == "빈단자" else 0.4)
+
+    monkeypatch.setattr(live.Session, "_start_encoder", start_enc)
+    monkeypatch.setattr(live.Session, "_wait_running", lambda self, sec: self._encoder.alive)
+    monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (None, []))
+    assert sess._try_start()
+    assert sess._good_device == "", "빈 단자를 건너뛰고 소리 나는 기본 장치로 가야"
+    assert "빈단자" in sess._silent_devs, "무음 장치로 적어 둬야(끝내 없으면 쓰려고)"
+
+
+def test_stream_falls_back_to_a_weak_device_rather_than_going_quiet(monkeypatch):
+    """임계값 미달이라고 **송출을 막지는 않는다** — 더 나은 장치가 없으면 그 장치로 시작."""
+    from syncnote.recorder import devices
+
+    real_healthy = live.Session._wait_healthy
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": "",
+                                               "restart_on_failure": 1})
+    monkeypatch.setattr(live.Session, "_wait_healthy", real_healthy)
+    sess.settings.min_uptime_sec = 1
+    sess.settings.silent_peak = 1e-4
+
+    def start_enc(self, dev):
+        self._encoder = FakeMicEncoder(dev, peak=4.1e-5)       # 전부 임계값 미만
+    monkeypatch.setattr(live.Session, "_start_encoder", start_enc)
+    monkeypatch.setattr(live.Session, "_wait_running", lambda self, sec: self._encoder.alive)
+    monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (None, []))
+    assert sess._try_start(), "약해도 송출은 시작해야"
 
 
 def test_stream_still_prefers_a_device_with_sound(monkeypatch):

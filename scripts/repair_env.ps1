@@ -99,11 +99,23 @@ try {
     & $venvPy -m pip install -r $reqs
     if ($LASTEXITCODE -ne 0) { Say ('pip install failed (exit ' + $LASTEXITCODE + ')'); exit 4 }
 
-    # 3b) half-installed post-check. pip 'Requirement already satisfied' can lie when the
-    # package directory is gone but dist-info remains (manual delete, Windows Update damage).
-    # Import each critical package in-process; --force-reinstall only the broken ones. ASCII
-    # comments only (this .ps1 is pinned by tests to pure ASCII).
+    # 3b) half-installed post-check, in two complementary stages. ASCII comments only
+    # (this .ps1 is pinned by tests to pure ASCII).
     $env:PYTHONPATH = Join-Path $Repo 'src'
+
+    # 3b-1) DEEP: compare every distribution against its dist-info/RECORD manifest and
+    # reinstall the damaged ones AT THEIR PINNED VERSION. This catches damage that an
+    # import probe cannot see, because only files INSIDE a package went missing:
+    # 'import PySide6' succeeds while PySide6.QtCore is gone; 'import pip' succeeds while
+    # pip._vendor is gone (which kills pip itself, so pkg_audit rebuilds pip from the
+    # stdlib ensurepip wheel first - no download needed). Scope is the requirements
+    # transitive closure, so an unattended PC never pulls the multi-GB ML wheels.
+    # It defers silently while a live recording holds a lock.
+    Say 'auditing installed packages against their RECORD manifests (deep, pinned repair) ...'
+    & $venvPy -m syncnote.pkg_audit --heal --scope project
+
+    # 3b-2) IMPORT: files can all be present and the package still not load (ABI/DLL
+    # mismatch). So keep the import canary after the file-level audit.
     Say 'verifying critical packages import (and force-reinstalling any half-installed) ...'
     & $venvPy -m syncnote.pkg_verify --heal
 

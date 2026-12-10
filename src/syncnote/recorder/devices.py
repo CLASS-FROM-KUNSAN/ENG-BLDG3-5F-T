@@ -318,6 +318,19 @@ class ProbeResult:
     # 강의실 PC 메인보드 단자(비어 있음) 실측: 최대 -68.7 dB(0.00037).
     FAINT = 1e-3
 
+    # '쓸 만한 신호' 하한(-80 dBFS). 이 값보다 작은 상태가 probe 시간 내내 이어지면
+    # 살아 있다고 보지 않습니다. 정확히 0 만 걸러내던 예전 기준은 '죽었는데 0 은
+    # 아닌' 장치를 놓쳤습니다.
+    #
+    # 2026-12-10 이 PC 실측(probe 1.5초, 조용한 방):
+    #   마이크 배열 (Audio Share)   peak 0.0      (-240 dBFS)  가상 장치, 비트 0
+    #   Analogue 1+2 (Focusrite)    peak 4.3e-5   ( -87 dBFS)  아무것도 안 꽂힘
+    #   마이크 배열 (인텔)           peak 3.9e-4   ( -68 dBFS)  정상 동작(말하면 +45 dB)
+    # 1e-4 는 아래 둘을 가르는 자리입니다. 다만 '조용한 방의 진짜 마이크' 와
+    # '빈 단자' 는 레벨이 겹칠 수 있으므로, 이 기준으로 **거부하지 않고** 순위만
+    # 낮춥니다(아래 select_working_mic 의 3단 폴백).
+    USABLE = 1e-4
+
     @property
     def faint(self) -> bool:
         return self.error is None and 0.0 < self.peak < self.FAINT
@@ -331,6 +344,14 @@ class ProbeResult:
         없는 것입니다.
         """
         return self.error is not None or self.peak == 0.0
+
+    def usable(self, threshold: float | None = None) -> bool:
+        """probe 시간 내내 threshold 를 한 번도 넘지 못했으면 False.
+
+        peak 은 probe 창 전체의 최대값이므로, 'threshold 미만이 N초 지속' 과 같은 말입니다.
+        """
+        thr = self.USABLE if threshold is None else float(threshold)
+        return self.error is None and self.peak >= thr
 
 
 def probe_mic(mic, *, duration_sec: float = 1.5,
@@ -448,11 +469,16 @@ def mic_permission_denied() -> bool | None:
 def select_working_mic(*, duration_sec: float = 1.5,
                        samplerate: int = 48000, channels: int = 2,
                        mics=_UNSET, default=_UNSET,
-                       exclude: Sequence[str] = ()):
+                       exclude: Sequence[str] = (),
+                       silent_peak: float | None = None):
     """살아 있는 마이크 하나를 고릅니다. (장치, 시험결과들) 을 돌려줍니다.
 
     기본 장치를 먼저 시험하고, 죽어 있으면 나머지를 순서대로 봅니다.
-    첫 성공에서 멈추므로 보통 1.5초면 끝납니다.
+    쓸 만한 신호가 나오면 그 자리에서 멈추므로 보통 1.5초면 끝납니다.
+
+    silent_peak: 이 값(기본 ProbeResult.USABLE = 1e-4, -80 dBFS)을 probe 시간 내내
+    한 번도 넘지 못한 장치는 '뚜렷한 신호' 로 보지 않아 뒤로 미룹니다. 거부가 아니라
+    순위 강등입니다 — 조용한 방의 진짜 마이크와 빈 단자는 레벨이 겹칠 수 있어서입니다.
 
     **전부 죽어 있어도 기본 장치를 돌려줍니다.** 포기하면 영상만
     남는데, 그보다는 시도하고 경고하는 쪽이 낫습니다. 전부 0 이라는
@@ -499,13 +525,33 @@ def select_working_mic(*, duration_sec: float = 1.5,
         seen.add(name)
         ordered.append(mic)
 
+    # 3단으로 고릅니다.
+    #   1) 쓸 만한 신호(>= threshold)가 나오면 그 자리에서 채택 — 보통 1.5초로 끝(빠른 경로).
+    #   2) 전부 약하면 **원래 순서의 첫 장치**(기본 장치 우선). 예전과 같은 동작입니다.
+    #   3) 전부 0/오류면 기본 장치라도 — 포기하면 영상만 남습니다.
+    #
+    # 1)이 이 함수의 핵심 수정입니다. 예전에는 '죽지 않은 첫 장치' 에서 멈춰서, 아무것도
+    # 꽂히지 않은 단자(전기 잡음 4.1e-5)가 진짜 마이크보다 먼저 열거되는 PC 에서는 그 단자를
+    # 집어 수업 내내 사실상 무음을 녹음했습니다. 이제 뚜렷한 신호가 있는 뒤쪽 장치가 이깁니다.
+    #
+    # 2)에서 **세기로 줄 세우지 않는** 이유: 조용한 방의 진짜 마이크와 빈 단자는 레벨이
+    # 측정 노이즈 안에서 겹칩니다. 2026-12-10 같은 PC 를 연달아 재니 인텔(정상) 4.3e-5 /
+    # Focusrite(빈 단자) 4.5e-5 로 **순위가 뒤집혔습니다**. 세기로 고르면 매번 달라지는
+    # 동전 던지기가 되므로, 애매하면 사람이 고른 순서(기본 장치 우선)를 지킵니다.
+    # 진짜 구분은 수업이 시작된 뒤 실제 소리로 합니다(_maybe_switch_silent_mic).
+    thr = ProbeResult.USABLE if silent_peak is None else float(silent_peak)
     probes: list[ProbeResult] = []
+    weak: list[object] = []
     for mic in ordered:
         result = probe_mic(mic, duration_sec=duration_sec,
                            samplerate=samplerate, channels=channels)
         probes.append(result)
-        if not result.dead:
+        if result.usable(thr):
             return mic, probes
+        if not result.dead:
+            weak.append(mic)
+    if weak:
+        return weak[0], probes
     fallback = None if _is_excluded(default) else default
     if fallback is None and ordered:
         fallback = ordered[0]                   # 기본이 믹스였으면 첫 진짜 마이크로 시도

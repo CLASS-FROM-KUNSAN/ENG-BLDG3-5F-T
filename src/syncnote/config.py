@@ -168,6 +168,11 @@ DEFAULTS: dict[str, Any] = {
             "silence_peak": 1e-5,
             "mic_auto_select": True,
             "mic_probe_sec": 1.5,
+            # 자동 선택에서 '쓸 만한 신호' 하한(최대 진폭, 0~1). mic_probe_sec 동안
+            # 한 번도 이 값을 넘지 못한 마이크는 살아 있다고 보지 않습니다.
+            # 1e-4 = -80 dBFS. 실측: 빈 단자 4.3e-5, 정상 마이크 3.9e-4.
+            # 거부가 아니라 순위 강등이라, 전부 미달이면 그중 가장 센 것을 씁니다.
+            "mic_silent_peak": 1e-4,
             "use_vad": False,
             "vad_model_path": "",
         },
@@ -254,12 +259,26 @@ DEFAULTS: dict[str, Any] = {
     "stream": {
         "server": "builtin",
         # true 면 작업 스케줄러가 로그온 시 StreamSchedule 을 등록해 시간표대로 송출(등록·치유 대상).
-        "schedule_enabled": False,
-        "source": "system",
+        #
+        # 기본 켬. 수업마다 사람이 송출을 시작하는 것을 잊으면 그 수업은 통째로 중계되지
+        # 않고, 끝나고서야 안다. 시간표가 비어 있으면 송출할 시간대가 없어 아무 일도
+        # 일어나지 않으므로, 켜 두는 쪽이 안전하다.
+        #
+        # ※ 노출 주의: 기본 [stream.tailscale] mode = "funnel" 은 **링크만 있으면 누구나**
+        #   들을 수 있는 공개 주소다(토큰이 유일한 열쇠). 게다가 [stream.issue] enabled 가
+        #   기본 true 라 그 링크가 GitHub 이슈로 자동 게시된다. 교실 소리를 tailnet 안으로만
+        #   보내려면 mode = "serve", 링크 자동 게시를 끄려면 [stream.issue] enabled = false.
+        "schedule_enabled": True,
+        # 교실 수업에서 들어야 하는 것은 말소리입니다. "system"(스피커 루프백)은 PC 가
+        # 재생하는 소리만 보내므로 교실에서 하는 말이 한 마디도 들어가지 않습니다.
+        "source": "mic",
         "mic_auto_gain": True,
         "mic_auto_gain_max_db": 40.0,
         "capture": "auto",
         "device": "",
+        # device 를 비웠을 때 OS 기본 마이크를 그대로 믿지 않고 시험해 고릅니다.
+        # 실기 PC 의 기본 마이크가 신호 0 인 가상 장치('Audio Share')였습니다.
+        "mic_auto_select": True,
         "codec": "mp3",
         "bitrate_kbps": 96,
         "samplerate": 48000,
@@ -279,6 +298,10 @@ DEFAULTS: dict[str, Any] = {
         "on_max_duration": "rollback",
         "idle_stop_minutes": 0,
         "min_uptime_sec": 5,
+        # source="mic" 일 때 min_uptime_sec 동안 이 최대 진폭을 한 번도 못 넘으면 '무음 장치'
+        # 로 적어 두고 다음 후보를 봅니다(거부가 아니라 순위 강등 — 끝내 없으면 그걸로 송출).
+        # 1e-4 = -80 dBFS. '정확히 0' 만 거르면 빈 단자(실측 4.1e-5)를 통과시킵니다.
+        "silent_peak": 1e-4,
         "restart_on_failure": 0,
         "restart_backoff_sec": 5,
         "restart_backoff_max_sec": 120,
