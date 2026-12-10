@@ -36,7 +36,9 @@ def rec(msg, level=logging.ERROR, name="syncnote.recorder.audio", **extra):
     ("syncnote.recorder.session", logging.ERROR,
      "화면 ffmpeg 가 예기치 않게 종료됐습니다. 이 세그먼트를 마무리하고", "REC.VIDEO.EXIT"),
     ("syncnote.recorder.video", logging.WARNING, "영상 파일이 사실상 비어 있습니다(0바이트).", "REC.VIDEO.EMPTY"),
-    ("syncnote.recorder.audio", logging.WARNING, "[system] 전 구간 무음입니다. 잡은 장치는", "REC.AUDIO.SILENT"),
+    # [mic] 로 둔다 — [system] 전 구간 무음은 재생 중인 것이 없으면 정상이라 프로덕션에서
+    # INFO 로 적고 incident 로 올리지 않는다(audio.py 참고).
+    ("syncnote.recorder.audio", logging.WARNING, "[mic] 전 구간 무음입니다. 잡은 장치는", "REC.AUDIO.SILENT"),
     ("syncnote.recorder.session", logging.ERROR, "세그먼트 3 실패 — 잠시 뒤 다음 세그먼트로", "REC.SEGMENT.FAILED"),
     ("syncnote.cli", logging.ERROR, "업데이트: failed — 받기 실패(되돌림): CONFLICT (content)", "UPDATE.MERGE_CONFLICT"),
     ("syncnote.cli", logging.ERROR, "예기치 못한 오류: boom", "SYS.UNCAUGHT"),
