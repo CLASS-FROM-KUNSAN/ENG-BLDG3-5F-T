@@ -125,16 +125,57 @@ if (-not (Is-Admin)) {
     exit 0
 }
 
-# Syntax-check the pair to avoid handing a broken script to the scheduler.
-$dir = Split-Path -Parent $regScript
-foreach ($f in @('AutoDriveBackup.ps1', 'ResticDriveBackup.ps1')) {
-    $p = Join-Path $dir $f
-    if (-not (Test-Path $p)) { continue }
+# Syntax-check the pair before handing to the scheduler. If a file is broken
+# (BOM lost by Notepad save, zero bytes, encoding damage), heal by backing up the
+# broken copy next to it (<file>.broken-<ts>) and replacing it byte-exact from the
+# repo template. Re-check afterwards. User-side edits (BackupRoot etc.) are
+# preserved in the .broken-<ts> file - caller can diff and re-apply.
+function Parse-Clean([string]$path) {
     $perr = $null
-    [System.Management.Automation.Language.Parser]::ParseFile($p, [ref]$null, [ref]$perr) | Out-Null
-    if ($perr) {
-        Write-Output ('syntax-error: ' + $p)
-        exit 0
+    [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$perr) | Out-Null
+    return [bool](-not $perr)
+}
+
+function Heal-Broken([string]$dir) {
+    $healed = @()
+    $t1 = Join-Path $TemplateDir 'AutoDriveBackup.ps1'
+    $t2 = Join-Path $TemplateDir 'Register-AutoBackupTask.ps1'
+    if (-not (Test-Path $t1) -or -not (Test-Path $t2)) { return $healed }
+    $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $pairs = @(
+        @{ file = 'AutoDriveBackup.ps1';         src = $t1 },
+        @{ file = 'ResticDriveBackup.ps1';       src = $t1 },        # legacy name - same template
+        @{ file = 'Register-AutoBackupTask.ps1'; src = $t2 }
+    )
+    foreach ($entry in $pairs) {
+        $dst = Join-Path $dir $entry.file
+        if (-not (Test-Path $dst)) { continue }
+        if (Parse-Clean $dst) { continue }
+        $bak = "$dst.broken-$ts"
+        Move-Item -LiteralPath $dst -Destination $bak -Force
+        Copy-Item -Force -LiteralPath $entry.src -Destination $dst
+        $healed += $dst
+    }
+    return $healed
+}
+
+$dir = Split-Path -Parent $regScript
+$broken = @()
+foreach ($f in @('AutoDriveBackup.ps1', 'ResticDriveBackup.ps1', 'Register-AutoBackupTask.ps1')) {
+    $p = Join-Path $dir $f
+    if ((Test-Path $p) -and -not (Parse-Clean $p)) { $broken += $p }
+}
+$healed = @()
+if ($broken.Count -gt 0) {
+    $healed = @(Heal-Broken $dir)
+    # Re-verify after heal.
+    foreach ($f in @('AutoDriveBackup.ps1', 'ResticDriveBackup.ps1', 'Register-AutoBackupTask.ps1')) {
+        $p = Join-Path $dir $f
+        if ((Test-Path $p) -and -not (Parse-Clean $p)) {
+            # Heal did not cover this file (name not in template map, or template itself bad).
+            Write-Output ('syntax-error: ' + $p)
+            exit 0
+        }
     }
 }
 
@@ -144,8 +185,10 @@ $p = Start-Process -FilePath $pwsh `
                     '-File', $regScript) `
     -WindowStyle Hidden -Wait -PassThru
 if ($p.ExitCode -eq 0) {
-    if ($deployed) { Write-Output ('deployed+registered: ' + $regScript) }
-    else           { Write-Output ('registered: ' + $regScript) }
+    $prefix = ''
+    if ($healed.Count -gt 0) { $prefix = 'healed+' }
+    if ($deployed) { Write-Output ($prefix + 'deployed+registered: ' + $regScript) }
+    else           { Write-Output ($prefix + 'registered: ' + $regScript) }
     exit 0
 }
 Write-Output ('register-failed(exit ' + $p.ExitCode + '): ' + $regScript)

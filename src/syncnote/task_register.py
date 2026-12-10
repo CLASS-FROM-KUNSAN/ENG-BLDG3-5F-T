@@ -25,14 +25,17 @@ from pathlib import Path
 class RegisterResult:
     """돌려줄 상태 하나.
 
-    - 'already'               이미 등록됨 — silent no-op.
-    - 'registered'            기존 쌍을 찾아 등록 성공.
-    - 'deployed+registered'   리포 템플릿을 C:\\Tools 로 배포하고 등록 성공.
-    - 'deployed'              배포는 했지만 관리자 권한 없어 등록 못 함.
-    - 'needs-admin'           기존 쌍 발견했지만 관리자 권한 없음.
-    - 'not-found'             쌍 없음 + 배포도 못 함(템플릿 없음) — 할 일 없음.
-    - 'syntax-error'          배포/기존 스크립트에 구문 오류 — 등록 거부.
-    - 'error'                 그 밖의 실패(stderr·rc 비 0).
+    - 'already'                         이미 등록됨 — silent no-op.
+    - 'registered'                      기존 쌍을 찾아 등록 성공.
+    - 'deployed+registered'             리포 템플릿을 C:\\Tools 로 배포하고 등록 성공.
+    - 'deployed'                        배포는 했지만 관리자 권한 없어 등록 못 함.
+    - 'healed+registered'               깨진 스크립트를 백업(.broken-<ts>) 뒤 템플릿으로
+                                        교체하고 등록 성공.
+    - 'healed+deployed+registered'      배포 + 깨진 파일 치유 + 등록 (드문 조합).
+    - 'needs-admin'                     기존 쌍 발견했지만 관리자 권한 없음.
+    - 'not-found'                       쌍 없음 + 배포도 못 함(템플릿 없음) — 할 일 없음.
+    - 'syntax-error'                    치유 불가(파일 이름 미매칭·템플릿 자체 손상) 구문 오류.
+    - 'error'                           그 밖의 실패(stderr·rc 비 0).
     """
     state: str
     detail: str = ""
@@ -64,7 +67,9 @@ def ensure_user_backup_task(repo: Path | None = None, *,
     if not out:
         return RegisterResult("already")             # 이미 등록됨 — 조용한 no-op
     first = out.splitlines()[0].strip()
-    for tag in ("deployed+registered", "registered", "deployed", "needs-admin",
+    # 긴 태그를 먼저 — 'healed+deployed+registered' 가 'deployed+registered' 보다 앞에.
+    for tag in ("healed+deployed+registered", "healed+registered",
+                "deployed+registered", "registered", "deployed", "needs-admin",
                 "syntax-error"):
         if first.startswith(tag + ":"):
             return RegisterResult(tag, first.split(":", 1)[1].strip())
