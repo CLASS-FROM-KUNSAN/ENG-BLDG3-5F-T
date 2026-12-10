@@ -10,8 +10,9 @@ import subprocess
 
 import pytest
 
+from syncnote.recorder import mux as muxmod
 from syncnote.recorder.ffmpeg_util import duration_of
-from syncnote.recorder.mux import MuxInput, mux
+from syncnote.recorder.mux import MuxInput, amix_filter, amix_supports_normalize, mux
 
 pytestmark = pytest.mark.skipif(
     shutil.which("ffmpeg") is None, reason="ffmpeg 가 없습니다"
@@ -52,6 +53,43 @@ def media(tmp_path):
             check=True,
         )
     return video, system, mic
+
+
+# --- amix 의 normalize 옵션(구버전 ffmpeg) ---------------------------------
+# 실기 Gym-W-Hall-2F 에서 합치기가 통째로 실패했다:
+#   [Parsed_amix_2 @ ...] Option 'normalize' not found
+#   [AVFilterGraph @ ...] Error initializing filter 'amix'
+# normalize 는 ffmpeg 4.4 부터라, 낮은 빌드에서는 그 수업 녹화가 파일로 남지 않았다.
+def test_amix_uses_normalize_when_the_build_has_it():
+    assert amix_filter(2, normalize_ok=True) == "amix=inputs=2:duration=longest:normalize=0"
+
+
+def test_amix_falls_back_to_volume_on_an_old_build():
+    """normalize 를 빼면 amix 가 입력 수만큼 나누므로, volume 으로 되돌린다(등가 보정)."""
+    assert amix_filter(3, normalize_ok=False) == "amix=inputs=3:duration=longest,volume=3"
+
+
+def test_amix_support_is_detected_from_ffmpeg_help(monkeypatch):
+    monkeypatch.setattr(muxmod, "_AMIX_NORMALIZE", None)
+    out = type("P", (), {"stdout": "amix AVOptions:\n  inputs\n  duration\n  normalize\n",
+                         "stderr": ""})()
+    assert amix_supports_normalize(exe="ffmpeg", run_fn=lambda *a, **k: out)
+
+
+def test_amix_support_is_false_when_help_lacks_normalize(monkeypatch):
+    monkeypatch.setattr(muxmod, "_AMIX_NORMALIZE", None)
+    out = type("P", (), {"stdout": "amix AVOptions:\n  inputs\n  duration\n  dropout_transition\n",
+                         "stderr": ""})()
+    assert not amix_supports_normalize(exe="ffmpeg", run_fn=lambda *a, **k: out)
+
+
+def test_amix_support_assumes_yes_when_ffmpeg_cannot_be_asked(monkeypatch):
+    """물어볼 수 없으면 예전 동작(normalize 사용)을 유지한다 — 멋대로 음량을 바꾸지 않게."""
+    monkeypatch.setattr(muxmod, "_AMIX_NORMALIZE", None)
+
+    def boom(*a, **k):
+        raise OSError("ffmpeg 없음")
+    assert amix_supports_normalize(exe="ffmpeg", run_fn=boom)
 
 
 def test_mux_failure_writes_sidecar_log(media, tmp_path):

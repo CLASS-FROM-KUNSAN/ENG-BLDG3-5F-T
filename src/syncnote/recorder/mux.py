@@ -24,6 +24,56 @@ TRACK_TITLES = {
 }
 
 
+def amix_filter(inputs: int, *, normalize_ok: bool | None = None) -> str:
+    """amix 필터 문자열. 구버전 ffmpeg 에는 `normalize` 옵션이 없습니다.
+
+    amix 는 기본으로 입력 개수만큼 소리를 **나눕니다**(2개면 절반). 그래서 normalize=0 으로
+    껐는데, ffmpeg 4.4 보다 낮은 빌드에는 그 옵션이 아예 없어 필터 초기화가 실패합니다.
+
+        [Parsed_amix_2 @ ...] Option 'normalize' not found
+        [AVFilterGraph @ ...] Error initializing filter 'amix'
+
+    그러면 합치기가 통째로 실패해 그 수업 녹화가 파일로 남지 않습니다(실기 Gym-W-Hall-2F
+    에서 REC.MUX.FAILED 로 올라옴). 옵션이 없는 빌드에서는 normalize 를 빼고, 대신 뒤에
+    volume=<입력수> 를 붙여 나눠진 만큼 되돌립니다 — 같은 크기로 맞추는 등가 보정입니다.
+    """
+    base = f"amix=inputs={int(inputs)}:duration=longest"
+    if normalize_ok is None:
+        normalize_ok = amix_supports_normalize()
+    if normalize_ok:
+        return base + ":normalize=0"
+    return f"{base},volume={int(inputs)}"
+
+
+def amix_supports_normalize(*, exe: str | None = None, run_fn=None) -> bool:
+    """이 ffmpeg 의 amix 에 normalize 옵션이 있나(한 번만 확인해 캐시)."""
+    global _AMIX_NORMALIZE
+    if _AMIX_NORMALIZE is not None:
+        return _AMIX_NORMALIZE
+    import subprocess as _sp
+
+    flags = getattr(_sp, "CREATE_NO_WINDOW", 0)
+    try:
+        exe = exe or find_ffmpeg()
+        runner = run_fn or _sp.run
+        p = runner([str(exe), "-hide_banner", "-h", "filter=amix"], capture_output=True,
+                   text=True, encoding="utf-8", errors="replace", timeout=30,
+                   creationflags=flags)
+        text = (getattr(p, "stdout", "") or "") + (getattr(p, "stderr", "") or "")
+        ok = "normalize" in text
+    except Exception as exc:                 # noqa: BLE001 — 못 물어보면 있다고 보고 진행
+        log.debug("amix normalize 지원 확인 실패(있다고 보고 진행): %s", exc)
+        ok = True
+    if not ok:
+        log.warning("이 ffmpeg 의 amix 에는 normalize 옵션이 없습니다(구버전). "
+                    "normalize 없이 섞고 volume 으로 보정합니다 — ffmpeg 를 올리는 것이 좋습니다.")
+    _AMIX_NORMALIZE = ok
+    return ok
+
+
+_AMIX_NORMALIZE: bool | None = None
+
+
 @dataclass
 class MuxInput:
     path: Path
@@ -165,7 +215,7 @@ def mux(
         mic = next((s for s in streams if s[2] == "mic"), None)
         smix = next(s for s in streams if s[2] == "stereomix")
         if mic is not None:
-            filters.append(f"{mic[1]}{smix[1]}amix=inputs=2:duration=longest:normalize=0[micmix]")
+            filters.append(f"{mic[1]}{smix[1]}{amix_filter(2)}[micmix]")
             streams = [s for s in streams if s[2] != "stereomix"]
             streams = [("[micmix]", "[micmix]", "mic") if s[2] == "mic" else s for s in streams]
         else:
@@ -185,7 +235,7 @@ def mux(
                        for s, lb, n in streams]
         else:
             mix_in = "".join(lb for _s, lb, _n in streams)
-        filters.append(f"{mix_in}amix=inputs={len(streams)}:duration=longest:normalize=0[mixed]")
+        filters.append(f"{mix_in}{amix_filter(len(streams))}[mixed]")
     if filters:
         cmd += ["-filter_complex", ";".join(filters)]
 
