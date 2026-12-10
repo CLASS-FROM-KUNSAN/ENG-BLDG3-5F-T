@@ -182,6 +182,26 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 - 작업 스케줄러: `register_tasks.ps1 -Stream` 이면 로그온 시
   `stream_schedule.bat` 이 창 없이 떠서 기다립니다.
 
+### 상시 송출은 기본으로 켜져 있습니다
+
+`[stream] schedule_enabled = true`(기본)면 로그온 때 `StreamSchedule` 작업이 **자동 등록**되고,
+지워지거나 꺼져도 다시 등록됩니다. 수업마다 사람이 송출을 시작하는 것을 잊으면 그 수업은
+통째로 중계되지 않고 끝나고서야 알기 때문입니다.
+
+`[[recording.timetable]]` 이 비어 있으면 송출할 시간대가 없어 **아무 일도 일어나지 않습니다.**
+즉 시간표를 채우는 순간부터 수업마다 자동으로 나갑니다.
+
+> **노출 주의.** 기본 `mode = "funnel"` 은 **링크만 있으면 누구나** 들을 수 있는 공개
+> 주소입니다(URL 의 토큰이 유일한 열쇠). 게다가 `[stream.issue] enabled` 가 기본 `true` 라
+> 그 링크가 GitHub 이슈로 자동 게시됩니다. 교실 소리가 자동으로 공개된다는 뜻이므로,
+> 교실에 그 사실을 알리고 쓰세요.
+>
+> | 하고 싶은 것 | 설정 |
+> |---|---|
+> | tailnet 안에서만 듣게 | `[stream.tailscale] mode = "serve"` |
+> | 링크 자동 게시 끄기 | `[stream.issue] enabled = false` |
+> | 상시 송출 자체를 끄기 | `[stream] schedule_enabled = false` |
+
 ## 멈춤 조건 — 기본은 전부 없음
 
 | 설정 | 기본 | 뜻 |

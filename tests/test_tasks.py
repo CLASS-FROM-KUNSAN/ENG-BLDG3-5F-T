@@ -104,9 +104,21 @@ def test_optional_plan_reads_config(tmp_path):
     assert set(names) == {"TerminalAudio", "StreamSchedule"}
 
 
-def test_optional_plan_empty_when_disabled(tmp_path):
-    (tmp_path / "config.toml").write_text("[general]\n", encoding="utf-8")
+def test_optional_plan_empty_when_explicitly_disabled(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        "[stream]\nschedule_enabled = false\n", encoding="utf-8")
     assert T.optional_plan(tmp_path) == ([], [])
+
+
+def test_stream_schedule_is_planned_by_default(tmp_path):
+    """stream.schedule_enabled 기본값이 true — 설정을 비워 둔 PC 도 시간표대로 송출한다.
+
+    사람이 수업마다 송출을 시작하는 것을 잊으면 그 수업은 통째로 중계되지 않고 끝나고서야
+    안다. 시간표가 비어 있으면 송출할 시간대가 없어 아무 일도 일어나지 않는다.
+    """
+    (tmp_path / "config.toml").write_text("[general]\n", encoding="utf-8")
+    flags, names = T.optional_plan(tmp_path)
+    assert "-Stream" in flags and names == ["StreamSchedule"]
 
 
 def test_optional_plan_parses_config_once_until_it_changes(tmp_path, monkeypatch):
