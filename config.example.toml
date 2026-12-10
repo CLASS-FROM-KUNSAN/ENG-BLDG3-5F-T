@@ -989,9 +989,13 @@ server = "builtin"
 schedule_enabled = false
 
 # 무엇을 송출할지. 가능한 값:
-# "system" : 스피커로 나가는 소리(온라인 강의 소리)   [기본]
-# "mic"    : 마이크
-source = "system"
+# "mic"    : 마이크 — 교실에서 말하는 소리   [기본]
+# "system" : 스피커로 나가는 소리(온라인 강의·재생 중인 영상 소리)
+#
+# 둘은 **배타적** 입니다(합치지 못합니다). 기본이 "mic" 인 이유: 교실 수업에서 들어야 하는
+# 것은 말소리인데, "system" 은 PC 가 재생하는 소리만 보내므로 교실에서 하는 말이 한 마디도
+# 들어가지 않습니다. 온라인 강의를 PC 로 틀어 주는 교실이라면 "system" 으로 바꾸세요.
+source = "mic"
 # source = "mic" 일 때 마이크 소리를 자동으로 키움([recording.audio] mic_auto_gain 과 같은 방식).
 #   true  = 켬 — 송출할 때 마이크 소리를 자동으로 키웁니다   [기본]
 #   false = 끔 — 받은 그대로 송출합니다
@@ -1007,6 +1011,15 @@ capture = "auto"
 # soundcard 는 이름 일부, ffmpeg 는 장치 이름/번호.
 # 이 장치가 안 되면 아래 fallback_default_device 에 따라 기본 장치로 되돌립니다.
 device = ""
+# source = "mic" 이고 device 를 비웠을 때, OS 기본 마이크를 그대로 쓰지 않고 먼저 시험해
+# 살아 있는 마이크를 고를지([recording.audio] mic_auto_select 와 같은 방식).
+#   true  = 켬 — 송출 시작 전에 마이크를 시험해 신호가 없는 장치를 건너뜁니다   [기본]
+#   false = 끔 — OS 기본 마이크로 바로 시작합니다
+#
+# 2026-12-10 이 PC 의 OS 기본 마이크는 '마이크 배열 (Audio Share)' 라는 가상 장치로 신호가
+# 비트 단위 0 이었습니다. 끄면 매번 그 죽은 장치로 먼저 시작해 min_uptime_sec 만큼 버린 뒤에야
+# 대체 마이크를 찾습니다. 켜면 처음부터 살아 있는 마이크로 시작합니다.
+mic_auto_select = true
 
 # 인코딩 코덱. 가능한 값: "mp3" [기본] / "aac". 둘 다 중간에 들어온 청취자도 바로 재생됩니다.
 codec        = "mp3"

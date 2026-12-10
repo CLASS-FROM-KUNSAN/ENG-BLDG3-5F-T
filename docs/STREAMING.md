@@ -64,6 +64,14 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 
 ## 소리 받기 — `source`, `capture`
 
+| `source` | 무엇이 들어가나 | 언제 |
+|---|---|---|
+| `mic` | 교실에서 말하는 소리 | **기본**. 수업을 중계할 때 |
+| `system` | PC 가 재생하는 소리(스피커 루프백) | 온라인 강의·영상을 PC 로 틀어 줄 때 |
+
+둘은 **배타적**입니다(합치지 못합니다). 기본이 `mic` 인 이유: `system` 은 PC 가 재생하는
+소리만 보내므로 교실에서 하는 말이 **한 마디도** 들어가지 않습니다.
+
 | `capture` | 어떻게 | 언제 |
 |---|---|---|
 | `soundcard` | 녹화기와 같은 장치 선택. **WASAPI 루프백** 포함 | Windows 에서 스피커 소리(`source = "system"`)를 보낼 때는 이것만 됩니다 |
@@ -71,6 +79,23 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 | `auto` | soundcard 가 있으면 soundcard | 기본 |
 
 `device` 는 비우면 기본 장치입니다. 이름은 `python -m syncnote devices` 로 확인.
+
+### 마이크 송출이 조용히 비지 않도록
+
+`source = "mic"` 이고 `device` 를 비웠을 때, OS 기본 마이크를 **그대로 믿지 않습니다**.
+`mic_auto_select = true`(기본)면 송출 시작 전에 마이크를 시험해 신호가 없는 장치를 건너뜁니다.
+
+> 2026-12-10 실기 PC 의 OS 기본 마이크는 `마이크 배열 (Audio Share)` 라는 가상 장치로
+> 신호가 **비트 단위 0** 이었습니다. 자동 선택이 없으면 매번 그 죽은 장치로 시작해
+> `min_uptime_sec` 만큼 버린 뒤에야 대체 마이크를 찾습니다.
+
+레벨 판정은 `silent_peak`(기본 `1e-4`, -80 dBFS)로 합니다. **거부가 아니라 순위 강등**이라,
+끝내 더 나은 장치가 없으면 약한 장치로라도 송출을 시작합니다 — 무음 감지로 수업을 통째로
+비우지 않기 위해서입니다.
+
+마이크는 대개 작습니다(실측: 강의실 PC -58~-79 dBFS, 노트북 내장 -74.7 dBFS).
+그래서 `mic_auto_gain = true`(기본)가 `dynaudnorm` 으로 키웁니다 — 실측 **peak +28.5 dB**
+(-74.7 → -46.2 dBFS). `mic_auto_gain_max_db = 40` 이 필터가 낼 수 있는 최대치입니다.
 
 ---
 
