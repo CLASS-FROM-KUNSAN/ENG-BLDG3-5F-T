@@ -263,7 +263,17 @@ class AudioTrack(threading.Thread):
                 "  ** 전 구간 무음 **" if self.result.silent else "",
             )
             if self.result.silent:
-                log.warning(
+                # 시스템 소리(WASAPI 루프백)가 전 구간 0 인 것은 **재생 중인 것이 없으면
+                # 정상**이다 — 아래 주석이 이미 그렇게 적어 두었는데, 그 판단을 ERROR 에만
+                # 적용하고 이 경고에는 적용하지 않았다. 그래서 아무것도 틀지 않은 수업마다
+                # error 급 incident 가 올라가 공개 저장소에 14건이 쌓였고(전부 [system]),
+                # 같은 시기 마이크는 최대레벨 0.115 로 멀쩡했다. 진짜 문제를 덮는다.
+                #
+                # 잘못된 장치를 잡아 무음인 경우와 레벨만으로 구분할 수 없는 것은 마이크와
+                # 같다. 그래서 장치 힌트는 그대로 남기되, 시스템 트랙은 INFO 로만 적는다
+                # (INFO 는 incident 로 올라가지 않는다 — incidents.py 의 수집 기준).
+                say = log.info if self.track_name == "system" else log.warning
+                say(
                     "[%s] 전 구간 무음입니다. 잡은 장치는 '%s' 였습니다. "
                     "이게 의도한 장치가 아니면 config.toml 의 %s_device 에 "
                     "이름 일부를 적으세요(python -m syncnote devices 로 확인).",
