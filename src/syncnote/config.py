@@ -382,6 +382,39 @@ DEFAULTS: dict[str, Any] = {
             "overlap_sec": 1.5,
             "print_to_console": True,
         },
+        # 디코딩 설정. 조사 자료(docs/research/03-whisper-korean.md)의 환각 억제 권고를
+        # 기본값으로 둔다. 코드에 상수로 박아 두지 않는 이유: 자료가 "한 설정을 모든
+        # 환경의 정답으로 고정할 수 없다, 같은 녹음으로 비교하라" 고 반복해서 경계한다.
+        "decode": {
+            # 비음성 오디오 실험에서 beam 1 의 환각률이 가장 낮았고, 키우면 늘었다.
+            "beam_size": 1,
+            # 온도 사다리. 첫 값 0 으로 결정적으로 시작하고, 반복 루프에 빠지면 한 칸씩
+            # 올려 탈출한다(Whisper 의 기본 폴백).
+            #
+            # 2026-12-11 실측: 단일 값 0.0 으로 고정했더니 폴백이 꺼져서, VAD 를 끈
+            # 61초 오디오에서 "1. 2. 2. 3. 3. 4. 5. 5. 5…" 로 무너졌다(핵심어 적중
+            # 9/11 -> 5/11). 자료는 temperature 0 을 '비교의 출발점' 으로 말했을 뿐
+            # 영구 설정으로 권하지 않았다. 사다리를 지운 것이 잘못이었다.
+            "temperature": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            # 무음 뒤에 이전 문장을 문맥으로 넘기면 반복·환각이 누적된다.
+            # cleanup.py 가 그 반복을 사후에 걸러 왔는데, 그 원인이 이 설정이다.
+            "condition_on_previous_text": False,
+            # 강의 용어 힌트. 긴 문장이 아니라 용어·표기 규칙만 짧게.
+            "initial_prompt": "",
+            # 한 줄에 한 용어. 적어 두면 initial_prompt 를 자동으로 만든다.
+            "term_file": "",
+        },
+        # faster-whisper 내부 Silero VAD 파라미터. vad_filter 가 켜졌을 때만 쓴다.
+        # 예전에는 min_silence_duration_ms 만 코드에 박혀 있었다.
+        "vad": {
+            "min_silence_ms": 800,
+            # 말의 첫소리·끝소리가 잘리지 않게 앞뒤로 남기는 여유.
+            "speech_pad_ms": 300,
+            # 이보다 짧은 '음성' 은 클릭음·키보드 소리로 보고 버린다.
+            "min_speech_ms": 500,
+            # Silero 음성 판정 임계값.
+            "threshold": 0.5,
+        },
         "cleanup": {
             "enabled": True,
             "drop_hallucinations": True,
@@ -389,6 +422,12 @@ DEFAULTS: dict[str, Any] = {
             "max_repeats": 3,
             "extra_phrases": [],
             "use_logprob_rule": True,
+            # 괄호·기호만 있는 표기형 환각([음악], ♪♪♪) 제거.
+            "drop_placeholders": True,
+            # 2단어 이하 짧은 구간에 적용하는 낮은 무음 기준.
+            "short_segment_no_speech": 0.5,
+            # 버린 구간을 <파일>.review.json 에 몇 개까지 남길지. 0 = 안 씀.
+            "review_max": 200,
         },
         "openai": {
             "model": "whisper-1",
@@ -864,6 +903,24 @@ def problems(cfg: Config) -> list[str]:
     _positive(cfg, "recording.segment_minutes", errors, allow_zero=True)
     _positive(cfg, "eclass.request_delay_sec", errors, allow_zero=True)
     _positive(cfg, "transcribe.realtime.chunk_sec", errors)
+    _positive(cfg, "transcribe.decode.beam_size", errors)
+    _positive(cfg, "transcribe.cleanup.review_max", errors, allow_zero=True)
+    for key in ("min_silence_ms", "speech_pad_ms", "min_speech_ms"):
+        _positive(cfg, f"transcribe.vad.{key}", errors, allow_zero=True)
+    # 0~1 비율 — 벗어나면 VAD 가 전부 음성 또는 전부 무음으로 판정해 조용히 망가집니다.
+    for key in ("transcribe.vad.threshold", "transcribe.cleanup.short_segment_no_speech"):
+        ratio = cfg.get(key)
+        if isinstance(ratio, (int, float)) and not 0.0 <= float(ratio) <= 1.0:
+            errors.append(f"{key} 는 0 과 1 사이여야 합니다 (현재: {ratio!r})")
+    # 온도는 숫자 하나 또는 사다리(목록) 둘 다 받습니다. 목록이면 Whisper 가 반복 루프에
+    # 빠질 때 다음 값으로 올려 탈출합니다 — 하나로 고정하면 그 탈출구가 없어집니다.
+    temps = cfg.get("transcribe.decode.temperature")
+    seq = temps if isinstance(temps, list) else [temps]
+    if not seq or not all(isinstance(t, (int, float)) and 0.0 <= float(t) <= 1.0 for t in seq):
+        errors.append(
+            "transcribe.decode.temperature 는 0~1 사이의 숫자 하나 또는 그런 숫자의 "
+            f"목록이어야 합니다 (현재: {temps!r})"
+        )
     _positive(cfg, "backup.home.bundle_mb", errors)
     _positive(cfg, "backup.home.prune.min_age_hours", errors, allow_zero=True)
     bundle_mb = cfg.get("backup.home.bundle_mb", 1800)
