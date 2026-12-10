@@ -293,9 +293,17 @@ def _doctor(args, rep: dict) -> int:
         from . import task_register as _treg
         _rr = _treg.ensure_user_backup_task()
         _sec = None
-        if _rr.state in ("registered", "deployed+registered"):
-            word = "자동 등록" if _rr.state == "registered" else "템플릿 배포 + 자동 등록"
+        if _rr.state in ("registered", "deployed+registered",
+                         "healed+registered", "healed+deployed+registered"):
+            word = {
+                "registered": "자동 등록",
+                "deployed+registered": "템플릿 배포 + 자동 등록",
+                "healed+registered": "깨진 스크립트 자동 복구 + 등록",
+                "healed+deployed+registered": "배포 + 치유 + 등록",
+            }[_rr.state]
             print(f"\n  사용자 백업 작업 {word}: AutoDriveBackup ({_rr.detail})")
+            if "healed" in _rr.state:
+                print("    · 원본 손상 파일은 같은 폴더의 *.broken-<시각> 으로 보존됨 — diff 로 사용자 수정 복원 가능")
             _sec = section("사용자 백업 작업")
             _sec.append({"mark": "O", "name": "AutoDriveBackup",
                          "detail": f"{word} — {_rr.detail}"})
