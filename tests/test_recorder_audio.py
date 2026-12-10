@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import wave
 
@@ -378,6 +379,47 @@ def test_a_silent_track_names_the_device_it_used(tmp_path, caplog):
     assert track.result.silent, "무음으로 판정되지 않았습니다"
     assert "마이크 배열 (Audio Share)" in caplog.text, caplog.text
     assert "mic_device" in caplog.text, "어느 설정을 고쳐야 하는지 안 알려 줍니다"
+
+
+def test_a_silent_system_track_does_not_raise_an_incident(tmp_path, caplog):
+    """시스템 소리(WASAPI 루프백)가 전 구간 0 인 것은 **재생 중인 것이 없으면 정상**이다.
+
+    아무것도 틀지 않은 수업마다 error 급 incident 가 올라가, 공개 저장소에 14건이
+    쌓였다(전부 [system]). 같은 시기 마이크는 최대레벨 0.115 로 멀쩡했다.
+    incidents.py 는 WARNING 이상만 거두므로, 시스템 트랙은 INFO 로 적어 소음을 끊는다.
+    장치 힌트는 로그에 그대로 남아야 한다(어디를 고칠지 알려면 필요).
+    """
+    from syncnote.recorder.audio import AudioTrack
+
+    track = AudioTrack("system", FakeSource(level=0.0), tmp_path / "s.wav",
+                       device_label="스피커 (Realtek High Definition Audio)")
+    with caplog.at_level("INFO", logger="syncnote"):
+        track.start()
+        time.sleep(0.5)
+        track.stop()
+        track.join(timeout=15)
+
+    assert track.result.silent, "무음 판정 자체는 그대로여야"
+    warned = [r for r in caplog.records
+              if r.levelno >= logging.WARNING and "전 구간 무음" in r.getMessage()]
+    assert not warned, [r.getMessage() for r in warned]
+    assert "스피커 (Realtek High Definition Audio)" in caplog.text, "장치 힌트는 남아야"
+    assert "system_device" in caplog.text
+
+
+def test_a_silent_mic_track_still_warns(tmp_path, caplog):
+    """마이크는 반대다 — 조용한 방에서도 ±1 LSB 는 흔들리므로 전 구간 0 은 고장이다."""
+    from syncnote.recorder.audio import AudioTrack
+
+    track = AudioTrack("mic", FakeSource(level=0.0), tmp_path / "m.wav",
+                       device_label="마이크 배열 (Audio Share)")
+    with caplog.at_level("WARNING", logger="syncnote"):
+        track.start()
+        time.sleep(0.5)
+        track.stop()
+        track.join(timeout=15)
+    assert [r for r in caplog.records
+            if r.levelno >= logging.WARNING and "전 구간 무음" in r.getMessage()]
 
 
 def test_a_track_with_sound_does_not_nag(tmp_path, caplog):
