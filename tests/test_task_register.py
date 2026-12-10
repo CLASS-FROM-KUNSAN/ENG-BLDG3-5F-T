@@ -109,3 +109,22 @@ def test_syntax_error_is_captured(monkeypatch, tmp_path):
     r = R.ensure_user_backup_task(
         repo, run=lambda a, **k: _Cp(rc=0, out=b"syntax-error: C:\\Tools\\AutoDriveBackup.ps1\n"))
     assert r.state == "syntax-error" and "AutoDriveBackup.ps1" in r.detail
+
+
+def test_healed_registered_is_captured(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.platform", "win32")
+    repo = _mock_repo(tmp_path)
+    r = R.ensure_user_backup_task(
+        repo, run=lambda a, **k: _Cp(rc=0, out=b"healed+registered: D:\\Tools\\Register-AutoBackupTask.ps1\n"))
+    assert r.state == "healed+registered" and "D:\\Tools" in r.detail
+
+
+def test_healed_deployed_registered_matches_longest_tag_first(monkeypatch, tmp_path):
+    # 'healed+deployed+registered' 는 'deployed+registered'/'registered' 의
+    # 접두 충돌 후보이므로, 가장 긴 태그가 먼저 매칭되는지 반드시 확인한다.
+    monkeypatch.setattr("sys.platform", "win32")
+    repo = _mock_repo(tmp_path)
+    r = R.ensure_user_backup_task(
+        repo, run=lambda a, **k: _Cp(
+            rc=0, out=b"healed+deployed+registered: C:\\Tools\\Register-AutoBackupTask.ps1\n"))
+    assert r.state == "healed+deployed+registered" and "C:\\Tools" in r.detail
