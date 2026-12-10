@@ -237,9 +237,13 @@ class AudioTrack(threading.Thread):
             if rr is not None:
                 self.result.events = list(rr.events)
                 self.result.filled_sec = float(rr.filled_sec)
-                if rr.filled_sec > 0 or len(rr.events) > 1:
-                    log.warning("[%s] 녹음 중 방법을 바꿨습니다(끊긴 %.1f초는 무음으로 채워 시간을 "
-                                "맞춤): %s", self.track_name, rr.filled_sec, " → ".join(rr.events))
+                # 녹음을 **처음 열 때** 채운 무음은 전환이 아니다. ffmpeg 는 연 뒤 첫 소리까지
+                # ~0.5초 걸려 어느 녹음에나 생기므로, 그것까지 세면 정상 녹화마다 '끊김'
+                # 경고가 나고 incident 이슈가 쌓인다(공개 저장소에 79건, 전체의 37%).
+                switched = getattr(rr, "switch_fill_sec", rr.filled_sec)
+                if switched > 0 or len(rr.events) > 1:
+                    log.warning("[%s] 녹음 중 방법을 바꿨습니다(끊긴 %.2f초는 무음으로 채워 시간을 "
+                                "맞춤): %s", self.track_name, switched, " → ".join(rr.events))
             try:
                 wav.close()
             except Exception:

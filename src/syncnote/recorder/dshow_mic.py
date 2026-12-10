@@ -381,12 +381,20 @@ class ResilientRecorder:
         self.events: list[str] = []
         self.errors: list[str] = []     # 마지막으로 모두 실패했을 때의 이유들
         self.gap_frames = 0             # 아직 채우지 않은 무음
-        self.filled_sec = 0.0           # 지금까지 무음으로 채운 시간
+        self.filled_sec = 0.0           # 지금까지 무음으로 채운 시간(시작분 포함)
+        # 그중 '녹음을 처음 열 때' 채운 몫. ffmpeg 는 연 뒤 첫 소리까지 ~0.5초 걸려서 이건
+        # 어느 녹음에나 생긴다 — 장치가 끊겨서 채운 것과 섞으면 정상 녹음도 '전환' 으로 보인다.
+        self.start_fill_sec = 0.0
         self.last_data = 0.0
         # 시간축: WAV 가 '언제까지' 채워졌나(벽시계). 끊긴 뒤 새 방법의 첫 소리가 오면
         # 그 사이(새 장치가 열리는 1~2초 포함)를 무음으로 채웁니다.
         self.covered = 0.0
         self.await_first = False
+        # 맨 처음 여는 것인가. 처음 열 때도 await_first 를 켜서 앞의 빈 시간을 무음으로
+        # 채우는데(begin 참고), 그건 '전환' 이 아니라 **정상 시작**이다. 둘을 같은
+        # WARNING 으로 적었더니 수업마다 트랙별로 1건씩, 공개 저장소에 incident 이슈가
+        # 79건 쌓여(전체의 37%) 진짜 문제를 덮었다. 그래서 갈라 적는다.
+        self.first_fill = False
         self.pending = None
         self.fails = 0
         self.next_try = 0.0
@@ -421,6 +429,7 @@ class ResilientRecorder:
         # 처음 열 때도 같은 셈: ffmpeg 는 연 뒤 첫 소리까지 ~0.5초 걸립니다(실측). 녹음 트랙은
         # 연 순간을 시작 시각으로 삼아 화면과 맞추므로, 그 사이를 무음으로 채워야 어긋나지 않음.
         self.await_first = True
+        self.first_fill = True          # 전환이 아니라 정상 시작
         return self
 
     def _close(self) -> None:
@@ -479,18 +488,37 @@ class ResilientRecorder:
         if self.await_first:
             # 이 소리는 지금부터 len/sr 초 전부터의 것 — 그 앞의 빈 시간을 무음으로
             self.await_first = False
+            first, self.first_fill = self.first_fill, False
             gap = (now - len(data) / self.samplerate) - self.covered
             self.covered = now
+            # 정상 시작은 INFO. ffmpeg 는 연 뒤 첫 소리까지 ~0.5초 걸리므로 여기는 **항상**
+            # 지나간다 — WARNING 으로 적으면 '녹음이 끊겼다' 는 incident 가 매 수업마다 난다.
+            say = log.info if first else log.warning
+            what = "녹음 시작: %s (앞 %.2f초는 무음으로 채움)" if first \
+                else "녹음을 %s 로 다시 이었습니다(끊긴 %.2f초는 무음으로 채움)."
             if gap > 0:
                 self.gap_frames = int(round(gap * self.samplerate))
                 self.pending = data
-                log.warning("녹음을 %s 로 다시 이었습니다(끊긴 %.1f초는 무음으로 채움).",
-                            self.cands[self.index].label, gap)
+                if first:
+                    self.start_fill_sec += gap
+                say(what, self.cands[self.index].label, gap)
                 return self.record(numframes)
-            log.warning("녹음을 %s 로 다시 이었습니다.", self.cands[self.index].label)
+            say("녹음 시작: %s" if first else "녹음을 %s 로 다시 이었습니다.",
+                self.cands[self.index].label)
             return data
         self.covered = now
         return data
+
+    @property
+    def switch_fill_sec(self) -> float:
+        """장치가 **끊겨서** 채운 무음(초). 녹음을 처음 열 때 채운 몫은 뺀다.
+
+        한 프레임보다 짧은 차이는 셈의 반올림 먼지로 보고 0 으로 돌린다. filled_sec 은
+        프레임 단위로 쌓이고 start_fill_sec 은 초 단위라 1e-17 같은 값이 남는데, 그대로
+        두면 이 값을 `> 0` 으로 보는 쪽(audio.py)에서 경고가 다시 난다.
+        """
+        extra = self.filled_sec - self.start_fill_sec
+        return extra if extra > 1.0 / max(1, self.samplerate) else 0.0
 
     def close(self) -> None:
         self._close()
