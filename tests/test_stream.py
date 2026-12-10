@@ -665,6 +665,50 @@ def test_stream_starts_with_a_silent_device_when_nothing_has_sound(monkeypatch):
     assert sess._good_device == ""
 
 
+def test_stream_rejects_an_empty_jack_that_is_not_exactly_zero(monkeypatch):
+    """예전 판정(peak == 0.0)의 구멍: 아무것도 꽂히지 않은 단자는 0 이 아니라 전기 잡음이
+    흐른다(실기 Focusrite 실측 4.1e-5). 그래서 '죽었는데 0 은 아닌' 장치를 통과시켜
+    그 장치로 수업 내내 사실상 무음을 송출했다. 이제 silent_peak 미만이면 다음 후보를 본다.
+    """
+    from syncnote.recorder import devices
+
+    real_healthy = live.Session._wait_healthy
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": "빈단자",
+                                               "fallback_default_device": True})
+    monkeypatch.setattr(live.Session, "_wait_healthy", real_healthy)
+    sess.settings.min_uptime_sec = 1
+    sess.settings.silent_peak = 1e-4
+
+    def start_enc(self, dev):
+        self._encoder = FakeMicEncoder(dev, peak=4.1e-5 if dev == "빈단자" else 0.4)
+
+    monkeypatch.setattr(live.Session, "_start_encoder", start_enc)
+    monkeypatch.setattr(live.Session, "_wait_running", lambda self, sec: self._encoder.alive)
+    monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (None, []))
+    assert sess._try_start()
+    assert sess._good_device == "", "빈 단자를 건너뛰고 소리 나는 기본 장치로 가야"
+    assert "빈단자" in sess._silent_devs, "무음 장치로 적어 둬야(끝내 없으면 쓰려고)"
+
+
+def test_stream_falls_back_to_a_weak_device_rather_than_going_quiet(monkeypatch):
+    """임계값 미달이라고 **송출을 막지는 않는다** — 더 나은 장치가 없으면 그 장치로 시작."""
+    from syncnote.recorder import devices
+
+    real_healthy = live.Session._wait_healthy
+    sess = fake_session(monkeypatch, settings={"source": "mic", "device": "",
+                                               "restart_on_failure": 1})
+    monkeypatch.setattr(live.Session, "_wait_healthy", real_healthy)
+    sess.settings.min_uptime_sec = 1
+    sess.settings.silent_peak = 1e-4
+
+    def start_enc(self, dev):
+        self._encoder = FakeMicEncoder(dev, peak=4.1e-5)       # 전부 임계값 미만
+    monkeypatch.setattr(live.Session, "_start_encoder", start_enc)
+    monkeypatch.setattr(live.Session, "_wait_running", lambda self, sec: self._encoder.alive)
+    monkeypatch.setattr(devices, "select_working_mic", lambda **kw: (None, []))
+    assert sess._try_start(), "약해도 송출은 시작해야"
+
+
 def test_stream_still_prefers_a_device_with_sound(monkeypatch):
     from syncnote.recorder import devices
 
