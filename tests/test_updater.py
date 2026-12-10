@@ -95,11 +95,62 @@ def test_requirements_change_installs_packages(repos):
     assert res.pip == "ok" and seen == [pc]
 
 
-def test_never_while_recording(repos):
+def test_pulls_even_while_recording_by_default(repos):
+    """기본은 녹화 중에도 받는다.
+
+    60분 주기로 '녹화가 끝난 뒤' 를 기다리면, 고친 코드가 들어가기까지 교실 PC 가 하루
+    종일 고장 난 채로 돌 수 있다. git pull 은 디스크의 파일만 바꾸므로 돌고 있는 녹화를
+    직접 건드리지 않는다.
+    """
     _o, dev, pc, state = repos
     push(dev, "src/a.py", "v = 3\n")
     with L.hold(state / "recording.lock", "자료구조", "schedule"):
-        res = run(pc, state)
+        res = run(pc, state, restarter=lambda repo: pytest.fail("녹화 중에 재시작하면 안 됨"))
+    assert res.status == "updated"
+    assert (pc / "src" / "a.py").read_text(encoding="utf-8") == "v = 3\n"   # 받았다
+
+
+def test_restart_is_deferred_while_recording(repos):
+    """재시작은 돌고 있는 녹화를 그냥 끝낸다 — 녹화가 끝난 뒤로 미뤄야."""
+    _o, dev, pc, state = repos
+    push(dev, "src/a.py", "v = 4\n")
+    with L.hold(state / "recording.lock", "자료구조", "schedule"):
+        res = run(pc, state, restarter=lambda repo: pytest.fail("녹화 중에 재시작하면 안 됨"))
+    assert res.restarted == []
+    assert "녹화 중" in res.message and "다시 시작" in res.message
+
+
+def test_pip_install_is_deferred_while_recording(repos):
+    """녹화가 쓰고 있는 numpy·soundcard 를 교체하면 파일 잠금으로 실패하거나(WinError 5/32)
+    녹화가 그 자리에서 죽는다. 그래서 pip 만은 녹화가 끝난 뒤로 미룬다."""
+    _o, dev, pc, state = repos
+    push(dev, "requirements.txt", "requests\nnumpy\n")
+    with L.hold(state / "recording.lock", "자료구조", "schedule"):
+        res = run(pc, state,                      # pip_runner 기본값이 불리면 실패시킨다
+                  restarter=lambda repo: pytest.fail("녹화 중에 재시작하면 안 됨"))
+    assert res.status == "updated" and res.pip == ""
+    assert "패키지 설치는 다음 업데이트 때" in res.message
+
+
+def test_pip_and_restart_run_once_the_recording_ended(repos):
+    """미뤘던 것은 다음 주기(1분 뒤)에 그대로 수행된다."""
+    _o, dev, pc, state = repos
+    push(dev, "requirements.txt", "requests\nnumpy\n")
+    with L.hold(state / "recording.lock", "자료구조", "schedule"):
+        run(pc, state, restarter=lambda repo: [])
+    push(dev, "src/a.py", "v = 5\n")              # 녹화 끝난 뒤 다음 주기
+    seen = []
+    res = run(pc, state, pip_runner=lambda repo: seen.append(repo) or True,
+              restarter=lambda repo: ["RecordWatch"])
+    assert res.status == "updated" and res.restarted == ["RecordWatch"]
+
+
+def test_while_recording_false_restores_the_old_skip(repos):
+    """예전 동작도 설정으로 남겨 둔다 — 수업 중 코드 섞임이 싫은 PC 를 위해."""
+    _o, dev, pc, state = repos
+    push(dev, "src/a.py", "v = 6\n")
+    with L.hold(state / "recording.lock", "자료구조", "schedule"):
+        res = run(pc, state, while_recording=False)
     assert res.status == "skipped" and "녹화 중" in res.message
     assert (pc / "src" / "a.py").read_text(encoding="utf-8") == "v = 1\n"   # 그대로
 
