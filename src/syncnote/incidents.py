@@ -164,8 +164,16 @@ def classify(record: logging.LogRecord) -> tuple[str, str, str] | None:
 _REDACTIONS = (
     (re.compile(r"(?i)(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{10,}"), "<토큰>"),
     (re.compile(r"(?i)(authorization|token|password|passwd|secret|api[_-]?key)(\s*[:=]\s*)\S+"), r"\1\2<가림>"),
-    (re.compile(r"(?i)[A-Z]:\\Users\\[^\\/\s\"']+"), r"C:\\Users\\<사용자>"),
-    (re.compile(r"/(home|Users)/[^/\s\"']+"), r"/\1/<사용자>"),
+    # 역슬래시가 **여러 개** 올 수 있습니다. 경로가 파이썬 repr 안에 들어오면
+    # (예: FileNotFoundError 의 메시지, ffmpeg 오류의 인용) 역슬래시가 이중이 됩니다.
+    #   원본  : C:\Users\ADMIN\...
+    #   repr  : 'C:\\Users\\ADMIN\\...'
+    # 예전 패턴은 `\\` 하나만 받아서 repr 형태를 전부 놓쳤습니다 — 공개 저장소의 이슈
+    # 56개·353곳에 실제 계정명이 그대로 올라갔습니다(2026-12-11 확인). `\\+` 로 받습니다.
+    # 구분자를 여러 개/이스케이프까지 받습니다. 사용자명 칸에서 '<' 를 뺀 것은, 이미 가린
+    # `C:\Users\<사용자>` 를 뒤 규칙이 또 건드리지 않게(멱등) 하기 위함입니다.
+    (re.compile(r"(?i)[A-Z]:[\\/]+Users[\\/]+[^\\/\s\"'<]+"), r"C:\\Users\\<사용자>"),
+    (re.compile(r"[\\/]+(home|Users)[\\/]+[^\\/\s\"'<]+"), r"/\1/<사용자>"),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "<메일>"),
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "<IP>"),
     (re.compile(r"(?<![\w.])\d{7,}(?![\w.])"), "<번호>"),
