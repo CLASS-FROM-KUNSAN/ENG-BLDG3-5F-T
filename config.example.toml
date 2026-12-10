@@ -984,9 +984,21 @@ server = "builtin"
 
 # 작업 스케줄러가 로그온 시 StreamSchedule 작업을 등록해 시간표대로 수업마다 실시간 송출할지.
 # 작업이 지워지거나 꺼지거나 옛 경로를 가리키면 자동으로 다시 등록됩니다(stream schedule).
-#   true  = 켬 — 로그온 시 송출 스케줄 작업을 등록하고 자동 치유
-#   false = 끔 — 등록하지 않음(수동으로만)   [기본]
-schedule_enabled = false
+#   true  = 켬 — 로그온 시 송출 스케줄 작업을 등록하고 자동 치유   [기본]
+#   false = 끔 — 등록하지 않음(수동으로만)
+#
+# 기본으로 켭니다. 수업마다 사람이 송출을 시작하는 것을 잊으면 그 수업은 통째로 중계되지
+# 않고 끝나고서야 압니다. [[recording.timetable]] 이 비어 있으면 송출할 시간대가 없어
+# 아무 일도 일어나지 않으므로, 켜 두어도 손해가 없습니다.
+#
+# ※ 노출 주의 — 이걸 켜고 시간표를 채우면, 수업 시간마다 교실 소리가 자동으로 나갑니다.
+#   아래 [stream.tailscale] mode 기본값 "funnel" 은 **링크만 있으면 누구나** 들을 수 있는
+#   공개 주소입니다(URL 의 토큰이 유일한 열쇠). 게다가 [stream.issue] enabled 가 기본
+#   true 라 그 링크가 GitHub 이슈로 자동 게시됩니다.
+#     - tailnet 안에서만 듣게 하려면      [stream.tailscale] mode = "serve"
+#     - 링크 자동 게시를 끄려면            [stream.issue] enabled = false
+#     - 송출 자체를 끄려면                 schedule_enabled = false
+schedule_enabled = true
 
 # 무엇을 송출할지. 가능한 값:
 # "mic"    : 마이크 — 교실에서 말하는 소리   [기본]
