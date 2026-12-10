@@ -259,7 +259,16 @@ DEFAULTS: dict[str, Any] = {
     "stream": {
         "server": "builtin",
         # true 면 작업 스케줄러가 로그온 시 StreamSchedule 을 등록해 시간표대로 송출(등록·치유 대상).
-        "schedule_enabled": False,
+        #
+        # 기본 켬. 수업마다 사람이 송출을 시작하는 것을 잊으면 그 수업은 통째로 중계되지
+        # 않고, 끝나고서야 안다. 시간표가 비어 있으면 송출할 시간대가 없어 아무 일도
+        # 일어나지 않으므로, 켜 두는 쪽이 안전하다.
+        #
+        # ※ 노출 주의: 기본 [stream.tailscale] mode = "funnel" 은 **링크만 있으면 누구나**
+        #   들을 수 있는 공개 주소다(토큰이 유일한 열쇠). 게다가 [stream.issue] enabled 가
+        #   기본 true 라 그 링크가 GitHub 이슈로 자동 게시된다. 교실 소리를 tailnet 안으로만
+        #   보내려면 mode = "serve", 링크 자동 게시를 끄려면 [stream.issue] enabled = false.
+        "schedule_enabled": True,
         # 교실 수업에서 들어야 하는 것은 말소리입니다. "system"(스피커 루프백)은 PC 가
         # 재생하는 소리만 보내므로 교실에서 하는 말이 한 마디도 들어가지 않습니다.
         "source": "mic",
