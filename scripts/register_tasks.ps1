@@ -16,7 +16,8 @@
       EclassSync      - 지정한 간격마다 Eclass 자료 수집
       RecordSchedule  - 로그온 시 시작해 시간표대로 녹화
       RecordWatch     - 로그온 시 시작해 지정 프로그램 감지
-      AutoUpdate      - 로그온 10분 뒤부터 한 시간마다 git pull origin main(녹화 중이면 건너뜀,
+      AutoUpdate      - 로그온 10분 뒤부터 1분마다 git pull origin main(녹화 중에도 받음.
+                        단 패키지 설치·프로그램 재시작은 녹화가 끝난 뒤로 미룸,
                         config.toml 의 [update])
       RemoteOps       - 로그온 12분 뒤부터 주기적으로, 소유자가 GitHub 로 올린 서명된 git 작업 계획을
                         받아 실행(서명 비밀이 없으면 아무것도 안 함, config.toml 의 [remote_ops])
@@ -79,7 +80,11 @@ param(
     [switch]$Stream,
     [string]$User = $env:USERNAME,
     [string]$Folder = "\Sync Note",
-    [int]$UpdateIntervalMinutes = 60,
+    # 1 minute. A fix must reach the classroom PCs fast - at 60 the PC ran broken for
+    # up to an hour. The run is cheap (git fetch + merge-base, no-op when up to date) and
+    # the parts that would break a live recording (pip install, task restart) are deferred
+    # while recording. See src/syncnote/updater.py.
+    [int]$UpdateIntervalMinutes = 1,
     [int]$RemoteOpsIntervalMinutes = 30,
     [switch]$Yes
 )
@@ -236,13 +241,14 @@ $RegisterAll = {
         "녹화 중이 아닐 때 녹화 파일을 확인하고(꺼진 녹화 합치기·망가진 파일 다시 만들기) 못 올린 것을 올립니다."
 
     # --- 레포 자동 업데이트 ---
-    # 로그온 10분 뒤부터 한 시간마다 git pull origin main(녹화 중이면 건너뜀, src/syncnote/updater.py).
+    # 로그온 10분 뒤부터 1분마다 git pull origin main. 녹화 중에도 받고, 녹화를 깨뜨리는
+    # 패키지 설치·프로그램 재시작만 녹화가 끝난 뒤로 미룹니다(src/syncnote/updater.py).
     $t = New-ScheduledTaskTrigger -AtLogOn -User $User -ErrorAction Stop
     $t.Delay = "PT10M"
     $t.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
             -RepetitionInterval (New-TimeSpan -Minutes $UpdateIntervalMinutes)).Repetition
     Register-One "AutoUpdate" (New-HiddenAction "update.bat" @()) $t `
-        "레포를 ${UpdateIntervalMinutes}분마다 git pull origin main 으로 받습니다(녹화 중이면 건너뜀)."
+        "레포를 ${UpdateIntervalMinutes}분마다 git pull origin main 으로 받습니다(녹화 중에도 받고, 패키지 설치·재시작만 녹화 뒤로 미룸)."
 
     # --- 원격 git 작업(소유자가 GitHub 로 올린 서명된 계획) ---
     # 로그온 12분 뒤부터 주기적으로 remote-ops 라벨 이슈를 확인(서명 비밀이 없으면 아무것도 안 함).

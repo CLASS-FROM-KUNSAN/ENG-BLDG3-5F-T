@@ -448,6 +448,18 @@ def test_ensure_user_backup_task_contract():
     assert "Count-FixedDisks" in t and "REVIEW_REQUIRED.txt" in t
 
 
+def test_auto_update_runs_every_minute():
+    """고친 코드가 교실 PC 에 빨리 닿아야 한다. 60분이면 최대 한 시간을 고장 난 채로 돈다.
+
+    돌아도 최신이면 `git fetch` + `merge-base` 뿐이라 싸고, 녹화를 깨뜨리는 부분
+    (pip 설치·작업 재시작)은 updater.py 가 녹화 뒤로 미룬다.
+    """
+    t = read("register_tasks.ps1")
+    m = re.search(r"\[int\]\$UpdateIntervalMinutes\s*=\s*(\d+)", t)
+    assert m, "UpdateIntervalMinutes 기본값을 찾지 못했습니다"
+    assert int(m.group(1)) == 1, f"자동 업데이트 주기가 {m.group(1)}분입니다(1분이어야)"
+
+
 def test_user_backup_templates_present_and_bom():
     tdir = SCRIPTS / "user_backup_templates"
     for name in ("AutoDriveBackup.ps1", "Register-AutoBackupTask.ps1", "REVIEW_REQUIRED.txt"):
