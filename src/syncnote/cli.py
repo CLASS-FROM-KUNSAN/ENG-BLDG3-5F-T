@@ -2528,6 +2528,7 @@ def cmd_update(args) -> int:
                          branch=str(get("update.branch", "main")),
                          install_requirements=bool(get("update.install_requirements", True)),
                          restart_tasks=bool(get("update.restart_tasks", True)) and not args.no_restart,
+                         while_recording=bool(get("update.while_recording", True)),
                          dry_run=args.dry_run)
     line = f"업데이트: {res.status} — {res.message}"
     if res.pip:
