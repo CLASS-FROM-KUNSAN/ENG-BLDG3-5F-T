@@ -163,6 +163,103 @@ def test_no_mics_at_all_is_not_a_crash():
     assert mic is None and probes == []
 
 
+# --- '죽었지만 0 은 아닌' 장치 -------------------------------------------
+# 2026-12-10 실기 측정(probe 1.5초, 조용한 방):
+#   마이크 배열 (Audio Share)  peak 0.0      비트 0 (가상 장치)
+#   Analogue 1+2 (Focusrite)   peak 4.1e-5   아무것도 안 꽂힌 단자의 전기 잡음
+#   마이크 배열 (인텔)          peak 6.2e-5 ~ 3.9e-4   정상(말하면 +45.5 dB)
+# dead(==0) 만 보면 Focusrite 가 통과한다. 그래서 '쓸 만한 신호' 하한을 따로 둔다.
+def test_usable_separates_an_empty_jack_from_a_bit_zero_device():
+    empty = probe(FakeMic("빈 단자", level=4.1e-5))
+    assert not empty.dead, "0 이 아니므로 dead 는 아니다"
+    assert not empty.usable(), "그래도 '쓸 만한 신호' 는 아니다"
+
+
+def test_usable_accepts_a_signal_at_the_threshold():
+    r = probe(FakeMic("정상", level=5e-4))
+    assert r.usable() and r.usable(1e-4)
+
+
+def test_usable_threshold_is_adjustable():
+    r = probe(FakeMic("약함", level=2e-4))
+    assert r.usable(1e-4) and not r.usable(1e-3)
+
+
+def test_a_device_that_cannot_be_opened_is_never_usable():
+    assert not probe(FakeMic("사용 중", fail="다른 앱이 쓰는 중")).usable()
+
+
+def test_a_clear_signal_later_beats_an_empty_jack_first():
+    """핵심 회귀: 예전에는 '죽지 않은 첫 장치' 에서 멈춰 **열거 순서가 운** 이었다.
+
+    빈 단자(4.1e-5)가 진짜 마이크(3.9e-4)보다 먼저 열거되는 PC 에서는 그 단자를 집어
+    수업 내내 사실상 무음을 녹음하고 끝나서야 알았다. 뚜렷한 신호가 뒤에 있으면 그쪽이다.
+    """
+    dead = FakeMic("Audio Share", level=0.0)
+    empty = FakeMic("빈 단자(Focusrite)", level=4.1e-5)
+    real = FakeMic("인텔 마이크", level=3.9e-4)
+    mic, probes = select(dead, [empty, real])
+    assert mic is real, "임계값을 넘는 뒤쪽 장치를 골라야"
+    assert empty.opened == 1 and real.opened == 1, "약한 장치는 넘기고 계속 재 봐야"
+
+
+def test_indistinguishable_weak_mics_keep_their_order_not_their_level():
+    """애매하면 세기로 줄 세우지 않는다 — 그러면 매번 달라지는 동전 던지기가 된다.
+
+    2026-12-10 같은 PC 를 연달아 재니 인텔(정상) 4.3e-5 / Focusrite(빈 단자) 4.5e-5 로
+    **순위가 뒤집혔다**. 레벨 차이가 측정 노이즈 안이라 의미가 없다. 그래서 사람이 고른
+    순서(기본 장치 우선, 그다음 열거 순서)를 지킨다.
+    """
+    dead = FakeMic("Audio Share", level=0.0)
+    first = FakeMic("인텔(정상이지만 조용)", level=4.3e-5)
+    louder_but_empty = FakeMic("빈 단자", level=4.5e-5)
+    mic, _ = select(dead, [first, louder_but_empty])
+    assert mic is first, "근소하게 더 센 빈 단자가 순서를 이기면 안 된다"
+
+
+def test_a_clearly_good_mic_still_short_circuits():
+    """임계값을 넘는 장치가 나오면 그 자리에서 멈춘다(평소 1.5초 유지)."""
+    dead = FakeMic("가상", level=0.0)
+    good = FakeMic("인텔", level=0.5)
+    later = FakeMic("Focusrite", level=0.5)
+    mic, _ = select(dead, [good, later])
+    assert mic is good and later.opened == 0
+
+
+def test_a_weak_mic_is_still_used_when_there_is_nothing_better():
+    """임계값 미달이라고 **거부하면 안 된다**.
+
+    조용한 방의 진짜 마이크와 빈 단자는 레벨 구간이 겹친다(실측 6.2e-5 vs 4.1e-5).
+    거부하면 동작하는 마이크를 버리고 강의 소리가 통째로 빈 영상이 남는다.
+    """
+    dead = FakeMic("Audio Share", level=0.0)
+    weak = FakeMic("조용한 인텔", level=6.2e-5)
+    mic, probes = select(dead, [weak])
+    assert mic is weak
+    assert not probes[1].usable(), "약하다고 기록은 하되"
+
+
+def test_a_weak_default_still_wins_over_a_weak_other():
+    d = FakeMic("기본", level=5e-5)
+    other = FakeMic("나중", level=5e-5)
+    mic, _ = select(d, [other])
+    assert mic is d, "둘 다 약하면 기본 장치를 지켜야"
+
+
+def test_select_honours_a_custom_silent_peak():
+    dead = FakeMic("가상", level=0.0)
+    mid = FakeMic("중간", level=2e-4)
+    loud = FakeMic("큰 소리", level=0.5)
+    # 임계값을 높이면 mid 는 '쓸 만함' 이 아니게 되어 loud 까지 본다.
+    mic, _ = select(dead, [mid, loud], silent_peak=1e-3)
+    assert mic is loud
+    # 낮추면 mid 에서 멈춘다.
+    mid2 = FakeMic("중간", level=2e-4)
+    loud2 = FakeMic("큰 소리", level=0.5)
+    mic2, _ = select(FakeMic("가상", level=0.0), [mid2, loud2], silent_peak=1e-4)
+    assert mic2 is mid2 and loud2.opened == 0
+
+
 # --- 세션 배선 (원칙 1: 실물에 묶습니다) ---------------------------------
 class Cfg:
     def __init__(self, d=None):

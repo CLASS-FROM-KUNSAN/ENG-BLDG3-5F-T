@@ -234,13 +234,28 @@ class RecordingSession:
         # select_working_mic 는 **장치 객체**를 돌려준다(ProbeResult 아님). 그래서 장치의 .dead 는
         # 늘 없음 → 전부 죽었을 때도 fallback(죽은 장치)을 받아 무음을 녹음할 수 있었다. 살아 있는
         # probe 가 하나라도 있어야 '쓸 수 있는 마이크' 다.
-        alive = any(not getattr(p, "dead", True) and not getattr(p, "faint", False)
-                    for p in probes)
+        #
+        # 여기서 faint(<1e-3, -60 dBFS)까지 요구하면 **동작하는 마이크를 버린다**. 2026-12-10
+        # 실측(삼성 노트북 인텔 마이크 배열): 조용할 때 6.2e-5~3.9e-4, 말할 때도 9.4e-4 로
+        # 전부 faint 였지만, 말하면 조용할 때보다 +45.5 dB 로 멀쩡히 동작했다. 그 PC 에서
+        # 예전 판정은 '사용 가능한 마이크 없음' 으로 수업 내내 마이크를 빼고 녹화했다 —
+        # 강의 소리가 통째로 빈 영상이 남는 최악의 결과다. 그래서 살아 있으면(0 아님) 쓰고,
+        # 약하면 버리지 않고 **경고만** 한다. 어느 쪽이 진짜인지는 레벨만으로 못 가른다
+        # (빈 단자 4.1e-5 와 구간이 겹친다).
+        alive = any(not getattr(p, "dead", True) for p in probes)
         if new_mic is None or not alive:
             log.error("사용 가능한 마이크가 없습니다. 마이크 없이 계속 녹화합니다.")
             self._mic_source = None
             return None
 
+        thr = float(cfg.get("recording.audio.mic_silent_peak", 1e-4))
+        picked = next((p for p in probes
+                       if getattr(p, "name", None) == getattr(new_mic, "name", None)), None)
+        picked_peak = getattr(picked, "peak", None) if picked is not None else None
+        if picked_peak is not None and picked_peak < thr:
+            log.warning("마이크 '%s' 는 신호가 매우 약합니다(최대 %.6f < %.6f). 그대로 녹음하지만 "
+                        "음소거·입력 볼륨·단자 연결을 확인하세요.",
+                        getattr(picked, "name", "(이름 없음)"), picked_peak, thr)
         log.info("마이크 전환 완료: '%s'", getattr(new_mic, "name", "(기본)"))
         self._mic_source = new_mic
         return new_mic

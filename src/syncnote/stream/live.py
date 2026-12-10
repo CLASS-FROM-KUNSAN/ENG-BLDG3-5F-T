@@ -65,6 +65,10 @@ class StreamSettings:
     restart_backoff_sec: float = 5
     restart_backoff_max_sec: float = 120
     fallback_default_device: bool = True
+    # min_uptime_sec 내내 이 값을 한 번도 넘지 못한 마이크는 '무음 장치' 로 적어 두고 다음
+    # 후보를 봅니다. 거부가 아니라 **순위 강등** 입니다 — 끝내 더 나은 장치가 없으면 이
+    # 장치로 송출을 시작합니다(아래 _try_start 의 마지막 단계).
+    silent_peak: float = 1e-4
     # 시간표
     follow_timetable: bool = True
     timetable_slots: list[str] = field(default_factory=list)
@@ -97,7 +101,8 @@ _STR = ("server", "source", "capture", "device", "codec", "bind", "path", "title
 _INT = ("bitrate_kbps", "samplerate", "channels", "port", "max_listeners", "client_buffer_kb",
         "token_bytes", "restart_on_failure")
 _FLOAT = ("max_duration_minutes", "idle_stop_minutes", "min_uptime_sec", "restart_backoff_sec",
-          "restart_backoff_max_sec", "pre_roll_minutes", "post_roll_minutes", "mic_auto_gain_max_db")
+          "restart_backoff_max_sec", "pre_roll_minutes", "post_roll_minutes", "mic_auto_gain_max_db",
+          "silent_peak")
 _BOOL = ("player_page", "require_token", "fallback_default_device", "follow_timetable",
          "mic_auto_gain")
 
@@ -381,16 +386,25 @@ class Session:
         return True
 
     def _wait_healthy(self, seconds: float) -> bool:
-        """_wait_running 에 더해, 마이크 레벨이 정확히 0 이 아닌가(소리가 나오는 장치를 먼저 고르려고).
+        """_wait_running 에 더해, 마이크 레벨이 쓸 만한가(소리가 나오는 장치를 먼저 고르려고).
 
-        레벨 0 인 장치는 '무음 장치' 로 적어 둡니다 — 소리 나는 장치를 끝내 못 찾으면 그 장치로라도
-        송출을 시작합니다(무음 감지로 송출을 막지 않음).
+        예전에는 **정확히 0** 만 걸렀습니다. 그러면 '죽었지만 0 은 아닌' 장치 — 아무것도 꽂히지
+        않은 단자의 전기 잡음(실측 4.1e-5) — 를 통과시켜 그 장치로 수업 내내 사실상 무음을
+        송출했습니다. 이제 silent_peak(기본 1e-4, -80 dBFS)을 seconds 동안 한 번도 넘지
+        못하면 걸러냅니다.
+
+        여기서 거르는 것은 **거부가 아니라 순위 강등** 입니다. 걸린 장치는 '무음 장치' 로
+        적어 두고, 소리 나는 장치를 끝내 못 찾으면 그 장치로라도 송출을 시작합니다
+        (_try_start 의 마지막 단계) — 무음 감지로 수업을 통째로 비우지 않기 위해서입니다.
         """
         if not self._wait_running(seconds):
             return False
+        thr = float(getattr(self.settings, "silent_peak", 1e-4) or 0.0)
+        peak = getattr(self._encoder, "peak", 1.0)
         if (self.settings.source == "mic" and getattr(self._encoder, "pcm_source", None) is not None
-                and getattr(self._encoder, "peak", 1.0) == 0.0 and seconds > 0):
-            self._encoder.error = "[mic] 레벨이 정확히 0 입니다 (신호 경로 없음)"
+                and peak < thr and seconds > 0):
+            self._encoder.error = (f"[mic] 레벨이 너무 낮습니다 (최대 {peak:.6f} < {thr:.6f}"
+                                   + (" — 정확히 0, 신호 경로 없음)" if peak == 0.0 else ")"))
             silent = getattr(self, "_silent_devs", None)
             dev = getattr(self, "_encoder_device", None)
             if silent is not None and dev is not None and dev not in silent:
