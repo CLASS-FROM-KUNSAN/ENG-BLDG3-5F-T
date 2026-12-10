@@ -295,6 +295,44 @@ def test_failover_switches_method_and_fills_the_gap_with_silence():
     assert any("soundcard 끊김" in e for e in rr.events) and any("ffmpeg 로 엶" in e for e in rr.events)
 
 
+def test_the_first_open_is_not_counted_as_a_failover(caplog):
+    """녹음을 처음 열 때도 앞의 빈 시간을 무음으로 채우지만, 그건 '전환' 이 아니다.
+
+    ffmpeg 는 연 뒤 첫 소리까지 ~0.5초 걸려 **어느 녹음에나** 생긴다. 예전에는 이것도
+    '녹음을 … 로 다시 이었습니다' WARNING 으로 적어, 수업마다 트랙별로 incident 가 났다
+    (공개 저장소에 REC.AUDIO.FAILOVER 79건 = 전체의 37%).
+    """
+    import logging
+    clock = Clock()
+    a = Flaky("soundcard", reads=99)
+    rr = _rr([a], clock)
+    clock.t = 0.5                                           # 연 뒤 0.5초 지나 첫 소리
+    with caplog.at_level(logging.INFO, logger="syncnote.recorder.dshow_mic"):
+        rr.record(4)
+    assert rr.start_fill_sec > 0, "시작분을 따로 적어야"
+    assert rr.switch_fill_sec == 0, "시작분은 '끊겨서 채운 무음' 이 아니다"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], \
+        [r.getMessage() for r in caplog.records]
+    assert any("녹음 시작" in r.getMessage() for r in caplog.records)
+
+
+def test_a_real_failover_still_warns_and_counts_as_switch_fill(caplog):
+    """진짜 전환은 그대로 WARNING + switch_fill_sec 로 센다(위 변경이 덮지 않도록)."""
+    import logging
+    clock = Clock()
+    a, b = Flaky("soundcard", reads=1), Flaky("ffmpeg", reads=99, value=0.25)
+    rr = _rr([a, b], clock)
+    rr.record(4)
+    clock.t = 3.0
+    with caplog.at_level(logging.INFO, logger="syncnote.recorder.dshow_mic"):
+        rr.record(4)
+        while rr.gap_frames:
+            rr.record(4)
+    assert rr.switch_fill_sec > 0, "끊겨서 채운 무음은 세야"
+    assert any(r.levelno >= logging.WARNING and "다시 이었습니다" in r.getMessage()
+               for r in caplog.records), [r.getMessage() for r in caplog.records]
+
+
 def test_all_methods_down_keeps_time_with_silence_and_retries_with_backoff():
     clock = Clock()
     a = Flaky("soundcard", reads=1)
