@@ -260,11 +260,16 @@ DEFAULTS: dict[str, Any] = {
         "server": "builtin",
         # true 면 작업 스케줄러가 로그온 시 StreamSchedule 을 등록해 시간표대로 송출(등록·치유 대상).
         "schedule_enabled": False,
-        "source": "system",
+        # 교실 수업에서 들어야 하는 것은 말소리입니다. "system"(스피커 루프백)은 PC 가
+        # 재생하는 소리만 보내므로 교실에서 하는 말이 한 마디도 들어가지 않습니다.
+        "source": "mic",
         "mic_auto_gain": True,
         "mic_auto_gain_max_db": 40.0,
         "capture": "auto",
         "device": "",
+        # device 를 비웠을 때 OS 기본 마이크를 그대로 믿지 않고 시험해 고릅니다.
+        # 실기 PC 의 기본 마이크가 신호 0 인 가상 장치('Audio Share')였습니다.
+        "mic_auto_select": True,
         "codec": "mp3",
         "bitrate_kbps": 96,
         "samplerate": 48000,
