@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ruff
+      - run: python -m pip install "ruff==0.17.7"  # 고정: 새 버전이 규칙을 추가하면 무관한 PR 이 깨짐
       - name: ruff
         run: ruff check src tests
 
