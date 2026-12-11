@@ -899,6 +899,9 @@ def _upload_recording_file(cfg, store: Store, uploader, path: Path, day,
     )
     store.save()
     if cfg.get("github.delete_local_after_upload"):
+        if path.suffix.lower() == ".wav" and bool(cfg.get("transcribe.enabled", True)):
+            # 합치기 실패로 따로 올린 WAV — 전사가 아직 이 파일을 씁니다.
+            return
         path.unlink(missing_ok=True)
         log.info("업로드 후 로컬 파일 삭제: %s", path.name)
 
@@ -967,22 +970,33 @@ def _post_segment_factory(cfg, layout: Layout, store: Store, label: str, *,
         # 무음이어도 올립니다. 예전에는 '장치 무음으로 중단된 세그먼트' 를 올리지 않았는데,
         # 그러면 조용했던 수업·마이크를 늦게 꽂은 수업이 통째로 빠집니다(사용자 요청: 무음
         # 감지 시 녹화·업로드 차단 금지). 무음 여부는 로그·경고로만 알립니다.
-        if uploader is None or not segment.path.exists() or segment.path.is_dir():
+        if uploader is None:
+            return
+        # 합치기가 실패한 세그먼트는 원본(화면·소리 WAV)과 tracks.json 을 따로 올립니다.
+        # 순서가 중요합니다 — tracks.json 이 맨 뒤라야 저장소 쪽이 '다 올라갔다' 고 봅니다
+        # (separate.py). 하나가 실패하면 뒤의 것(특히 tracks.json)은 이번에 올리지 않습니다.
+        files = [p for p in getattr(segment, "upload_files", [segment.path])
+                 if p.exists() and not p.is_dir()]
+        if not files:
             return
         day = segment.started_at.date()
         if not dry_run:
-            outbox.add(layout.state, segment.path, course_id=course_id, label=label,
-                       day=day.isoformat(), in_class=in_class)
+            for p in files:
+                outbox.add(layout.state, p, course_id=course_id, label=label,
+                           day=day.isoformat(), in_class=in_class)
         if defer:
             return
-        try:
-            _upload_recording_file(cfg, store, uploader, segment.path, day, in_class)
-            outbox.remove(layout.state, segment.path)
-        except PublicRepoBlocked as exc:
-            log.error("%s", exc)
-        except Exception:
-            log.exception("세그먼트 업로드 실패 (로컬 파일은 남아 있고, 녹화 지킴이가 "
-                          "녹화가 끝난 뒤 다시 올립니다)")
+        for p in files:
+            try:
+                _upload_recording_file(cfg, store, uploader, p, day, in_class)
+                outbox.remove(layout.state, p)
+            except PublicRepoBlocked as exc:
+                log.error("%s", exc)
+                return
+            except Exception:
+                log.exception("세그먼트 업로드 실패 (로컬 파일은 남아 있고, 녹화 지킴이가 "
+                              "녹화가 끝난 뒤 다시 올립니다)")
+                return
 
     return on_done
 
