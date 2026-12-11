@@ -129,25 +129,6 @@ def pick_root(primary: Path, s: Settings, *, drives=None, free=free_bytes) -> Pa
     return Path(primary)
 
 
-def segment_dir(session_dir: Path, recordings: Path, state_dir: Path, s: Settings, **kw) -> Path:
-    """세션 폴더(녹화 뿌리 아래)를 이번 세그먼트가 쓸 곳으로 — 다른 드라이브면 같은 구조로."""
-    root = pick_root(recordings, s, **kw)
-    if Path(root) == Path(recordings):
-        return Path(session_dir)
-    try:
-        rel = Path(session_dir).relative_to(recordings)
-    except ValueError:
-        return Path(session_dir)
-    target = Path(root) / rel
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        log.error("다른 드라이브에 폴더를 만들지 못해 원래 자리에 씁니다(%s): %s", target, exc)
-        return Path(session_dir)
-    remember_root(state_dir, Path(root))
-    return target
-
-
 def remember_root(state_dir: Path, root: Path) -> None:
     roots = known_roots(state_dir, existing_only=False)
     if str(root) not in [str(r) for r in roots]:

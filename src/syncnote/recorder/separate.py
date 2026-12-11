@@ -49,7 +49,8 @@ def _file_info(path: Path, started_at: float, name: str | None = None) -> dict:
 def write_tracks(merged: Path, video: tuple[Path, float] | None,
                  audio: list[tuple[str, Path, float]], *, layout: str, meta=None,
                  segment_index: int = 1, ended_at: float | None = None,
-                 mic_gain_filter: str = "", reason: str = "") -> Path:
+                 mic_gain_filter: str = "", reason: str = "",
+                 extra_tags: dict | None = None) -> Path:
     """merged(원래 합쳐졌어야 할 파일) 옆에 <이름>.tracks.json 을 씁니다."""
     data = {
         "version": VERSION,
@@ -62,6 +63,8 @@ def write_tracks(merged: Path, video: tuple[Path, float] | None,
         "ended_at": ended_at,
         "mic_gain_filter": mic_gain_filter,
         "reason": reason[:500],
+        # 합친 파일에 붙일 태그(암호 컨테이너 정보 등 — 저장소 쪽 합치기가 그대로 붙임)
+        "extra_tags": dict(extra_tags or {}),
     }
     p = tracks_path(merged)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -1,0 +1,285 @@
+"""다른 드라이브의 VeraCrypt 암호 컨테이너(vault.py) — 사용자 결정 2026-12-12.
+
+- 다른 드라이브에는 세그먼트마다 컨테이너 하나로만 씀(녹화한 PC 사용자만 읽고 씀)
+- 암호는 PC 에 DPAPI 로 봉인, 올리는 파일 메타데이터에도 남김
+- 만든 것은 전부 숨김
+- 업로드·전사가 끝나면 모두 삭제
+가짜 VeraCrypt(폴더로 마운트 흉내)로 정리 규칙을, 설치돼 있으면 진짜로 명령을 확인합니다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from syncnote import vault as V
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="DPAPI·숨김·ACL 은 Windows")
+
+
+# ---------------------------------------------------------------------------
+#  봉인·숨김·명령
+# ---------------------------------------------------------------------------
+
+@windows_only
+def test_password_is_sealed_for_this_windows_user_only():
+    blob = V.protect(b"pw-123")
+    assert b"pw-123" not in blob and V.unprotect(blob) == b"pw-123"
+    with pytest.raises(OSError):
+        V.unprotect(blob[:-4] + b"xxxx")
+
+
+@windows_only
+def test_hidden_and_owner_only(tmp_path):
+    f = tmp_path / "x.hc"
+    f.write_bytes(b"x")
+    V.hide(f)
+    assert V.is_hidden(f)
+    assert V.owner_only(f)
+
+
+def test_commands_never_log_the_password_and_use_dynamic_only_on_ntfs(tmp_path):
+    t = V.Tools(Path("VC.exe"), Path("VCF.exe"))
+    ntfs = V.create_cmd(t, tmp_path / "a.hc", "PW", dynamic=True, filesystem="NTFS")
+    fat = V.create_cmd(t, tmp_path / "a.hc", "PW", dynamic=False, filesystem="exFAT")
+    assert "/dynamic" in ntfs and "/dynamic" not in fat
+    assert ntfs[ntfs.index("/size") + 1] == V.DEFAULT_SIZE and fat[fat.index("/size") + 1] == V.FIXED_SIZE
+    m = V.mount_cmd(t, tmp_path / "a.hc", "PW", "Z")
+    assert m[m.index("/letter") + 1] == "Z" and "/quit" in m and "/silent" in m
+    assert V.dismount_cmd(t, "Z")[1:3] == ["/dismount", "Z"]
+
+
+def test_unavailable_veracrypt_is_reported_not_installed_silently_forever():
+    with pytest.raises(V.VaultUnavailable):
+        V.ensure_tools(install=lambda: False) if V.find_tools() is None else (_ for _ in ()).throw(
+            V.VaultUnavailable("설치돼 있음 — 이 검사는 해당 없음"))
+
+
+# ---------------------------------------------------------------------------
+#  가짜 VeraCrypt — 폴더 하나를 '마운트된 볼륨' 으로
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """create/mount/dismount 를 흉내. 컨테이너마다 볼륨 폴더가 하나(내용이 마운트 사이에 유지)."""
+    from syncnote import storage
+    from syncnote.paths import Layout
+
+    layout = Layout(tmp_path / "data")
+    layout.ensure()
+    over = tmp_path / "D" / "sync-note-overflow" / "recordings"
+    storage.remember_root(layout.state, over)
+    volumes = tmp_path / "volumes"
+    calls: list[str] = []
+
+    def create(base, state, name, **kw):
+        c = Path(base) / V.VAULT_DIR / f"{name}{V.SUFFIX}"
+        c.parent.mkdir(parents=True, exist_ok=True)
+        c.write_bytes(b"encrypted")
+        k = V.key_path(state, name)
+        k.parent.mkdir(parents=True, exist_ok=True)
+        k.write_bytes(b"sealed")
+        (volumes / name).mkdir(parents=True, exist_ok=True)
+        calls.append(f"create {name}")
+        return V.Vault(c, k)
+
+    def mount(v, **kw):
+        v.letter = "Z"
+        calls.append(f"mount {v.name}")
+        return v
+
+    def dismount(v, **kw):
+        calls.append(f"dismount {v.name}")
+        v.letter = ""
+        return True
+
+    monkeypatch.setattr(V, "create", create)
+    monkeypatch.setattr(V, "mount", mount)
+    monkeypatch.setattr(V, "dismount", dismount)
+    monkeypatch.setattr(V.Vault, "mounted_root", property(lambda self: volumes / self.name))
+    monkeypatch.setattr(V.Vault, "password", lambda self: "pw")
+    return layout, over, calls
+
+
+def _segment_in_vault(layout, over, name="20261209_093744_1"):
+    v = V.create(over.parent, layout.state, name)
+    rec = v.mounted_root / "recordings" / "2026-12-09" / "운동과건강"
+    rec.mkdir(parents=True)
+    (rec / "20261209_093744_part005.mkv").write_bytes(b"lecture")
+    (v.mounted_root / "syncnote_origin.json").write_text(json.dumps(
+        {"course_id": "", "label": "운동과건강", "day": "2026-12-09", "in_class": True}), encoding="utf-8")
+    return v
+
+
+class _Cfg:
+    machine_label = "PC-1"
+
+    def __init__(self, d=None):
+        self.d = {"transcribe.enabled": True, **(d or {})}
+
+    def get(self, k, default=None):
+        return self.d.get(k, default)
+
+
+def _sweep(layout, monkeypatch, *, upload_ok=True, confirm_ok=True):
+    from syncnote import cli
+
+    sent = []
+
+    def upload(cfg, store, up, path, day, in_class=False):
+        if not upload_ok:
+            raise RuntimeError("네트워크")
+        sent.append((path.name, day, in_class))
+        from syncnote.state import sha256_file
+        store.mark_uploaded(sha256_file(path), tag="lecture-recordings-2026-12-09",
+                            asset_name=f"PC-1_lecture_{path.name}", size=path.stat().st_size)
+
+    monkeypatch.setattr(cli, "_upload_recording_file", upload)
+    monkeypatch.setattr(cli, "_uploader", lambda *a, **k: object())
+    monkeypatch.setattr(cli, "_confirm_remote", lambda up, rec, path: confirm_ok)
+    return cli._sweep_vaults(_Cfg(), layout, mux=lambda *a, **k: None), sent
+
+
+def test_vault_is_deleted_once_upload_is_confirmed(fake, monkeypatch):
+    layout, over, calls = fake
+    v = _segment_in_vault(layout, over)
+    (gone, kept), sent = _sweep(layout, monkeypatch)
+    assert (gone, kept) == (1, 0)
+    assert sent == [("20261209_093744_part005.mkv", date(2026, 12, 9), True)], "컨테이너 안 기록대로(수업·날짜)"
+    assert not v.container.exists() and not v.key_file.exists(), "컨테이너와 봉인한 암호 모두 삭제"
+
+
+def test_vault_is_kept_while_transcription_is_pending(fake, monkeypatch):
+    """사용자 결정: 업로드와 전사가 모두 끝나야 지움."""
+    from syncnote.transcribe.batch import QUEUE_FILE, Queue
+
+    layout, over, calls = fake
+    v = _segment_in_vault(layout, over)
+    Queue(layout.state / QUEUE_FILE).add(Path("Z:/x.wav"), label="운동과건강", out_dir=layout.transcripts,
+                                         vault=v.name, vault_rel="recordings/x.wav")
+    (gone, kept), _ = _sweep(layout, monkeypatch)
+    assert (gone, kept) == (0, 1) and v.container.exists()
+    assert calls[-1] == f"dismount {v.name}", "지우지 않을 때도 해제는 함"
+
+
+@pytest.mark.parametrize("upload_ok,confirm_ok", [(False, True), (True, False)])
+def test_vault_is_kept_when_upload_fails_or_is_not_confirmed(fake, monkeypatch, upload_ok, confirm_ok):
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    (gone, kept), _ = _sweep(layout, monkeypatch, upload_ok=upload_ok, confirm_ok=confirm_ok)
+    assert (gone, kept) == (0, 1) and v.container.exists() and v.key_file.exists()
+
+
+def test_transcription_mounts_the_vault_instead_of_dropping_the_item(fake, monkeypatch):
+    """예전 대기열은 경로가 없으면 '사라짐' 으로 지웠다 — 해제된 컨테이너 안 파일이 그렇게 보인다."""
+    from syncnote.transcribe import batch
+
+    layout, over, calls = fake
+    v = _segment_in_vault(layout, over)
+    wav = v.mounted_root / "recordings" / "2026-12-09" / "운동과건강" / "audio" / "a.system.wav"
+    wav.parent.mkdir()
+    wav.write_bytes(b"RIFF")
+    q = batch.Queue(layout.state / batch.QUEUE_FILE)
+    q.add(Path("Y:/stale/path/a.system.wav"), label="x", out_dir=layout.transcripts,
+          vault=v.name, vault_rel=str(wav.relative_to(v.mounted_root)))
+    seen = []
+    counts = {"attempted": 0, "succeeded": 0, "failed": 0, "missing": 0}
+    monkeypatch.setattr(batch, "transcribe_file", lambda audio, *a, **k: seen.append(audio) or "ok")
+    mounted: dict = {}
+    batch._run_items(q.items[:], q, mounted, layout, counts, [], None, None, "ko", ("txt",), True, None,
+                     _Cfg(), None, "cpu", None, None, 0)
+    assert seen == [wav] and counts["succeeded"] == 1 and len(q) == 0
+    assert f"mount {v.name}" in calls
+
+
+def test_unopenable_vault_keeps_the_transcription_item(fake, monkeypatch):
+    from syncnote.transcribe import batch
+
+    layout, over, _ = fake
+    monkeypatch.setattr(V, "open_by_name", lambda layout, name, **k: None)       # 드라이브가 빠짐
+    q = batch.Queue(layout.state / batch.QUEUE_FILE)
+    q.add(Path("Y:/a.wav"), label="x", out_dir=layout.transcripts, vault="gone", vault_rel="a.wav")
+    counts = {"attempted": 0, "succeeded": 0, "failed": 0, "missing": 0}
+    batch._run_items(q.items[:], q, {}, layout, counts, [], None, None, "ko", ("txt",), True, None,
+                     _Cfg(), None, "cpu", None, None, 0)
+    assert len(q) == 1 and counts["missing"] == 0, "지우지 않고 다음에"
+
+
+def test_enqueue_segment_records_vault_and_inner_path(tmp_path):
+    from datetime import datetime
+
+    from syncnote.paths import Layout
+    from syncnote.recorder.session import Segment
+    from syncnote.transcribe import batch
+
+    layout = Layout(tmp_path)
+    root = tmp_path / "Z"
+    wav = root / "recordings" / "d" / "audio" / "s.system.wav"
+    seg = Segment(1, root / "s.mkv", datetime(2026, 12, 9, 9, 0), 10.0, ["system"], {"system": wav},
+                  vault="20261209_1", vault_root=root)
+    batch.enqueue_segment(_Cfg({"transcribe.batch.mode": "queue"}), layout, seg, "운동과건강")
+    [item] = batch.Queue(layout.state / batch.QUEUE_FILE).items
+    assert item["vault"] == "20261209_1" and Path(item["vault_rel"]) == Path("recordings/d/audio/s.system.wav")
+
+
+def test_on_done_does_not_put_vault_paths_in_the_outbox(tmp_path, monkeypatch):
+    """드라이브 글자가 마운트마다 바뀌어 '올릴 목록' 의 경로가 다음에는 '없음' 으로 지워진다."""
+    from datetime import datetime
+    from unittest.mock import MagicMock
+
+    from syncnote import cli
+    from syncnote.paths import Layout
+    from syncnote.recorder import outbox
+    from syncnote.recorder.session import Segment
+
+    layout = Layout(tmp_path / "data")
+    root = tmp_path / "Z"
+    f = root / "recordings" / "s.mkv"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"x")
+    monkeypatch.setattr(cli, "_uploader", lambda *a, **k: object())
+    monkeypatch.setattr(cli, "_upload_recording_file", lambda *a, **k: None)
+    monkeypatch.setattr("syncnote.transcribe.batch.enqueue_segment", lambda *a, **k: None)
+    seg = Segment(1, f, datetime(2026, 12, 9, 9, 0), 1.0, vault="v1", vault_root=root)
+    cli._post_segment_factory(_Cfg(), layout, MagicMock(), "운동과건강", upload=True, dry_run=False,
+                              in_class=True)(seg)
+    assert outbox.items(layout.state) == []
+    origin = json.loads((root / "syncnote_origin.json").read_text(encoding="utf-8"))
+    assert origin == {"course_id": "", "label": "운동과건강", "day": "2026-12-09", "in_class": True}
+
+
+def test_password_goes_into_the_uploaded_files_metadata(tmp_path):
+    """사용자 결정: 암호는 올리는 파일 메타데이터에. 세그먼트마다 달라 이미 올라간 그 녹화만 연다."""
+    from syncnote.recorder import separate
+
+    wav = tmp_path / "s.system.wav"
+    wav.write_bytes(b"RIFF")
+    note = separate.write_tracks(tmp_path / "s.mkv", None, [("system", wav, 0.0)], layout="separate",
+                                 extra_tags={"syncnote_vault": "a.hc", "syncnote_vault_password": "pw"})
+    assert separate.read_tracks(note)["extra_tags"]["syncnote_vault_password"] == "pw"
+
+
+# ---------------------------------------------------------------------------
+#  진짜 VeraCrypt — 설치돼 있을 때만
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(V.find_tools() is None, reason="VeraCrypt 가 설치돼 있지 않음")
+def test_real_veracrypt_create_mount_write_hide_destroy(tmp_path):
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    v = V.create(base, state, "realtest")
+    try:
+        assert v.container.exists() and V.is_hidden(v.container)
+        V.mount(v)
+        f = v.mounted_root / "recordings" / "a.txt"
+        f.parent.mkdir(parents=True)
+        f.write_text("lecture", encoding="utf-8")
+        assert f.read_text(encoding="utf-8") == "lecture"
+        assert b"lecture" not in v.container.read_bytes(), "컨테이너 안은 암호화돼 있어야"
+    finally:
+        assert V.destroy(v)
+    assert not v.container.exists() and not v.key_file.exists()

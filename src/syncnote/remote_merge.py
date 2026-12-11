@@ -163,7 +163,7 @@ def merge_job(up, job: Job, names: dict[str, dict], work: Path, *, mux=None) -> 
     mux(out, video[0], video[1], inputs, layout=d.get("layout", "separate"),
         delete_video=False, delete_audio=False, meta=meta,
         segment_index=int(d.get("segment_index", 1)), ended_at=d.get("ended_at"),
-        mic_gain_filter=d.get("mic_gain_filter", ""))
+        mic_gain_filter=d.get("mic_gain_filter", ""), extra_tags=d.get("extra_tags") or None)
     return out
 
 
