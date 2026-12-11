@@ -384,3 +384,8 @@ CI 는 **Python 3.10 / 3.11 / 3.12 / 3.13 에서 전부** 돌립니다.
 2. 로그 파일 — `doctor.bat` 이 알려 주는 데이터 폴더의 `logs\syncnote.log`.
    작업 스케줄러로 돌리면 창이 안 뜨므로 **로그가 유일한 단서**입니다.
 3. [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+
+PC 앞에 없을 때는 GitHub 이슈가 단서입니다. PC 는 오류를 `incident` 이슈로 올리고,
+PC 가 **아예 조용해지면**(꺼짐·토큰 만료로 업로드와 이슈가 함께 멈춤) 저장소 쪽
+워치독(`.github/workflows/pc-watchdog.yml`)이 매일 아침 `watchdog` 이슈로 알립니다.
+알리기만 하고 아무것도 막지 않습니다. 휴강이라 오탐이면 이슈를 닫으면 됩니다.
