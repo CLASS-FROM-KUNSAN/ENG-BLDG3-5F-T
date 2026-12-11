@@ -227,6 +227,45 @@ def _park(lo: Leftover, paths: list[Path]) -> None:
                 log.warning("남은 조각을 옮기지 못했습니다(%s): %s", p.name, exc)
 
 
+def is_disk_full(exc: BaseException) -> bool:
+    """디스크가 가득 차서 실패했나 — 파일이 망가진 것과 구분해야 합니다."""
+    if getattr(exc, "errno", None) == 28:
+        return True
+    text = str(exc).lower()
+    return any(k in text for k in ("no space left", "errno 28", "disk full", "디스크가 가득",
+                                    "there is not enough space"))
+
+
+def _separate(lo: Leftover, separated, starts: dict[str, float], layout: str, meta,
+              index: int) -> list[Path]:
+    """못 합친 것을 따로 올릴 파일로: 화면 원본·WAV·tracks.json(맨 뒤). 올릴 순서대로."""
+    from .separate import write_tracks
+
+    out: list[Path] = []
+    notes: list[Path] = []
+    wavs = [(n, p, starts.get(n, 0.0)) for n, p in lo.wavs.items() if Path(p).exists()]
+    for final, video, vstart, reason in separated:
+        if not Path(video).exists() or not wavs:
+            log.error("디스크 부족으로 못 합쳤는데 원본이 다 있지 않아 조각을 그대로 둡니다: %s", final.name)
+            continue
+        dest = lo.out_dir / Path(video).name
+        try:
+            Path(video).replace(dest)
+        except OSError as exc:
+            log.error("화면 원본을 옮기지 못했습니다(작업 폴더에 둠): %s", exc)
+            continue
+        Path(final).unlink(missing_ok=True)          # 반쯤 쓰인 합친 파일 — 원본이 다 있으므로
+        out.append(dest)
+        try:
+            notes.append(write_tracks(final, (dest, vstart), wavs, layout=layout, meta=meta,
+                                      segment_index=index, reason=reason))
+        except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 원본은 올립니다
+            log.error("합치기 정보(tracks.json)를 쓰지 못했습니다: %s", exc)
+    if out:
+        out.extend(p for _n, p, _s in wavs)
+    return out + notes
+
+
 def _check_recovered(final: Path, video: bool, n_audio: int, layout: str, title: bool) -> None:
     """복구로 만든 파일도 안을 점검 — 이상하면 GitHub 이슈로만(길이는 녹화 시간을 몰라 안 봄)."""
     from .media_check import Expect, check_and_report, expected_audio_tracks
@@ -285,6 +324,8 @@ def finalize(lo: Leftover, cfg, *, mux=None, ffmpeg_ok: bool | None = None) -> R
         return rec
 
     targets = lo.videos or [(None, "")]
+    separated: list[tuple[Path, Path, float, str]] = []     # (만들 파일, 화면 원본, 화면 시작, 이유)
+    kept_videos: list[Path] = []                            # 소리만 살렸어도 화면 원본은 올림
     for video, sfx in targets:
         final = lo.out_dir / f"{lo.stem}{sfx}.{container}"
         try:
@@ -298,20 +339,31 @@ def finalize(lo: Leftover, cfg, *, mux=None, ffmpeg_ok: bool | None = None) -> R
             if video is None or not inputs:
                 rec.notes.append(f"합치기 실패{what}: {_last_line(exc)}")
                 continue
+            if is_disk_full(exc):
+                # 디스크가 모자라 못 합친 것 — 화면이 망가진 게 아닙니다. 예전에는 '망가짐' 으로 보고
+                # 멀쩡한 화면을 leftover 로 치우고 소리만 올렸습니다(실측 재현). 원본을 따로 올리고
+                # 저장소 쪽(merge-tracks)이 합칩니다 — 녹화 중 합치기 실패와 같은 길(separate.py).
+                rec.notes.append(f"디스크 부족으로 못 합쳐{what} 원본을 따로 올립니다: {_last_line(exc)}")
+                separated.append((final, video, vstarts.get(sfx, 0.0), str(exc)))
+                continue
             rec.notes.append(f"화면 파일{what}이 망가져 소리만으로 만들었습니다: {_last_line(exc)}")
         try:                                       # 화면이 망가졌으면 소리라도 살림
             mux(final, None, 0.0, inputs, layout=layout, delete_video=False,
                 delete_audio=False, meta=meta, segment_index=index)
             rec.finals.append(final)
             rec.audio_only = True
+            kept_videos.append(video)
         except Exception as exc:
             rec.notes.append(f"소리만으로도 합치기 실패: {_last_line(exc)}")
+            if is_disk_full(exc):
+                separated.append((final, video, vstarts.get(sfx, 0.0), str(exc)))
 
-    if rec.finals:
+    if rec.finals or separated:
         from .remux import pending_path
         for f in rec.finals:                       # 예전에 ffmpeg 가 없어 미뤄 둔 것 — 이제 필요 없음
             pending_path(f).unlink(missing_ok=True)
-        keep_wav = bool(cfg.get("transcribe.enabled", True))
+        # 따로 올릴 것이 있으면 WAV 는 소리의 유일한 기록 — 전사 설정과 상관없이 남깁니다.
+        keep_wav = bool(cfg.get("transcribe.enabled", True)) or bool(separated)
         moved: dict[str, Path] = {}
         audio_dir = lo.out_dir / "audio"
         for name, p in lo.wavs.items():
@@ -327,8 +379,18 @@ def finalize(lo: Leftover, cfg, *, mux=None, ffmpeg_ok: bool | None = None) -> R
             else:
                 p.unlink(missing_ok=True)
         lo.wavs = moved
+        rec.finals.extend(_separate(lo, separated, starts, layout, meta, index))
+        # 화면이 망가져 소리만 살린 경우에도 화면 원본은 치우지 않고 올립니다 — 일부라도
+        # 쓸 수 있을지 사람이 판단할 수 있게(예전에는 leftover 에 남아 아무도 올리지 않음).
+        for v in kept_videos:
+            dest = lo.out_dir / Path(v).name
+            try:
+                Path(v).replace(dest)
+                rec.finals.append(dest)
+            except OSError as exc:
+                log.warning("화면 원본을 옮기지 못했습니다(%s): %s", Path(v).name, exc)
         clear_journal(lo.work, lo.stem)
-        _park(lo, [p for p, _ in lo.videos])        # 망가져서 못 쓴 화면 조각
+        _park(lo, [p for p, _ in lo.videos])        # 남은 것(옮기지 못한 조각)만
         for log_file in lo.work.glob(f"{lo.stem}*.ffmpeg.log"):
             _park(lo, [log_file])
     try:
