@@ -23,7 +23,8 @@
     될 수 있습니다. 이슈를 닫으면 되고, 다음 흔적이 생기면 저절로 닫힙니다.
   - 한 번도 incident 를 올린 적 없고 WATCHDOG_MACHINES 에도 없는 PC 는 모릅니다.
 
-실행: python -m syncnote.watchdog  (환경변수 GITHUB_TOKEN, GITHUB_REPOSITORY)
+실행: python -m syncnote.watchdog  (환경변수 GITHUB_TOKEN. 볼 저장소는 config 의 [github] —
+      repo_target.py. 워크플로가 도는 저장소와 다르면 그 저장소에 권한 있는 토큰이 필요)
 """
 
 from __future__ import annotations
@@ -293,10 +294,16 @@ def apply(gh: GitHub, action: Action, *, dry_run: bool) -> str:
 
 
 def main() -> int:
+    from . import repo_target
+
     token = os.environ.get("GITHUB_TOKEN", "")
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    if not token or not repo:
-        print("GITHUB_TOKEN 과 GITHUB_REPOSITORY 가 필요합니다.", file=sys.stderr)
+    if not token:
+        print("GITHUB_TOKEN 이 필요합니다.", file=sys.stderr)
+        return 2
+    try:
+        repo = repo_target.slug()                 # config 의 [github] — 사용자 결정
+    except (OSError, ValueError) as exc:
+        print(f"볼 저장소를 정하지 못했습니다: {exc}", file=sys.stderr)
         return 2
     threshold = max(1, int(os.environ.get("WATCHDOG_SILENT_WEEKDAYS") or 2))
     dry_run = (os.environ.get("WATCHDOG_DRY_RUN") or "").lower() in {"1", "true", "yes"}
