@@ -1518,6 +1518,44 @@ def _split_manifest_name(asset_name: str) -> str | None:
     return None
 
 
+def _confirm_remote(up, rec: dict, path: Path) -> bool:
+    """릴리스에 이 파일이 '정말' 있나 — 이름·크기에 더해 GitHub 의 SHA-256(digest)까지.
+
+    크기만 보면 크기가 같은 다른 내용을 못 잡습니다. GitHub 는 에셋마다 sha256 을 주고(실측:
+    로컬 sha256 과 정확히 일치), 주지 않는 옛 에셋은 크기로만 봅니다. 나눠 올린 큰 파일은
+    매니페스트를 받아 원본 해시와 조각마다의 해시·크기를 맞춥니다.
+    """
+    from .release import digest_of
+
+    local_sha = str(rec.get("sha256") or "")
+    asset = up.find_asset(rec["tag"], rec["asset"])
+    if asset is None:
+        return False
+    manifest_name = _split_manifest_name(str(rec["asset"]))
+    if manifest_name is None:
+        if int(asset.get("size", -1)) != path.stat().st_size:
+            return False
+        got = digest_of(asset)
+        return not (got and local_sha) or got == local_sha
+    # 나눠 올린 큰 파일: 매니페스트(마지막 업로드)까지 있어야 완료
+    man_asset = up.find_asset(rec["tag"], manifest_name)
+    if man_asset is None:
+        return False
+    manifest = json.loads(up.download_asset(man_asset))
+    if local_sha and manifest.get("sha256") != local_sha:
+        return False
+    if int(manifest.get("original_size", -1)) != path.stat().st_size:
+        return False
+    for part in manifest.get("parts", []):
+        pa = up.find_asset(rec["tag"], part["name"])
+        if pa is None or int(pa.get("size", -1)) != int(part["size"]):
+            return False
+        got = digest_of(pa)
+        if got and got != part["sha256"]:
+            return False
+    return True
+
+
 def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
     """녹화 지킴이가 쓰는 실제 동작들(복구·검사·업로드·릴리스 확인)."""
     from .recorder import guard as G
@@ -1587,14 +1625,8 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
         if up is None or dry_run or not rec.get("tag") or not rec.get("asset"):
             return None
         try:
-            asset = up.find_asset(rec["tag"], rec["asset"])
-            if asset is None:
-                return False
-            manifest = _split_manifest_name(str(rec["asset"]))
-            if manifest is not None:        # 나눠 올린 큰 파일: 매니페스트(마지막 업로드)까지 있어야 완료
-                return up.find_asset(rec["tag"], manifest) is not None
-            return int(asset.get("size", -1)) == Path(path).stat().st_size
-        except ReleaseError as exc:
+            return _confirm_remote(up, rec, Path(path))
+        except (ReleaseError, ValueError) as exc:
             log.info("릴리스 확인 실패(나중에 다시): %s", exc)
             return None
 

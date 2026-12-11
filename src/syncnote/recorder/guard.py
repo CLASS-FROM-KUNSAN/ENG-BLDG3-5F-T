@@ -291,6 +291,8 @@ class Guard:
                 self._advance(e, CONFIRMED)
                 return
             rec = self.h.record(e.digest) or {"tag": e.tag, "asset": e.asset, "size": e.size}
+            # 릴리스 쪽 SHA-256(digest)과 맞춰 보도록 로컬 해시를 함께 넘깁니다.
+            rec = {**rec, "sha256": e.digest or self.h.digest(f)}
             try:
                 ok = self.h.remote(f, rec)
             except Exception as exc:
@@ -305,9 +307,9 @@ class Guard:
             # 롤백: 기록을 지우고 '검사 통과' 로 되돌려 다시 올림
             self.h.forget(e.digest)
             e.state = e.stage = VERIFIED
-            e.note(f"릴리스({e.tag})에 {e.asset} 가 없거나 크기가 다름 → 다시 올림", now)
-            log.warning("녹화 지킴이: %s 가 릴리스에 없거나 크기가 다릅니다 — 다시 올립니다", f.name)
-            self._fail(e, "릴리스에 없거나 크기가 다름")
+            e.note(f"릴리스({e.tag})에 {e.asset} 가 없거나 크기·내용(SHA-256)이 다름 → 다시 올림", now)
+            log.warning("녹화 지킴이: %s 가 릴리스에 없거나 크기·내용이 다릅니다 — 다시 올립니다", f.name)
+            self._fail(e, "릴리스에 없거나 크기·내용이 다름")
 
     def _check(self, f: Path, e: Entry, now: float) -> bool:
         """검사하고 필요하면 다시 만듭니다. 올려도 되면 True.
