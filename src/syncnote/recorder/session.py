@@ -580,8 +580,9 @@ class RecordingSession:
                 self._video_quick_deaths = 0
             self._video_died = False
             seg_t0 = time.time()
+            seg_dir = self._segment_dir(out_dir)
             try:
-                segment = self._record_segment(index, out_dir, this_len, container,
+                segment = self._record_segment(index, seg_dir, this_len, container,
                                                video_this, audio_on, result)
                 fails = 0
             except Exception as exc:
@@ -638,6 +639,22 @@ class RecordingSession:
             log.warning("녹화 일지 내용을 만들지 못했습니다(녹화는 계속): %s", exc)
             return
         write_journal(work, stem, data)
+
+    # -- C: 가 모자라면 다음 세그먼트는 다른 드라이브에 ---------------------
+    def _segment_dir(self, out_dir: Path) -> Path:
+        from .. import storage
+
+        try:
+            s = storage.Settings.from_config(self.cfg)
+            target = storage.segment_dir(out_dir, self.layout.recordings, self.layout.state, s)
+        except Exception as exc:  # noqa: BLE001 — 공간을 못 보면 예전처럼 원래 자리에
+            log.debug("녹화 드라이브 고르기 생략: %s", exc)
+            return out_dir
+        if target != out_dir and getattr(self, "_overflow_noted", None) != target:
+            self._overflow_noted = target
+            log.warning("녹화 드라이브 공간이 모자라 이 세그먼트부터 다른 드라이브에 씁니다: %s", target,
+                        extra={"incident": "SYS.DISK.OVERFLOW"})
+        return target
 
     # -- 합친 파일 안 점검(이상하면 GitHub 이슈로만) ----------------------
     def _check_final(self, final: Path, video_path, video_started: float, mux_inputs,
@@ -877,6 +894,15 @@ class RecordingSession:
             stopped_video_paths = [(None, sfx) for _, sfx in video_paths]
 
         self._handle_audio_track_errors(audio_results, result)
+
+        # 합치기 전에: 디스크가 위험 수위면 비상 공간을 풀어 이번 합치기·업로드가 끝나게(storage.py).
+        try:
+            from .. import storage
+            need = sum(Path(t.path).stat().st_size for t in audio_results if Path(t.path).exists())
+            need += sum(Path(v).stat().st_size for v, _s in stopped_video_paths if v and Path(v).exists())
+            storage.release_reserve_if_low(self.layout.state, out_dir, need=need // 4)
+        except Exception as exc:  # noqa: BLE001 — 비상 공간 처리가 녹화를 막지 않음
+            log.debug("비상 공간 확인 생략: %s", exc)
 
         # --- 합치기: 모니터마다 독립 파일 ---
         mux_inputs = [
