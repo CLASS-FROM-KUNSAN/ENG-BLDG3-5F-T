@@ -27,29 +27,29 @@ def iso(dt: datetime) -> str:
 # ---------------------------------------------------------------------------
 
 def test_machines_come_from_pc_labels_and_extra():
-    labels = ["incident", "pc:Gym-W-Hall-2F", "sev:critical", "pc:", "pc:HUM-3F"]
-    assert wd.machines_from_labels(labels, " NEW-PC , ") == ["Gym-W-Hall-2F", "HUM-3F", "NEW-PC"]
+    labels = ["incident", "pc:PC-1", "sev:critical", "pc:", "pc:PC-2"]
+    assert wd.machines_from_labels(labels, " NEW-PC , ") == ["NEW-PC", "PC-1", "PC-2"]
 
 
 def test_assets_are_matched_by_the_same_prefix_the_pc_uses():
     """PC 는 release.machine_prefix 로 이름을 붙인다 — 같은 함수로 맞춰야 한국어 이름도 맞는다."""
     releases = [
         {"tag_name": "recordings-2026-12-09", "assets": [
-            {"name": "Gym-W-Hall-2F_recording_x.mkv", "created_at": "2026-12-09T06:37:56Z"},
-            {"name": "HUM-3F_recording_y.mkv", "created_at": "2026-12-10T01:00:00Z"},
+            {"name": "PC-1_recording_x.mkv", "created_at": "2026-12-09T06:37:56Z"},
+            {"name": "PC-2_recording_y.mkv", "created_at": "2026-12-10T01:00:00Z"},
         ]},
         {"tag_name": "eclass-2026-12-11", "assets": [
             {"name": "actions_INDEX.md", "created_at": "2026-12-11T04:00:00Z"},  # Actions 가 올린 것
         ]},
         {"tag_name": "recordings-2026-12-01", "assets": [
-            {"name": machine_prefix("공학관-401호") + "lecture.mkv", "created_at": "2026-12-01T00:00:00Z"},
+            {"name": machine_prefix("가동-101호") + "lecture.mkv", "created_at": "2026-12-01T00:00:00Z"},
         ]},
     ]
-    seen = wd.last_seen_from_assets(["Gym-W-Hall-2F", "공학관-401호", "과학관-401호"], releases)
-    assert iso(seen["Gym-W-Hall-2F"].at) == "2026-12-09T06:37:56Z"
-    assert "recordings-2026-12-09" in seen["Gym-W-Hall-2F"].what
-    assert seen["공학관-401호"].at is not None
-    assert seen["과학관-401호"].at is None, "글자가 깎여 같은 '-401' 이 되면 안 된다"
+    seen = wd.last_seen_from_assets(["PC-1", "가동-101호", "나동-101호"], releases)
+    assert iso(seen["PC-1"].at) == "2026-12-09T06:37:56Z"
+    assert "recordings-2026-12-09" in seen["PC-1"].what
+    assert seen["가동-101호"].at is not None
+    assert seen["나동-101호"].at is None, "글자가 깎여 같은 '-101' 이 되면 안 된다"
 
 
 def test_only_pc_filed_incident_issues_count():
@@ -227,3 +227,29 @@ def test_workflow_runs_the_module_with_least_privilege():
     assert "contents: write" not in text, "릴리스·코드를 바꿀 권한이 필요 없다"
     assert "secrets.GITHUB_TOKEN" in text, "PC 토큰이 아니라 저장소 자체 토큰으로 돌아야 한다"
     assert "PYTHONPATH: src" in text
+
+
+# ---------------------------------------------------------------------------
+#  PC·강의실 이름을 코드에 박지 않는다 — 다른 강의실 저장소로 복사해도 그대로 돌아야 한다
+# ---------------------------------------------------------------------------
+
+def test_watchdog_learns_pcs_only_from_the_repository():
+    """PC 목록은 pc:* 라벨·저장소 변수에서만 — 소스에 PC 이름 문자열이 없어야 한다."""
+    import re
+
+    src = (ROOT / "src/syncnote/watchdog.py").read_text(encoding="utf-8")
+    assert not re.search(r"""["']pc:[^"'{]""", src), "pc:<이름> 을 소스에 적지 말 것"
+    wf = (ROOT / ".github/workflows/pc-watchdog.yml").read_text(encoding="utf-8")
+    assert "WATCHDOG_MACHINES: ${{ vars.WATCHDOG_MACHINES }}" in wf
+
+
+def test_workflows_do_not_hardcode_the_upload_repository():
+    """워크플로가 만드는 config 의 [github] owner/repo 는 실행 중인 저장소에서 와야 한다."""
+    import re
+
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        text = wf.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            m = re.match(r"""\s*(owner|repo)\s*=\s*["']([^"']*)["']""", line)
+            if m:
+                assert m.group(2).startswith("@") or "${" in m.group(2), f"{wf.name}: {line.strip()}"
