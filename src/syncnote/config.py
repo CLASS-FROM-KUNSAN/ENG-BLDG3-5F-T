@@ -399,6 +399,10 @@ DEFAULTS: dict[str, Any] = {
             # 무음 뒤에 이전 문장을 문맥으로 넘기면 반복·환각이 누적된다.
             # cleanup.py 가 그 반복을 사후에 걸러 왔는데, 그 원인이 이 설정이다.
             "condition_on_previous_text": False,
+            # faster-whisper 내부 '무음 건너뛰기' 기준. 1.0 = 끔(기본).
+            # 건너뛴 구간은 cleanup·review.json 을 거치지 않고 흔적 없이 사라진다.
+            # 실제 42분 강의에서 0.6(faster-whisper 기본)이 강의 30초 창 5개를 지웠다.
+            "no_speech_threshold": 1.0,
             # 강의 용어 힌트. 긴 문장이 아니라 용어·표기 규칙만 짧게.
             "initial_prompt": "",
             # 한 줄에 한 용어. 적어 두면 initial_prompt 를 자동으로 만든다.
@@ -911,7 +915,8 @@ def problems(cfg: Config) -> list[str]:
     for key in ("min_silence_ms", "speech_pad_ms", "min_speech_ms", "reset_s"):
         _positive(cfg, f"transcribe.vad.{key}", errors, allow_zero=True)
     # 0~1 비율 — 벗어나면 VAD 가 전부 음성 또는 전부 무음으로 판정해 조용히 망가집니다.
-    for key in ("transcribe.vad.threshold", "transcribe.cleanup.short_segment_no_speech"):
+    for key in ("transcribe.vad.threshold", "transcribe.cleanup.short_segment_no_speech",
+                "transcribe.decode.no_speech_threshold"):
         ratio = cfg.get(key)
         if isinstance(ratio, (int, float)) and not 0.0 <= float(ratio) <= 1.0:
             errors.append(f"{key} 는 0 과 1 사이여야 합니다 (현재: {ratio!r})")

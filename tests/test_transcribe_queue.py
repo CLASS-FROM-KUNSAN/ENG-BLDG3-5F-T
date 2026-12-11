@@ -557,3 +557,35 @@ def test_transcribe_file_leaves_vad_alone_when_the_filter_is_off(tmp_path, monke
                     model=_Model([_Seg(0, 3, "정상 문장")]),
                     output_formats=("txt",), vad_filter=False)
     assert seen == []
+
+
+def test_whisper_internal_silence_skip_is_off_by_default(tmp_path):
+    """faster-whisper 가 '무음' 으로 건너뛴 구간은 cleanup·review.json 을 거치지 않고
+    흔적 없이 사라진다. 실제 42분 강의에서 기본 0.6 이 강의 30초 창 5개를 지웠다.
+    기본은 끔(1.0) 이어야 버린 것이 모두 review.json 에 남는다."""
+    from syncnote.transcribe.batch import DecodeOptions, transcribe_file
+    from syncnote.transcribe.engine import EngineSpec
+
+    assert DecodeOptions().no_speech_threshold == 1.0
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"\0" * 100)
+    model = _Model([_Seg(0, 3, "정상 문장")])
+    transcribe_file(audio, tmp_path / "out", spec=EngineSpec(), model=model,
+                    output_formats=("txt",))
+    assert model.kwargs["no_speech_threshold"] == 1.0
+
+    model = _Model([_Seg(0, 3, "정상 문장")])
+    transcribe_file(audio, tmp_path / "out2", spec=EngineSpec(), model=model,
+                    output_formats=("txt",), decode=DecodeOptions(no_speech_threshold=0.6))
+    assert model.kwargs["no_speech_threshold"] == 0.6
+
+
+def test_no_speech_threshold_must_be_a_ratio(tmp_path):
+    from syncnote import config as cfgmod
+
+    assert cfgmod.DEFAULTS["transcribe"]["decode"]["no_speech_threshold"] == 1.0
+    path = tmp_path / "c.toml"
+    path.write_text('[transcribe.decode]\nno_speech_threshold = 1.5\n', encoding="utf-8")
+    with pytest.raises(cfgmod.ConfigError) as exc:
+        cfgmod.load(path)
+    assert "transcribe.decode.no_speech_threshold" in str(exc.value)

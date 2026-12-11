@@ -147,6 +147,11 @@ class DecodeOptions:
     temperature: float | tuple[float, ...] = TEMPERATURE_LADDER
     condition_on_previous_text: bool = False
     initial_prompt: str = ""
+    # faster-whisper 가 '무음' 이라 보고 구간을 통째로 건너뛰는 기준. 1.0 = 끔.
+    # 건너뛴 구간은 cleanup 을 거치지 않아 review.json 에도 남지 않는다 — 실제 강의
+    # (2026-12-11, 42분) 에서 기본 0.6 이 강의 30초 창 5개를 흔적 없이 지웠다.
+    # 끄면 그 판단을 cleanup 이 하고, 버린 것은 review.json 에 남는다.
+    no_speech_threshold: float = 1.0
 
     @classmethod
     def from_config(cls, cfg) -> DecodeOptions:
@@ -163,6 +168,7 @@ class DecodeOptions:
                 str(cfg.get("transcribe.decode.initial_prompt", "") or ""),
                 str(cfg.get("transcribe.decode.term_file", "") or ""),
             ),
+            no_speech_threshold=float(cfg.get("transcribe.decode.no_speech_threshold", 1.0)),
         )
 
     def as_meta(self) -> dict[str, Any]:
@@ -173,6 +179,7 @@ class DecodeOptions:
                             if isinstance(self.temperature, tuple) else self.temperature),
             "condition_on_previous_text": self.condition_on_previous_text,
             "initial_prompt_chars": len(self.initial_prompt),
+            "no_speech_threshold": self.no_speech_threshold,
         }
 
 
@@ -296,6 +303,7 @@ def transcribe_file(
         word_timestamps="json" in output_formats,
         condition_on_previous_text=decode.condition_on_previous_text,
         initial_prompt=decode.initial_prompt or None,
+        no_speech_threshold=decode.no_speech_threshold,
     )
 
     cleaner = cleaner or Cleaner()
