@@ -521,3 +521,39 @@ def test_detected_language_lands_in_meta(tmp_path):
     meta = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["meta"]
     assert meta["language"] == "ko"
     assert meta["language_candidates"] == ["ko", "en"]
+
+
+# VAD 상태 주기 초기화 — 실제 강의에서 41분 중 41분을 버린 결함(vadreset.py)
+def test_transcribe_file_installs_reset_and_records_it(tmp_path, monkeypatch):
+    import json
+
+    from syncnote.transcribe import vadreset
+    from syncnote.transcribe.batch import VadOptions, transcribe_file
+    from syncnote.transcribe.engine import EngineSpec
+
+    seen: list[float] = []
+    monkeypatch.setattr(vadreset, "install", lambda s: seen.append(s) or True)
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"\0" * 100)
+    model = _Model([_Seg(0, 3, "정상 문장")])
+    transcribe_file(audio, tmp_path / "out", spec=EngineSpec(), model=model,
+                    output_formats=("txt", "json"), vad=VadOptions(reset_s=20))
+    assert seen == [20]
+    assert "reset_s" not in model.kwargs["vad_parameters"], "faster-whisper 가 모르는 키"
+    meta = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert meta["meta"]["vad"]["state_reset_s"] == 20
+
+
+def test_transcribe_file_leaves_vad_alone_when_the_filter_is_off(tmp_path, monkeypatch):
+    from syncnote.transcribe import vadreset
+    from syncnote.transcribe.batch import transcribe_file
+    from syncnote.transcribe.engine import EngineSpec
+
+    seen: list[float] = []
+    monkeypatch.setattr(vadreset, "install", lambda s: seen.append(s) or True)
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"\0" * 100)
+    transcribe_file(audio, tmp_path / "out", spec=EngineSpec(),
+                    model=_Model([_Seg(0, 3, "정상 문장")]),
+                    output_formats=("txt",), vad_filter=False)
+    assert seen == []

@@ -47,6 +47,7 @@
 |---|---|
 | VAD 로 무음을 전사기에 넘기지 않기 | `transcribe.batch.vad_filter` + [transcribe/batch.py](../../src/syncnote/transcribe/batch.py) `VadOptions` |
 | VAD 앞뒤 패딩·최소 음성 길이 조정 | `[transcribe.vad]` — `speech_pad_ms`, `min_speech_ms`, `threshold` |
+| 긴 녹음에서 VAD 상태 고정 방지(실측 결함) | `[transcribe.vad] reset_s` + [transcribe/vadreset.py](../../src/syncnote/transcribe/vadreset.py) — [02-vad.md §3.1](02-vad.md#31-긴-녹음에서-vad-가-말소리-없음-에-고정되는-결함) |
 | beam 1 (환각률 최저 보고) | `transcribe.decode.beam_size` |
 | 무음 뒤 이전 문맥 끊기 | `transcribe.decode.condition_on_previous_text = false` |
 | 결정적 디코딩으로 시작 | `transcribe.decode.temperature` 사다리의 첫 값 0 |
