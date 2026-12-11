@@ -55,7 +55,7 @@ class Queue:
         self.path.write_text(json.dumps(self.items, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def add(self, audio: Path, *, label: str, out_dir: Path, track: str = "system",
-            language: str | None = None) -> None:
+            language: str | None = None, vault: str = "", vault_rel: str = "") -> None:
         entry = {
             "audio": str(audio),
             "label": label,
@@ -64,6 +64,10 @@ class Queue:
             "language": language,
             "queued_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
+        if vault:
+            # 다른 드라이브의 암호 컨테이너 안(vault.py). 드라이브 글자는 마운트할 때마다
+            # 바뀌므로 '컨테이너 이름 + 안쪽 경로' 로 다시 찾습니다.
+            entry["vault"], entry["vault_rel"] = vault, vault_rel
         if any(i["audio"] == entry["audio"] for i in self.items):
             return
         self.items.append(entry)
@@ -453,8 +457,41 @@ def run_queue(cfg, layout: Layout, *, limit: int = 0,
 
     model = spec.load()
 
+    mounted: dict = {}                   # 이번 실행에서 연 암호 컨테이너 — 끝나면 모두 해제
+    try:
+        return _run_items(items, queue, mounted, layout, counts, results, spec, language,
+                          default_language, output_formats, vad, model, cfg, perf, device,
+                          decode_opts, vad_opts, review_max)
+    finally:
+        from .. import vault as _vault
+        for v in mounted.values():
+            if v is not None:
+                _vault.dismount(v)
+
+
+def _vault_audio(item: dict, mounted: dict, layout: Layout) -> Path | None:
+    """암호 컨테이너 안의 오디오면 열어서 지금 경로를 돌려줍니다. 못 열면 None(대기열에 남김)."""
+    from .. import vault as _vault
+
+    name = item["vault"]
+    if name not in mounted:
+        mounted[name] = _vault.open_by_name(layout, name)
+    v = mounted[name]
+    return (v.mounted_root / item.get("vault_rel", "")) if v is not None else None
+
+
+def _run_items(items, queue, mounted, layout, counts, results, spec, language, default_language,
+               output_formats, vad, model, cfg, perf, device, decode_opts, vad_opts, review_max):
     for item in items:
         audio = Path(item["audio"])
+        if item.get("vault") and not audio.exists():
+            opened = _vault_audio(item, mounted, layout)
+            if opened is None:
+                # 컨테이너를 지금 못 엶(드라이브가 빠짐 등) — 지우지 않고 다음에. 예전 방식대로
+                # '파일이 사라짐' 으로 지우면 그 수업 전사가 조용히 빠집니다.
+                log.info("암호 컨테이너를 열 수 없어 다음에 전사합니다: %s", item["vault"])
+                continue
+            audio = opened
         if not audio.exists():
             log.warning("파일이 사라져 대기열에서 제거합니다: %s", audio)
             queue.remove(item["audio"])
@@ -504,9 +541,17 @@ def enqueue_segment(cfg, layout: Layout, segment, label: str,
 
     out_dir = layout.transcript_dir(segment.started_at, course, label)
     queue = Queue(layout.state / QUEUE_FILE)
+    vault_name = str(getattr(segment, "vault", "") or "")
+    vault_root = getattr(segment, "vault_root", None)
     for name, path in targets:
+        rel = ""
+        if vault_name and vault_root is not None:
+            try:
+                rel = str(Path(path).relative_to(vault_root))
+            except ValueError:
+                rel = ""
         queue.add(Path(path), label=label, out_dir=out_dir, track=name,
-                  language=language)
+                  language=language, vault=vault_name if rel else "", vault_rel=rel)
 
     if str(cfg.get("transcribe.batch.mode", "queue")) == "immediate":
         log.info("즉시 전사 모드입니다.")

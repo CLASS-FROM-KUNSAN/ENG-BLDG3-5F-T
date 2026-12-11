@@ -1001,7 +1001,14 @@ def _post_segment_factory(cfg, layout: Layout, store: Store, label: str, *,
         if not files:
             return
         day = segment.started_at.date()
-        if not dry_run:
+        in_vault = bool(getattr(segment, "vault", ""))
+        if in_vault:
+            # 암호 컨테이너 안(vault.py): 드라이브 글자가 마운트마다 바뀌어 '올릴 목록'(경로)에
+            # 적지 않습니다. 대신 컨테이너 안에 어디로 올릴지를 남기고, 지킴이의 컨테이너 정리가
+            # 열어서 다시 올립니다.
+            _write_vault_origin(segment.vault_root, course_id=course_id, label=label,
+                                day=day.isoformat(), in_class=in_class)
+        if not dry_run and not in_vault:
             for p in files:
                 outbox.add(layout.state, p, course_id=course_id, label=label,
                            day=day.isoformat(), in_class=in_class)
@@ -1693,7 +1700,8 @@ def cmd_record_guard(args) -> int:
             if s.skipped:
                 log.info("녹화 지킴이: 쉼 — %s", s.skipped)
             elif cfg.get("github.enabled") and not args.dry_run:
-                for name, sweep in (("전사 결과", _drain_transcripts), ("Alfred", _sweep_alfred)):
+                for name, sweep in (("전사 결과", _drain_transcripts), ("Alfred", _sweep_alfred),
+                                    ("암호 컨테이너", _sweep_vaults)):
                     try:
                         sweep(cfg, layout)                 # 녹화 폴더 밖의 고아도 같은 주기로
                     except Exception:  # noqa: BLE001 — 지킴이는 멈추지 않음
@@ -1904,6 +1912,87 @@ def cmd_transcribe_queue(args) -> int:
             _actions_error("전사 결과 업로드 실패", detail)
             return 1
     return 0
+
+
+VAULT_ORIGIN = "syncnote_origin.json"
+
+
+def _write_vault_origin(root: Path | None, **origin) -> None:
+    if root is None:
+        return
+    try:
+        (Path(root) / VAULT_ORIGIN).write_text(json.dumps(origin, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        log.warning("암호 컨테이너에 올릴 곳을 적지 못했습니다(경로로 추정): %s", exc)
+
+
+def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
+    """다른 드라이브의 암호 컨테이너 정리(vault.py). (지움, 남김).
+
+    컨테이너마다: 열고 → 꺼진 녹화 조각 복구 → 안의 파일을 순서대로 올림(tracks.json 맨 뒤)
+    → GitHub 해시까지 확인. 다 올라갔고 전사 대기열에도 남은 것이 없으면 해제하고 지웁니다
+    (사용자 결정: 업로드·전사가 끝나면 모두 삭제). 아니면 해제만 하고 다음 주기에 다시.
+    녹화 중에는 지킴이가 쉬므로 이것도 돌지 않습니다.
+    """
+    from . import vault as V
+    from .recorder import guard as G
+    from .recorder import recover
+    from .state import sha256_file
+    from .transcribe.batch import QUEUE_FILE, Queue
+
+    pend = V.pending(V.bases(layout), layout.state)
+    if not pend:
+        return 0, 0
+    waiting = {i.get("vault") for i in Queue(layout.state / QUEUE_FILE).items if i.get("vault")}
+    store = _store(layout, "recordings")
+    gone = kept = 0
+    for v in pend:
+        try:
+            V.mount(v)
+        except Exception as exc:  # noqa: BLE001 — 드라이브가 빠졌거나 열 수 없음: 다음에
+            log.info("암호 컨테이너를 지금 열 수 없습니다(%s): %s", v.name, exc)
+            kept += 1
+            continue
+        all_up = False
+        try:
+            root = v.mounted_root / "recordings"
+            recover.recover_all(root, cfg, mux=mux)
+            try:
+                origin = json.loads((v.mounted_root / VAULT_ORIGIN).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                origin = {}
+            all_up = True
+            for t in G.tracked_files(root):                 # tracks.json 은 맨 뒤
+                path = t.path
+                course_id, label, day = _file_origin(layout, path)
+                course_id = str(origin.get("course_id") or course_id)
+                label = str(origin.get("label") or label)
+                try:
+                    day = datetime.strptime(str(origin.get("day")), "%Y-%m-%d").date()
+                except ValueError:
+                    pass
+                course = _resolve_course(cfg, course_id=course_id, label=label,
+                                         when=datetime.combine(day, datetime.min.time()))
+                up = _uploader(cfg, course=course, what=path.name)
+                if up is None:
+                    all_up = False
+                    break
+                _upload_recording_file(cfg, store, up, path, day, bool(origin.get("in_class")))
+                digest = sha256_file(path)
+                rec = store.data.get("uploaded", {}).get(digest) or {}
+                if not rec or not _confirm_remote(up, {**rec, "sha256": digest}, path):
+                    all_up = False
+                    break
+        except Exception as exc:  # noqa: BLE001 — 하나가 실패해도 지우지 않고 다음에
+            log.warning("암호 컨테이너 정리 중 실패(지우지 않음): %s — %s", v.name, exc)
+            all_up = False
+        if all_up and v.name not in waiting and V.destroy(v):
+            log.info("암호 컨테이너를 지웠습니다(업로드·전사 끝): %s", v.name)
+            gone += 1
+            continue
+        V.dismount(v)
+        kept += 1
+    return gone, kept
 
 
 def _rel_to_any(path: Path, roots) -> Path:
