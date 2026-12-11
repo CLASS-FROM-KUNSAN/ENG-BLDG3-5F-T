@@ -1492,7 +1492,11 @@ def _file_origin(layout: Layout, path: Path) -> tuple[str, str, object]:
     from .recorder import outbox
 
     item = next((i for i in outbox.items(layout.state) if Path(i["path"]) == Path(path)), None)
-    label = str((item or {}).get("label") or Path(path).parent.name)
+    # audio/(따로 올리는 WAV)·.work/leftover/(치워 둔 원본) 안의 파일은 그 위 세션 폴더가 라벨입니다.
+    folder = Path(path).parent
+    while folder.name in ("audio", "leftover", ".work") and folder.parent != folder:
+        folder = folder.parent
+    label = str((item or {}).get("label") or folder.name)
     course_id = str((item or {}).get("course_id") or "")
     day = None
     try:

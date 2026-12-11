@@ -95,6 +95,72 @@ def is_held(path: Path) -> bool:
     return held_path(path).exists()
 
 
+TERMINAL_DIR = "terminal"
+AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".m4a", ".opus")
+BAD_MARK = ".bad-"
+# 지킴이가 모으는 파일 종류
+MEDIA_KIND = "media"          # 합친 녹화(.mkv/.mp4) — 검사·다시 만들기까지
+TRACK_KIND = "track"          # 합치기 실패로 따로 올리는 원본(tracks.json 에 적힌 화면·WAV)
+NOTE_KIND = "note"            # tracks.json — 적힌 파일이 다 올라간 뒤에만
+TERMINAL_KIND = "terminal"    # 터미널 녹음
+BAD_KIND = "bad"              # 치워 둔 원본(.work/leftover) — 검사 없이 보존용으로
+
+
+@dataclass
+class Tracked:
+    path: Path
+    kind: str = MEDIA_KIND
+    needs: tuple[Path, ...] = ()          # 이것보다 먼저 올라가야 하는 파일(NOTE_KIND)
+
+
+def _skipped(root: Path, p: Path) -> bool:
+    rel = p.relative_to(root).parts
+    return any(part in SKIP_DIRS or part.startswith(".parts-") for part in rel[:-1])
+
+
+def tracked_files(root: Path) -> list[Tracked]:
+    """지킴이가 '확인됨' 까지 끌고 갈 모든 파일. 예전에는 합친 녹화(.mkv/.mp4)만 봐서,
+    따로 올린 WAV·tracks.json, 터미널 녹음, 치워 둔 원본은 아무도 지키지 않았습니다
+    (교차검증으로 확인 — 고아 파일)."""
+    from .separate import SUFFIX as NOTE_SUFFIX
+    from .separate import read_tracks
+
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    out: dict[Path, Tracked] = {p: Tracked(p) for p in media_files(root)}
+    for note in sorted(root.rglob("*" + NOTE_SUFFIX)):
+        if not note.is_file() or _skipped(root, note):
+            continue
+        needs: list[Path] = []
+        try:
+            d = read_tracks(note)
+            names = ([d["video"]["file"]] if d.get("video") else []) + [t["file"] for t in d.get("tracks", [])]
+        except Exception:  # noqa: BLE001 — 읽지 못해도 tracks.json 자체는 올립니다
+            names = []
+        for name in names:
+            for cand in (note.parent / name, note.parent / "audio" / name):
+                if cand.is_file():
+                    out.setdefault(cand, Tracked(cand, TRACK_KIND))
+                    needs.append(cand)
+                    break
+        out[note] = Tracked(note, NOTE_KIND, tuple(needs))
+    for d in sorted(root.rglob(TERMINAL_DIR)):
+        if d.is_dir():
+            for p in sorted(d.iterdir()):
+                if p.is_file() and p.suffix.lower() in AUDIO_EXT and ".temp." not in p.name:
+                    out.setdefault(p, Tracked(p, TERMINAL_KIND))
+    # .work/leftover: 지킴이가 치운 원본(.bad-<시각>)과, 예전 복구가 '망가졌다' 며 치운 화면·소리
+    # (실기 PC 에 12-01~12-09 디스크 부족 때 쌓인 것 — 대부분 멀쩡함). 보존용으로 올립니다.
+    for lo_dir in sorted(root.rglob("leftover")):
+        if not lo_dir.is_dir() or ".work" not in lo_dir.parts:
+            continue
+        for p in sorted(lo_dir.iterdir()):
+            if p.is_file() and (BAD_MARK in p.name or p.suffix.lower() in (*MEDIA, *AUDIO_EXT)):
+                out.setdefault(p, Tracked(p, BAD_KIND))
+    return sorted(out.values(), key=lambda t: (t.kind == NOTE_KIND, str(t.path)))
+
+
 def media_files(root: Path) -> list[Path]:
     root = Path(root)
     if not root.is_dir():
@@ -128,6 +194,7 @@ class Entry:
     digest: str = ""
     tag: str = ""
     asset: str = ""
+    kind: str = MEDIA_KIND
     history: list[str] = field(default_factory=list)
 
     def note(self, msg: str, now: float) -> None:
@@ -215,12 +282,16 @@ class Guard:
             log.exception("녹화 조각 복구 중 오류(나머지 확인은 계속)")
         changes: list[str] = []
         seen = set()
-        for f in media_files(self.root):
+        for t in tracked_files(self.root):          # tracks.json 은 맨 뒤(정렬)
+            f = t.path
             key = str(f)
             seen.add(key)
             e = self.ledger.entries.get(key) or Entry(key)
+            e.kind = t.kind
             self.ledger.entries[key] = e
             before = e.state
+            if t.needs and not self._ready(t.needs):
+                continue                               # 적힌 파일이 아직 안 올라감 — 다음에
             try:
                 self._step(f, e)
             except Exception as exc:                       # 지킴이는 멈추지 않음
@@ -311,14 +382,34 @@ class Guard:
             log.warning("녹화 지킴이: %s 가 릴리스에 없거나 크기·내용이 다릅니다 — 다시 올립니다", f.name)
             self._fail(e, "릴리스에 없거나 크기·내용이 다름")
 
+    def _ready(self, needs: tuple[Path, ...]) -> bool:
+        """tracks.json 보다 먼저 올라가야 할 파일이 다 올라갔나(저장소 쪽이 '다 왔다' 고 보는 표시)."""
+        for p in needs:
+            n = self.ledger.entries.get(str(p))
+            if n is None or n.state not in (UPLOADED, CONFIRMED):
+                return False
+        return True
+
     def _check(self, f: Path, e: Entry, now: float) -> bool:
         """검사하고 필요하면 다시 만듭니다. 올려도 되면 True.
 
         내용을 잃지 않는 쪽을 고릅니다: 화면 대부분이 살아 있는 파일을 소리만 든 파일로
         바꾸지 않습니다. 소리만으로 다시 만드는 것은 파일이 아예 열리지 않을 때뿐입니다.
         """
+        if e.kind == NOTE_KIND:
+            try:
+                json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                e.note(f"tracks.json 을 읽지 못함({exc}) — 그대로 올림", now)
+            return True
+        if e.kind == BAD_KIND:
+            return True                           # 이미 망가졌다고 본 원본 — 검사 없이 보존용으로
         problem = self.h.verify(f)
         if not problem:
+            return True
+        if e.kind != MEDIA_KIND:
+            # 원본 WAV·화면, 터미널 녹음: 고치지 않고 그대로 올립니다(막지 않음).
+            e.note(f"{problem} — 원본 그대로 올림", now)
             return True
         level = level_of(problem)
         if level == FRAMES:
