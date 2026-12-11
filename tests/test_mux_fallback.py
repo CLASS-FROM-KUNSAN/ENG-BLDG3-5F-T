@@ -374,3 +374,78 @@ def test_merge_workflow_is_frequent_light_and_not_hardcoded():
     assert "python -m syncnote.remote_merge --dry-run" in wf
     assert "steps.plan.outputs.ready != '0'" in wf, "합칠 게 없으면 ffmpeg 를 설치하지 않는다"
     assert "${{ github.repository }}" in wf and "contents: write" in wf
+
+
+# ---------------------------------------------------------------------------
+#  '이미 올림' 판단 — 내용만이 아니라 이름까지
+# ---------------------------------------------------------------------------
+
+def _silent_wav(path: Path) -> Path:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(b"\0\0\0\0" * 4800)
+    return path
+
+
+class _Up:
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+
+    def upload(self, path, tag, prefix=""):
+        self.sent.append((tag, prefix + Path(path).name))
+        return {"assets": [{"name": prefix + Path(path).name}]}
+
+
+def _upload(store, up, path, in_class=True):
+    from datetime import date
+
+    from syncnote import cli
+
+    cli._upload_recording_file(Cfg(), store, up, path, date(2026, 12, 9), in_class)
+
+
+def test_two_silent_tracks_with_identical_bytes_are_both_uploaded(tmp_path):
+    """마이크·시스템이 둘 다 무음이고 길이가 같으면 바이트까지 같다. 내용만 보고 건너뛰면
+    한 트랙이 올라가지 않아 저장소 쪽 합치기가 영영 기다린다(실제로 재현됨)."""
+    from syncnote.state import Store
+
+    a = _silent_wav(tmp_path / "20261209_093744_part005.system.wav")
+    b = _silent_wav(tmp_path / "20261209_093744_part005.mic.wav")
+    assert a.read_bytes() == b.read_bytes()
+    up = _Up()
+    store = Store.open(tmp_path / "s.json")
+    _upload(store, up, a)
+    _upload(store, up, b)
+    assert [n for _t, n in up.sent] == ["PC-1_lecture_20261209_093744_part005.system.wav",
+                                        "PC-1_lecture_20261209_093744_part005.mic.wav"]
+
+
+def test_same_file_is_not_uploaded_again_even_if_class_flag_differs(tmp_path):
+    """지킴이는 올릴 목록에서 이미 빠진 파일의 수업 여부를 모를 수 있다 — 그래도 다른 태그로
+    한 번 더 올리면 안 된다."""
+    from syncnote.state import Store
+
+    f = tmp_path / "20261209_090000_part001.mkv"
+    f.write_bytes(b"video")
+    up = _Up()
+    store = Store.open(tmp_path / "s.json")
+    _upload(store, up, f, in_class=True)
+    _upload(store, up, f, in_class=False)
+    _upload(store, up, f, in_class=True)
+    assert len(up.sent) == 1
+
+
+def test_split_upload_record_still_counts_as_uploaded(tmp_path):
+    from syncnote.state import Store
+
+    f = tmp_path / "20261209_090000_part001.mkv"
+    f.write_bytes(b"big video")
+    store = Store.open(tmp_path / "s.json")
+    from syncnote.state import sha256_file
+
+    store.mark_uploaded(sha256_file(f), tag="t", asset_name="PC-1_lecture_20261209_090000_part001.mkv.part001")
+    up = _Up()
+    _upload(store, up, f)
+    assert up.sent == []
