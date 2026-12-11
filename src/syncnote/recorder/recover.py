@@ -237,31 +237,38 @@ def is_disk_full(exc: BaseException) -> bool:
 
 
 def _separate(lo: Leftover, separated, starts: dict[str, float], layout: str, meta,
-              index: int) -> list[Path]:
-    """못 합친 것을 따로 올릴 파일로: 화면 원본·WAV·tracks.json(맨 뒤). 올릴 순서대로."""
+              index: int, *, require_audio: bool = True) -> list[Path]:
+    """못 합친 것을 따로 올릴 파일로: 화면 원본·WAV·tracks.json(맨 뒤). 올릴 순서대로.
+
+    video 가 None 이면 소리만(ffmpeg 가 없어 화면 없이 녹음) — tracks.json 의 video 는 null.
+    """
     from .separate import write_tracks
 
     out: list[Path] = []
     notes: list[Path] = []
     wavs = [(n, p, starts.get(n, 0.0)) for n, p in lo.wavs.items() if Path(p).exists()]
     for final, video, vstart, reason in separated:
-        if not Path(video).exists() or not wavs:
-            log.error("디스크 부족으로 못 합쳤는데 원본이 다 있지 않아 조각을 그대로 둡니다: %s", final.name)
+        if (video is not None and not Path(video).exists()) or (require_audio and not wavs):
+            log.error("못 합쳤는데 원본이 다 있지 않아 조각을 그대로 둡니다: %s", final.name)
             continue
-        dest = lo.out_dir / Path(video).name
-        try:
-            Path(video).replace(dest)
-        except OSError as exc:
-            log.error("화면 원본을 옮기지 못했습니다(작업 폴더에 둠): %s", exc)
+        if video is None and not wavs:
             continue
+        dest: Path | None = None
+        if video is not None:
+            dest = lo.out_dir / Path(video).name
+            try:
+                Path(video).replace(dest)
+            except OSError as exc:
+                log.error("화면 원본을 옮기지 못했습니다(작업 폴더에 둠): %s", exc)
+                continue
+            out.append(dest)
         Path(final).unlink(missing_ok=True)          # 반쯤 쓰인 합친 파일 — 원본이 다 있으므로
-        out.append(dest)
         try:
-            notes.append(write_tracks(final, (dest, vstart), wavs, layout=layout, meta=meta,
-                                      segment_index=index, reason=reason))
+            notes.append(write_tracks(final, (dest, vstart) if dest else None, wavs, layout=layout,
+                                      meta=meta, segment_index=index, reason=reason))
         except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 원본은 올립니다
             log.error("합치기 정보(tracks.json)를 쓰지 못했습니다: %s", exc)
-    if out:
+    if out or notes:
         out.extend(p for _n, p, _s in wavs)
     return out + notes
 
@@ -312,15 +319,40 @@ def finalize(lo: Leftover, cfg, *, mux=None, ffmpeg_ok: bool | None = None) -> R
         except FFmpegMissing:
             ffmpeg_ok = False
     if not ffmpeg_ok:
-        if inputs:
+        # ffmpeg 가 없어 PC 에서 합칠 수 없음. 예전에는 '화면 조각은 .work 에 남겨 둠' 으로
+        # 아무도 올리지 않았습니다(고아 파일). 원본을 따로 올리고 저장소 쪽(merge-tracks, ffmpeg
+        # 있음)이 합칩니다. PC 에서 나중에 `record remux` 로 소리 파일을 만들 수도 있게 남깁니다.
+        audio_dir = lo.out_dir / "audio"
+        moved: dict[str, Path] = {}
+        for name, wp in lo.wavs.items():
+            if not wp.exists() or not _has_audio(wp):
+                continue
+            audio_dir.mkdir(exist_ok=True)
+            try:
+                wp.replace(audio_dir / wp.name)
+                moved[name] = audio_dir / wp.name
+            except OSError:
+                moved[name] = wp
+        lo.wavs = moved
+        targets_nf = [(lo.out_dir / f"{lo.stem}{sfx}.{container}", v, vstarts.get(sfx, 0.0), "ffmpeg 없음")
+                      for v, sfx in lo.videos] or [(lo.out_dir / f"{lo.stem}.{container}", None, 0.0,
+                                                    "ffmpeg 없음")]
+        rec.finals.extend(_separate(lo, targets_nf, starts, layout, meta, index, require_audio=False))
+        if moved:
             from .remux import write_pending
             rec.pending = write_pending(
                 lo.out_dir / f"{lo.stem}.{container}",
-                [(i.name, i.path, i.started_at) for i in inputs], layout=layout, meta=meta,
+                [(n, wp, starts.get(n, 0.0)) for n, wp in moved.items()], layout=layout, meta=meta,
                 segment_index=index, delete_wav=False, course_id=str(j.get("course_id") or ""),
                 started=lo.started)
-        rec.notes.append("ffmpeg 가 없어 파일은 `record remux` 로 미룸(화면 조각은 남겨 둠)")
+        rec.notes.append("ffmpeg 가 없어 원본을 따로 올리고 저장소 쪽에서 합칩니다"
+                         "(PC 에서는 `record remux` 로 소리 파일을 만들 수 있음)")
         clear_journal(lo.work, lo.stem)
+        try:
+            if not any(lo.work.iterdir()):
+                lo.work.rmdir()
+        except OSError:
+            pass
         return rec
 
     targets = lo.videos or [(None, "")]
