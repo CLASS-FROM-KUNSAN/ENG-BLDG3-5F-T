@@ -166,7 +166,7 @@ recording/
 - https://arxiv.org/html/2508.10830v1
 - https://arxiv.org/html/2112.09382v2
 - https://arxiv.org/pdf/2401.15993
-- https://www.microsoft.com/en-us/research/wp-content/uploads/2021/08/Fast_and_Accurate_Single_Channel_Speech_Enhancement.pdf
+- https://www.microsoft.com/en-us/research/wp-content/uploads/2021/08/Fast_and_Accurate_Single_Channel_Speech_Separation_on_LibriCSS_with_history.pdf
 - https://www.isca-archive.org/interspeech_2024/chen24h_interspeech.pdf
 - https://ieeexplore.ieee.org/document/9413423/
 - https://ieeexplore.ieee.org/document/10218167/
@@ -175,4 +175,4 @@ recording/
 - https://www.jocm.us/2025/JCM-V20N1-48.pdf
 - https://ki-it.com/xml/32493/32493.pdf
 - https://www.jask.or.kr/articles/pdf/9m09/ask-2026-045-05-13.pdf
-- https://github.com/espnet/espnet — ESPnet-SE(향상·분리를 전사와 연결)
+- https://ieeexplore.ieee.org/document/9383615/ — ESPnet-SE(향상·분리를 전사와 연결, SLT 2021)
