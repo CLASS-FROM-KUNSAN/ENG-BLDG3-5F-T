@@ -18,7 +18,7 @@ from typing import Any
 
 from ..logging_setup import get as get_logger
 from ..paths import Layout
-from . import formats
+from . import formats, vadreset
 from .cleanup import Cleaner
 from .cleanup import from_config as cleaner_from_config
 from .engine import EngineSpec
@@ -184,6 +184,10 @@ class VadOptions:
     speech_pad_ms: int = 300
     min_speech_ms: int = 500
     threshold: float = 0.5
+    # VAD 상태를 이 간격(초)마다 새로 시작합니다. 0 이면 faster-whisper 기본
+    # (파일 끝까지 상태를 이어 감). 이유는 vadreset.py 머리말 — 실제 강의에서
+    # 상태가 '말소리 없음' 에 고정돼 41분 중 41분이 버려졌습니다.
+    reset_s: float = 30.0
 
     @classmethod
     def from_config(cls, cfg) -> VadOptions:
@@ -192,6 +196,7 @@ class VadOptions:
             speech_pad_ms=max(0, int(cfg.get("transcribe.vad.speech_pad_ms", 300))),
             min_speech_ms=max(0, int(cfg.get("transcribe.vad.min_speech_ms", 500))),
             threshold=float(cfg.get("transcribe.vad.threshold", 0.5)),
+            reset_s=max(0.0, float(cfg.get("transcribe.vad.reset_s", 30))),
         )
 
     def as_parameters(self) -> dict[str, Any]:
@@ -201,6 +206,11 @@ class VadOptions:
             "min_speech_duration_ms": self.min_speech_ms,
             "threshold": self.threshold,
         }
+
+    def as_meta(self) -> dict[str, Any]:
+        # reset_s 는 faster-whisper 의 VadOptions 인자가 아니라 as_parameters 에
+        # 넣으면 안 됩니다(모델이 모르는 키로 실패). 기록용으로만 합칩니다.
+        return {**self.as_parameters(), "state_reset_s": self.reset_s}
 
 
 def build_prompt(prompt: str, term_file: str = "", *, limit: int = PROMPT_MAX_CHARS) -> str:
@@ -274,6 +284,8 @@ def transcribe_file(
     vad = vad or VadOptions()
     candidates = parse_language(language)
     log.info("  언어: %s", describe_language(candidates))
+    if vad_filter:
+        vadreset.install(vad.reset_s)
     segments_iter, info = model.transcribe(
         str(audio),
         language=whisper_argument(candidates),
@@ -346,7 +358,7 @@ def transcribe_file(
         # 어떤 설정으로 뽑은 전사인지 남긴다 — 자료가 재현성을 위해 '버전과 실행 환경
         # 고정' 을 강조한다. 설정을 바꿔 비교하려면 결과 파일에 설정이 있어야 한다.
         "decode": decode.as_meta(),
-        "vad": vad.as_parameters() if vad_filter else None,
+        "vad": vad.as_meta() if vad_filter else None,
         "cleanup": {
             "kept": cleaner.stats.kept,
             "dropped": cleaner.stats.dropped,

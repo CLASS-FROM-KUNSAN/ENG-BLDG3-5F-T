@@ -414,6 +414,9 @@ DEFAULTS: dict[str, Any] = {
             "min_speech_ms": 500,
             # Silero 음성 판정 임계값.
             "threshold": 0.5,
+            # VAD 상태를 이 간격(초)마다 새로 시작. 0=끔. 끄면 수업 전 소음에서
+            # 상태가 '말소리 없음' 에 고정돼 강의 대부분을 버린다(실측, vadreset.py).
+            "reset_s": 30,
         },
         "cleanup": {
             "enabled": True,
@@ -905,7 +908,7 @@ def problems(cfg: Config) -> list[str]:
     _positive(cfg, "transcribe.realtime.chunk_sec", errors)
     _positive(cfg, "transcribe.decode.beam_size", errors)
     _positive(cfg, "transcribe.cleanup.review_max", errors, allow_zero=True)
-    for key in ("min_silence_ms", "speech_pad_ms", "min_speech_ms"):
+    for key in ("min_silence_ms", "speech_pad_ms", "min_speech_ms", "reset_s"):
         _positive(cfg, f"transcribe.vad.{key}", errors, allow_zero=True)
     # 0~1 비율 — 벗어나면 VAD 가 전부 음성 또는 전부 무음으로 판정해 조용히 망가집니다.
     for key in ("transcribe.vad.threshold", "transcribe.cleanup.short_segment_no_speech"):
