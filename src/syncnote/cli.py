@@ -1677,7 +1677,7 @@ def cmd_record_guard(args) -> int:
             if s.skipped:
                 log.info("녹화 지킴이: 쉼 — %s", s.skipped)
             elif cfg.get("github.enabled") and not args.dry_run:
-                for name, sweep in (("전사 결과", _drain_transcripts),):
+                for name, sweep in (("전사 결과", _drain_transcripts), ("Alfred", _sweep_alfred)):
                     try:
                         sweep(cfg, layout)                 # 녹화 폴더 밖의 고아도 같은 주기로
                     except Exception:  # noqa: BLE001 — 지킴이는 멈추지 않음
@@ -1880,6 +1880,30 @@ def cmd_transcribe_queue(args) -> int:
             _actions_error("전사 결과 업로드 실패", detail)
             return 1
     return 0
+
+
+def _sweep_alfred(cfg, layout: Layout) -> tuple[int, int]:
+    """Alfred 조각 폴더의 못 올린 것을 올립니다. (올림, 실패).
+
+    Alfred 는 녹화 폴더 밖(<data>/alfred)이라 녹화 지킴이가 보지 않았고, `alfred run`/`upload`
+    가 돌 때만 올렸습니다 — 끝난 뒤 남은 것은 아무도 올리지 않았습니다(교차검증으로 확인).
+    지금 녹화 중이면(alfred.lock) 아직 쓰이는 가장 최근 조각은 빼고 올립니다.
+    """
+    from .alfred import upload as aup
+    from .alfred.config import AlfredConfig, alfred_dir
+    from .recorder import lock as rec_lock
+
+    ac = AlfredConfig.from_cfg(cfg)
+    if not ac.enabled:
+        return 0, 0
+    folder = alfred_dir(layout)
+    files = sorted(folder.glob("*.mkv"))
+    if not files:
+        return 0, 0
+    info = rec_lock.read(layout.state / "alfred.lock")
+    recording = info is not None and not rec_lock._stale(info)
+    return aup.upload_pending(ac, layout, folder, machine_label=cfg.machine_label,
+                              exclude={files[-1]} if recording else ())
 
 
 def _drain_transcripts(cfg, layout: Layout, *, dry_run: bool = False, only=None,

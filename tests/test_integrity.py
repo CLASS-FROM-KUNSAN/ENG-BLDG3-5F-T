@@ -252,3 +252,55 @@ def test_real_ffprobe_catches_a_video_only_file(tmp_path):
                     "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(f)], check=True)
     found = check_and_report(f, Expect(video=True, audio_tracks=1, seconds=3.0, title=False))
     assert [c for c, _ in found] == ["REC.FILE.NO_AUDIO"]
+
+
+# ---------------------------------------------------------------------------
+#  ⑦ Alfred — 녹화 지킴이 밖의 고아, 클라우드 실패 삼킴
+# ---------------------------------------------------------------------------
+
+def test_alfred_sweep_uploads_leftovers_and_skips_the_piece_being_written(tmp_path, monkeypatch):
+    from syncnote import cli
+    from syncnote.alfred import upload as aup
+    from syncnote.alfred.config import alfred_dir
+    from syncnote.paths import Layout
+    from syncnote.recorder import lock as rec_lock
+
+    class Cfg:
+        machine_label = "PC-1"
+
+        def __init__(self, d):
+            self.d = d
+
+        def get(self, k, default=None):
+            return self.d.get(k, default)
+
+    layout = Layout(tmp_path)
+    folder = alfred_dir(layout)
+    for n in ("alfred_20261209_090000.mkv", "alfred_20261209_091000.mkv"):
+        (folder / n).write_bytes(b"x")
+    seen = {}
+    monkeypatch.setattr(aup, "upload_pending",
+                        lambda ac, lay, fol, **kw: seen.update(kw) or (1, 0))
+
+    assert cli._sweep_alfred(Cfg({"alfred.enabled": False}), layout) == (0, 0)
+    assert not seen, "Alfred 를 안 쓰면 손대지 않음"
+
+    cli._sweep_alfred(Cfg({"alfred.enabled": True}), layout)
+    assert seen["exclude"] == (), "녹화 중이 아니면 전부 올림"
+
+    monkeypatch.setattr(rec_lock, "read", lambda p: object())
+    monkeypatch.setattr(rec_lock, "_stale", lambda info: False)
+    cli._sweep_alfred(Cfg({"alfred.enabled": True}), layout)
+    assert seen["exclude"] == {folder / "alfred_20261209_091000.mkv"}, "쓰이는 중인 마지막 조각은 빼고"
+
+
+def test_alfred_cloud_upload_failure_is_not_swallowed_and_segments_are_kept():
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    wf = (root / ".github/workflows/alfred-cloud-capture.yml").read_text(encoding="utf-8")
+    assert "alfred upload || true" not in wf, "실패를 삼키면 러너와 함께 녹화가 사라진다"
+    step = wf[wf.index("Save segments as artifact"):]
+    assert "always()" in step.split("uses:")[0], "앞 단계가 실패해도 아티팩트는 남겨야"
+    data_dir = re.search(r'data_dir = "([^"]+)"', wf).group(1)
+    assert f"path: {data_dir}/alfred/alfred_*.mkv" in step, "아티팩트 경로가 실제 data_dir 과 같아야"
