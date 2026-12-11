@@ -147,7 +147,7 @@ faster-whisper 1.2.1 은 파일 전체를 Silero 에 한 번에 넣고 LSTM 상�
 - https://arxiv.org/html/2112.09382v2
 - https://arxiv.org/pdf/2401.15993
 - https://www.isca-archive.org/interspeech_2024/chen24h_interspeech.pdf
-- https://www.microsoft.com/en-us/research/wp-content/uploads/2021/08/Fast_and_Accurate_Single_Channel_Speech_Enhancement.pdf
+- https://www.microsoft.com/en-us/research/wp-content/uploads/2021/08/Fast_and_Accurate_Single_Channel_Speech_Separation_on_LibriCSS_with_history.pdf
 - https://ieeexplore.ieee.org/document/9413423/
 - https://ieeexplore.ieee.org/document/10218167/
 - https://www.mdpi.com/2078-2489/13/10/492
