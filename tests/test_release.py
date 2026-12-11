@@ -464,7 +464,7 @@ def test_label_carries_the_relative_path(tmp_path):
     f.write_text("x", encoding="utf-8")
     seen = {}
 
-    def fake_upload_one(release, path, *, name=None, label=None):
+    def fake_upload_one(release, path, *, name=None, label=None, sha256=None):
         seen.update(name=name, label=label)
         return {"name": name}
 
@@ -486,7 +486,7 @@ def test_upload_derives_the_asset_name_from_the_relative_path(tmp_path):
     f.write_text("x", encoding="utf-8")
     names = []
 
-    up.upload_one = lambda release, path, *, name=None, label=None: (
+    up.upload_one = lambda release, path, *, name=None, label=None, sha256=None: (
         names.append(name) or {"name": name}
     )
     up.get_or_create_release = lambda tag: {"id": 1, "upload_url": "u"}
@@ -1129,3 +1129,112 @@ def test_kind_token_distinguishes_lecture_from_recording_same_stem():
                      unique_key="20261129_090000_part001.mkv")
     assert "lecture" in lec and "recording" in rec
     assert lec != rec                      # 한 릴리스에 섞여도 이름으로 구분됨
+
+
+# ---------------------------------------------------------------------------
+# 분할 업로드가 디스크를 더 쓰지 않음 — 실기 GYM-2F 12-01~12-09 디스크 가득 참
+# ---------------------------------------------------------------------------
+class CapturingSession(FakeSession):
+    """보낸 본문을 그대로 모읍니다."""
+
+    def __init__(self, script=None):
+        super().__init__(script)
+        self.bodies: dict[str, bytes] = {}
+
+    def request(self, method, url, **kw):
+        data = kw.get("data")
+        if method == "POST" and data is not None:
+            body = data.read() if hasattr(data, "read") else data
+            self.bodies[kw["params"]["name"]] = body
+            self.calls.append({"method": method, "url": url, "sent": len(body), "kw": kw})
+            return FakeResponse(200, {"name": kw["params"]["name"], "size": len(body)})
+        return super().request(method, url, **kw)
+
+
+def test_split_upload_streams_ranges_without_writing_parts(tmp_path):
+    """조각을 같은 디스크에 복사하면 올리는 데만 파일 크기만큼 빈 공간이 더 든다."""
+    import hashlib
+
+    src = tmp_path / "rec" / "big.mkv"
+    src.parent.mkdir()
+    payload = os.urandom(3_500_000)
+    src.write_bytes(payload)
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+
+    up = ReleaseUploader("o", "r", token="t", split_size_mb=1, retry_backoff=0.001)
+    session = CapturingSession()
+    up._session = session
+    fake_release(up, "tag")
+    result = up.upload(src, "tag", prefix="pc1", tmp_dir=tmp_path / "unused")
+
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before, \
+        "디스크에 조각·매니페스트·임시 폴더를 만들면 안 된다"
+    parts = sorted(n for n in session.bodies if ".part" in n and not n.endswith(".json"))
+    assert len(parts) == 4 and parts[0].endswith(".part001")
+    assert b"".join(session.bodies[n] for n in parts) == payload, "구간을 이으면 원본과 같아야"
+
+    manifest_name = next(n for n in session.bodies if n.endswith(".parts.json"))
+    manifest = json.loads(session.bodies[manifest_name])
+    assert manifest["part_count"] == 4 and manifest["original_size"] == len(payload)
+    for info in manifest["parts"]:
+        assert hashlib.sha256(session.bodies[info["name"]]).hexdigest() == info["sha256"]
+    assert result["split"] is True and len(result["assets"]) == 5
+
+
+def test_requests_sends_the_range_length_not_the_file_length(tmp_path):
+    """requests 는 본문의 길이를 스스로 잰다. 파일 전체 크기를 재면 GitHub 가
+    400 Bad Content-Length 로 거절한다(#315 와 같은 오류)."""
+    import requests
+
+    from syncnote.release import FileRange
+
+    src = tmp_path / "a.bin"
+    src.write_bytes(bytes(range(256)) * 100)
+    body = FileRange(src, 1000, 5000)
+    try:
+        prepared = requests.Request("POST", "https://u/x", data=body,
+                                    headers={"Content-Length": "5000"}).prepare()
+        assert prepared.headers["Content-Length"] == "5000"
+        # __len__ 이 없으면 requests 가 chunked 를 덧붙여 Content-Length 와 충돌한다.
+        assert "Transfer-Encoding" not in prepared.headers
+        assert b"".join(iter(body)) == src.read_bytes()[1000:6000]
+    finally:
+        body.close()
+
+
+def test_retry_resends_the_whole_range(tmp_path):
+    src = tmp_path / "big.bin"
+    src.write_bytes(b"Z" * 3_000_000)
+    script = [lambda n: FakeResponse(500)] + [
+        (lambda n: FakeResponse(200, {"name": "x", "size": n})) for _ in range(10)]
+    up, session = make_uploader(script, split_size_mb=1, retry_count=2)
+    fake_release(up, "tag")
+    up.upload(src, "tag")
+    sent = [c["sent"] for c in session.calls if c["method"] == "POST"]
+    assert sent[0] == sent[1] == 1024 * 1024, f"재시도가 구간 전체를 다시 보내지 않았다: {sent}"
+
+
+def test_file_shrinking_mid_read_is_an_error_not_a_short_part(tmp_path):
+    from syncnote.release import FileRange
+
+    src = tmp_path / "a.bin"
+    src.write_bytes(b"x" * 100)
+    body = FileRange(src, 50, 100)          # 50바이트밖에 없다
+    try:
+        with pytest.raises(OSError, match="짧아졌습니다"):
+            while body.read(30):
+                pass
+    finally:
+        body.close()
+
+
+def test_byte_ranges_match_split_file_boundaries(tmp_path):
+    """조각 경계가 예전 split_file 과 같아야 이미 올라간 조각·복원 방법과 맞는다."""
+    from syncnote.release import byte_ranges
+
+    src = tmp_path / "a.bin"
+    src.write_bytes(os.urandom(10_000))
+    old = split_file(src, tmp_path / "p", 3000)
+    new = byte_ranges(10_000, 3000)
+    assert [(p.index, p.path.stat().st_size) for p in old] == [(i, n) for i, _, n in new]
+    assert byte_ranges(6000, 3000) == [(1, 0, 3000), (2, 3000, 3000)]

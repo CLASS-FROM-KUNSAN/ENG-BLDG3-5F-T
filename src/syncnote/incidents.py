@@ -63,6 +63,8 @@ RULES: tuple[Rule, ...] = (
     # 디스크·시스템
     Rule("SYS.DISK.FULL", "critical", r"No space left|Errno 28|디스크.*가득", warn=True,
          title="디스크가 가득 참"),
+    Rule("SYS.DISK.RESERVE_USED", "critical", r"(?!)", title="디스크 위험 수위 — 비상 공간을 풀었음"),
+    Rule("SYS.DISK.OVERFLOW", "warning", r"(?!)", title="C: 부족 — 녹화를 다른 드라이브에 씀"),
     Rule("SYS.UNCAUGHT", "critical", r"예기치 못한 오류|처리되지 않은 예외|Unhandled exception",
          title="처리되지 않은 오류"),
     # 녹화 — 잠금·넘겨받기
@@ -86,6 +88,13 @@ RULES: tuple[Rule, ...] = (
     Rule("REC.AUDIO.FAILOVER", "warning", r"녹음 중 방법을 바꿨습니다|다시 이었습니다", warn=True,
          title="녹음 방법 전환(끊김)"),
     Rule("REC.AUDIO.SILENT", "error", r"전 구간 무음", warn=True, title="트랙 전 구간 무음"),
+    # 녹화 — 합친 파일 안(recorder/media_check.py 가 코드를 직접 줍니다. 문장으로는 잡지 않음)
+    Rule("REC.FILE.NO_AUDIO", "error", r"(?!)", title="녹화 파일에 소리 트랙 없음"),
+    Rule("REC.FILE.NO_VIDEO", "error", r"(?!)", title="녹화 파일에 영상 트랙 없음"),
+    Rule("REC.FILE.TRACKS", "warning", r"(?!)", title="녹화 파일 소리 트랙 수가 다름"),
+    Rule("REC.FILE.SHORT", "warning", r"(?!)", title="녹화 파일이 녹화한 시간보다 짧음"),
+    Rule("REC.FILE.NO_TAGS", "warning", r"(?!)", title="녹화 파일에 수업 태그 없음"),
+    Rule("REC.FILE.OFFSET", "warning", r"(?!)", title="녹화 파일 화면·소리 시작 어긋남"),
     Rule("REC.AUDIO.ZERO", "error", r"신호가 정확히 0|비트 단위 0", warn=True, title="신호가 정확히 0"),
     Rule("REC.AUDIO.LONG_SILENCE", "warning", r"무음이 .*(분|시간).*(계속|이어)", warn=True,
          title="긴 무음"),
@@ -295,6 +304,15 @@ class RestTransport:
         issue = self.client._request("GET", f"{self.base}/issues/{number}", timeout=30) or {}
         return issue.get("state") == "open"
 
+    def find_open(self, title: str, labels: list[str]) -> int | None:
+        """같은 제목의 열린 이슈(로컬 기록을 잃었을 때 중복을 막는 원격 확인)."""
+        from urllib.parse import quote
+
+        found = self.client._request(
+            "GET", f"{self.base}/issues?state=open&per_page=100&labels={quote(','.join(labels))}",
+            timeout=30) or []
+        return _match_title(found, title)
+
 
 class GhTransport:
     """gh CLI(gh auth login 이 돼 있을 때)."""
@@ -336,7 +354,20 @@ class GhTransport:
         self._api("POST", f"issues/{number}/comments", {"body": body})
 
     def is_open(self, number: int) -> bool:
-        return self._api("GET", f"issues/{number}").get("state") == "open"
+        return (self._api("GET", f"issues/{number}") or {}).get("state") == "open"
+
+    def find_open(self, title: str, labels: list[str]) -> int | None:
+        from urllib.parse import quote
+
+        return _match_title(self._api("GET", f"issues?state=open&per_page=100&labels={quote(','.join(labels))}")
+                            or [], title)
+
+
+def _match_title(issues, title: str) -> int | None:
+    for it in issues if isinstance(issues, list) else []:
+        if isinstance(it, dict) and it.get("title") == title and "pull_request" not in it:
+            return int(it["number"])
+    return None
 
 
 def gh_ready() -> bool:
@@ -434,6 +465,11 @@ class Reporter:
         self.min_comment_sec = float(min_comment_minutes) * 60
         self.max_writes = int(max_writes)
         self._lock = threading.Lock()
+        # 디스크가 가득 차면 issues.json·대기열을 못 써서, 이슈를 만들고도 번호를 잃고 같은 것을
+        # 1분마다 또 만들었습니다(실기 12-01·12-09: 같은 코드의 이슈가 수 분 사이 11개). 쓰기에
+        # 실패해도 이 프로세스 안에서는 기억해 두고, 만들기 전에 GitHub 에서도 찾아봅니다.
+        self._mem_index: dict = {}
+        self._sent: set[str] = set()
 
     def _read_queue(self) -> list[dict]:
         try:
@@ -455,13 +491,22 @@ class Reporter:
 
     def _index(self) -> dict:
         try:
-            return json.loads(self.index.read_text(encoding="utf-8"))
+            data = json.loads(self.index.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}
+            data = {}
+        return {**(data if isinstance(data, dict) else {}), **self._mem_index}
+
+    @staticmethod
+    def _key(item: dict) -> str:
+        return f"{item.get('at')}|{item.get('machine')}|{item.get('code')}|{str(item.get('message', ''))[:80]}"
 
     def _save_index(self, data: dict) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
-        self.index.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        self._mem_index.update(data)                  # 디스크에 못 써도 이 프로세스는 기억
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self.index.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            pass
 
     def flush(self, *, now: float | None = None) -> FlushResult:
         res = FlushResult()
@@ -491,7 +536,7 @@ class Reporter:
             except OSError:
                 return res
         try:
-            items = self._read_queue()
+            items = [i for i in self._read_queue() if self._key(i) not in self._sent]
             if not items:
                 return res
             transport = self.transport_factory()
@@ -512,8 +557,16 @@ class Reporter:
                 number = entry.get("number")
                 if number and not transport.is_open(int(number)):
                     number = None
+                first = group[0]
                 if number is None:
-                    first = group[0]
+                    # 로컬 기록이 없거나(디스크 가득 참·지워짐) 닫혔으면, 만들기 전에 같은 제목의 열린
+                    # 이슈가 GitHub 에 있는지 봅니다 — 있으면 거기에 이어 씁니다.
+                    finder = getattr(transport, "find_open", None)
+                    if callable(finder):
+                        number = finder(issue_title(first), self.labels + [f"pc:{first['machine']}"])
+                        if number is not None:
+                            entry = {"number": number, "last_comment": 0}
+                if number is None:
                     labels = self.labels + [f"sev:{first['severity']}", f"pc:{first['machine']}"]
                     number = transport.create(issue_title(first), issue_body(first, len(group)), labels)
                     if len(group) > 1:
@@ -530,11 +583,17 @@ class Reporter:
                     writes += 1
                 done_keys.add(key)
                 res.sent += len(group)
+                self._sent.update(self._key(i) for i in group)
                 self._save_index(index)
             left = [i for i in items if f"{i['machine']}|{i['code']}" not in done_keys]
-            # 올리는 동안 새로 들어온 줄도 보존
-            newer = self._read_queue()[len(items):]
-            self._write_queue(left + newer)
+            # 올리는 동안 새로 들어온 줄도 보존(이미 보낸 것은 빼고)
+            newer = [i for i in self._read_queue() if self._key(i) not in self._sent
+                     and i not in left]
+            try:
+                self._write_queue(left + newer)
+                self._sent.clear()                         # 대기열에서 빠졌으니 기억할 필요 없음
+            except OSError:
+                pass                                       # 디스크 가득 참 — 보낸 것은 기억으로 거름
             res.kept = len(left) + len(newer)
             return res
         finally:
