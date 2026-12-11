@@ -882,15 +882,26 @@ def _upload_recording_file(cfg, store: Store, uploader, path: Path, day,
     만들므로, 분할본도 전부 같은 이름표를 답니다. 토큰은 ASCII 라 asset_name 의
     정리/해시를 거쳐도 접두사로 그대로 남습니다(해시는 stem 에만 붙음).
     """
+    from .release import asset_name
     from .state import sha256_file
 
-    digest = sha256_file(path)          # 내용 해시 — 이름/접두사와 무관(중복 방지 키)
-    if store.is_uploaded(digest):
-        return
-    _check_recording_public(cfg, uploader)
     tag = _recording_tag(cfg, day, in_class=in_class)
     kind = "lecture" if in_class else "recording"
     prefix = f"{cfg.machine_label}_{kind}_"
+    digest = sha256_file(path)          # 내용 해시 — 중복 방지 키
+    # 내용만으로 건너뛰면 '내용이 같은 다른 파일' 이 빠집니다 — 길이가 같은 무음 WAV 두 개
+    # (마이크·시스템 둘 다 무음)는 바이트까지 같아, 합치기 실패로 따로 올릴 때 한 트랙이
+    # 올라가지 않고 저장소 쪽 합치기가 영영 기다렸습니다. 같은 내용이 '같은 이름' 으로
+    # 올라갔을 때만 건너뜁니다. 접두사(수업/비수업)는 비교하지 않습니다 — 지킴이가 수업 여부를
+    # 다르게 알아도(올릴 목록에서 이미 빠짐) 같은 파일을 다른 태그로 또 올리면 안 되므로.
+    # 분할본은 이름 뒤에 .partNNN 이 붙어 기록됩니다.
+    done = (store.data.get("uploaded") or {}).get(digest) if store.is_uploaded(digest) else None
+    core = asset_name(path.name, unique_key=path.name)
+    if isinstance(done, dict):
+        recorded = str(done.get("asset", ""))
+        if not recorded or recorded.endswith(core) or f"{core}.part" in recorded:
+            return
+    _check_recording_public(cfg, uploader)
     result = uploader.upload(path, tag, prefix=prefix)
     store.mark_uploaded(
         digest, tag=tag,
