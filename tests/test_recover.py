@@ -144,12 +144,40 @@ def test_without_journal_pieces_are_still_joined(tmp_path):
     assert rec.segment().started_at == datetime(2026, 11, 23, 9, 15)   # stem 에서
 
 
-def test_no_ffmpeg_defers_to_record_remux(tmp_path):
+def test_no_ffmpeg_uploads_originals_and_still_allows_local_remux(tmp_path):
+    """예전에는 ffmpeg 가 없으면 `record remux` 를 누가 손으로 돌릴 때까지 아무것도 올라가지
+    않았다(고아 파일). 이제 WAV·tracks.json 을 따로 올려 저장소 쪽이 합치고, PC 에서도
+    나중에 remux 할 수 있게 pending 을 남긴다."""
+    from syncnote.recorder import separate
+
     work = _crashed(tmp_path, video=False)
     [lo] = RV.find_leftovers(tmp_path / "recordings")
-    rec = RV.finalize(lo, _cfg(), mux=_fake_mux([]), ffmpeg_ok=False)
-    assert rec.pending is not None and rec.pending.exists() and not rec.finals
+    calls = []
+    rec = RV.finalize(lo, _cfg(), mux=_fake_mux(calls), ffmpeg_ok=False)
+    assert not calls, "PC 에서 합치지 않는다"
+    assert rec.pending is not None and rec.pending.exists()
+    names = [p.name for p in rec.finals]
+    assert set(names[:-1]) == {f"{STEM}.system.wav", f"{STEM}.mic.wav"}
+    assert names[-1] == f"{STEM}{separate.SUFFIX}", "tracks.json 은 맨 뒤"
+    assert all(p.exists() and p.parent.name == "audio" for p in rec.finals[:-1])
+    d = separate.read_tracks(rec.finals[-1])
+    assert d["video"] is None and len(d["tracks"]) == 2
     assert not (work / f"{STEM}.journal.json").exists()
+    assert RV.find_leftovers(tmp_path / "recordings") == []
+
+
+def test_no_ffmpeg_with_video_uploads_the_screen_too(tmp_path):
+    """예전에는 '화면 조각은 남겨 둠' 으로 .work 에 남아 아무도 올리지 않았다."""
+    from syncnote.recorder import separate
+
+    work = _crashed(tmp_path)
+    [lo] = RV.find_leftovers(tmp_path / "recordings")
+    rec = RV.finalize(lo, _cfg(), mux=_fake_mux([]), ffmpeg_ok=False)
+    names = [p.name for p in rec.finals]
+    assert names[0] == f"{STEM}.video.mkv" and names[-1] == f"{STEM}{separate.SUFFIX}"
+    assert (work.parent / f"{STEM}.video.mkv").exists()
+    assert separate.read_tracks(rec.finals[-1])["video"]["file"] == f"{STEM}.video.mkv"
+    assert RV.find_leftovers(tmp_path / "recordings") == []
 
 
 def test_busy_recorder_pieces_are_left_alone(tmp_path):

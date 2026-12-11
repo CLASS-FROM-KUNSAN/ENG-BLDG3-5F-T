@@ -966,6 +966,23 @@ class RecordingSession:
                 meta=self.meta, segment_index=index, ended_at=ended_at,
                 delete_wav=not keep_wav, course_id=str(getattr(self.course, "id", "") or ""),
                 started=now)
+            # 예전에는 누가 `record remux` 를 손으로 돌릴 때까지 아무것도 올라가지 않았습니다(고아
+            # 파일). WAV 와 tracks.json(화면 없음)을 따로 올려 저장소 쪽(merge-tracks)이 소리 파일로
+            # 만듭니다. pending 은 PC 에서 나중에 직접 만들 때를 위해 그대로 둡니다.
+            from .separate import write_tracks
+            wavs = [(t.name, wav_copies.get(t.name, t.path), t.started_at or audio_started)
+                    for t in audio_results if not t.error and wav_copies.get(t.name)]
+            if wavs:
+                try:
+                    note = write_tracks(out_dir / f"{stem}.{container}", None, wavs,
+                                        layout=str(cfg.get("recording.audio.track_layout", "separate")),
+                                        meta=self.meta, segment_index=index, ended_at=ended_at,
+                                        mic_gain_filter=autogain.from_config(cfg),
+                                        reason="ffmpeg 없음 — 저장소 쪽에서 소리 파일로 만듦")
+                    fallback.media.extend(Path(p) for _n, p, _s in wavs)
+                    fallback.notes.append(note)
+                except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 녹음은 PC 에 남음
+                    log.error("tracks.json 을 쓰지 못했습니다(소리는 PC 에 남음): %s", exc)
 
         from .ffmpeg_util import duration_of
 

@@ -119,7 +119,14 @@ def test_audio_only_segment_keeps_wav_and_leaves_a_pending_note(tmp_path):
     pend = R.find_pending(out)
     assert len(pend) == 1
     d = json.loads(pend[0].read_text(encoding="utf-8"))
-    assert d["final"] == str(seg.path) and not seg.path.exists()       # 올릴 파일 없음 -> 업로드 안 됨
+    final = Path(d["final"])
+    assert final.suffix == ".mkv" and not final.exists()               # 파일은 나중에(remux)
+    # 예전에는 '올릴 파일 없음' 으로 아무것도 올라가지 않았다(고아). 이제 WAV → tracks.json 순서로
+    # 따로 올려 저장소 쪽이 소리 파일로 만든다.
+    note = out / (final.stem + ".tracks.json")
+    assert seg.upload_files == [wavs[0], note] and note.exists()
+    t = json.loads(note.read_text(encoding="utf-8"))
+    assert t["video"] is None and [x["file"] for x in t["tracks"]] == [wavs[0].name]
     assert [t["name"] for t in d["tracks"]] == ["system"]
     assert Path(d["tracks"][0]["path"]) == wavs[0]
     assert d["delete_wav"] is True and d["meta"]["label"] == "자료구조"
