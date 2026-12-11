@@ -191,7 +191,72 @@ def split_file(src: Path, out_dir: Path, chunk_bytes: int) -> list[Part]:
     return parts
 
 
-RESTORE_SH = """#!/usr/bin/env bash
+def byte_ranges(size: int, chunk_bytes: int) -> list[tuple[int, int, int]]:
+    """(번호(1부터), 시작 오프셋, 길이) — split_file 과 같은 경계."""
+    total = max(1, -(-size // chunk_bytes))
+    return [(i + 1, i * chunk_bytes, min(chunk_bytes, size - i * chunk_bytes)) for i in range(total)]
+
+
+class FileRange:
+    """파일의 [offset, offset+length) 만 읽는 스트림 — 조각을 디스크에 쓰지 않고 올리기 위해.
+
+    예전에는 큰 파일을 같은 디스크에 .partNNN 으로 복사한 뒤 올렸습니다. 3GB 녹화를
+    올리려면 3GB 가 더 비어 있어야 해서, 디스크가 모자랄 때 정확히 업로드가
+    실패했습니다(실기 GYM-2F 12-01~12-09 디스크 가득 참). 이제 원본에서 바로 읽습니다.
+
+    requests 는 파일 같은 본문의 길이를 Content-Length 헤더보다 우선해 스스로 잽니다
+    (__len__, 없으면 fileno 로 '파일 전체' 크기). 그래서 __len__ 이 이 구간 길이를
+    정확히 돌려줘야 합니다 — 틀리면 GitHub 가 400 Bad Content-Length 로 거절합니다.
+    """
+
+    def __init__(self, path: Path, offset: int, length: int) -> None:
+        # 본문 스트림이라 열린 채로 requests 에 넘깁니다. _request 가 끝나면 close() 합니다.
+        self._fh = Path(path).open("rb")  # noqa: SIM115
+        try:
+            self._fh.seek(offset)
+        except BaseException:
+            self._fh.close()
+            raise
+        self.length = length
+        self._left = length
+
+    def __len__(self) -> int:
+        return self._left
+
+    def read(self, n: int = -1) -> bytes:
+        if self._left <= 0:
+            return b""
+        want = self._left if n is None or n < 0 else min(n, self._left)
+        data = self._fh.read(want)
+        if not data:
+            # 파일이 그 사이 줄었습니다. 조용히 짧게 보내면 잘린 조각이 올라갑니다.
+            raise OSError(f"파일이 읽는 도중 짧아졌습니다: {self._fh.name} ({self._left}바이트 남음)")
+        self._left -= len(data)
+        return data
+
+    def __iter__(self):
+        while True:
+            block = self.read(8 * 1024 * 1024)
+            if not block:
+                return
+            yield block
+
+    def close(self) -> None:
+        self._fh.close()
+
+
+def sha256_range(path: Path, offset: int, length: int) -> str:
+    h = hashlib.sha256()
+    src = FileRange(path, offset, length)
+    try:
+        for block in src:
+            h.update(block)
+    finally:
+        src.close()
+    return h.hexdigest()
+
+
+RESTORE_SH ="""#!/usr/bin/env bash
 # 조각 파일을 원본으로 합칩니다.  사용법:  bash restore.sh <원본이름>
 set -e
 name="$1"
@@ -639,10 +704,28 @@ class ReleaseUploader:
                    name: str | None = None, label: str | None = None) -> dict[str, Any]:
         """파일 하나를 에셋으로 올립니다. 같은 이름이 있으면 지우고 다시 올립니다."""
         path = Path(path)
-        target = name or asset_name(path.name)
+        size = path.stat().st_size
+        return self._upload_body(release, name or asset_name(path.name), label, path.name, size,
+                                 lambda: path.open("rb"))
 
+    def upload_range(self, release: dict[str, Any], path: Path, offset: int, length: int, *,
+                     name: str, label: str | None = None) -> dict[str, Any]:
+        """파일의 한 구간을 에셋 하나로 — 조각 파일을 디스크에 만들지 않습니다."""
+        path = Path(path)
+        return self._upload_body(release, name, label, name, length,
+                                 lambda: FileRange(path, offset, length))
+
+    def upload_bytes(self, release: dict[str, Any], data: bytes, *,
+                     name: str, label: str | None = None) -> dict[str, Any]:
+        """메모리의 바이트를 에셋으로(분할 매니페스트 등 작은 것)."""
+        import io
+
+        return self._upload_body(release, name, label, name, len(data), lambda: io.BytesIO(data))
+
+    def _upload_body(self, release: dict[str, Any], target: str, label: str | None,
+                     type_name: str, size: int, factory) -> dict[str, Any]:
         if self.dry_run:
-            log.info("[dry-run] 업로드 생략: %s -> %s (%s)", path.name, target, _human(path.stat().st_size))
+            log.info("[dry-run] 업로드 생략: %s (%s)", target, _human(size))
             return {"name": target, "browser_download_url": "(dry-run)"}
 
         for asset in self.list_assets(release):
@@ -656,8 +739,7 @@ class ReleaseUploader:
         if not upload_url:
             raise ReleaseError("릴리스에 upload_url 이 없습니다.")
 
-        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        size = path.stat().st_size
+        ctype = mimetypes.guess_type(type_name)[0] or "application/octet-stream"
         log.info("업로드 시작: %s (%s)", target, _human(size))
 
         params = {"name": target}
@@ -670,7 +752,7 @@ class ReleaseUploader:
             params=params,
             # 재시도마다 파일을 다시 엽니다. 한 번만 열어서 넘기면
             # 재시도 때 0바이트가 올라갑니다.
-            data_factory=lambda: path.open("rb"),
+            data_factory=factory,
             headers={"Content-Type": ctype, "Content-Length": str(size)},
             timeout=None,
         )
@@ -691,12 +773,15 @@ class ReleaseUploader:
         return result
 
     def upload(self, path: Path, tag: str, *, prefix: str = "",
-               keep_parts: bool = False, tmp_dir: Path | None = None,
+               tmp_dir: Path | None = None,
                rel_path: str | None = None) -> dict[str, Any]:
-        """파일 하나를 릴리스에 올립니다. 2GiB 를 넘으면 자동 분할합니다.
+        """파일 하나를 릴리스에 올립니다. 상한을 넘으면 원본에서 구간별로 나눠 올립니다.
+
+        tmp_dir 는 예전 호환용입니다 — 이제 조각을 디스크에 만들지 않아 쓰지 않습니다.
 
         반환: {"tag", "assets": [...], "split": bool, "sha256": str}
         """
+        del tmp_dir
         path = Path(path)
         if not path.exists():
             raise ReleaseError(f"올릴 파일이 없습니다: {path}")
@@ -715,22 +800,26 @@ class ReleaseUploader:
             return {"tag": tag, "assets": [asset], "split": False, "sha256": digest}
 
         # --- 분할 ---
+        # 조각을 디스크에 복사하지 않고 원본의 바이트 구간을 바로 올립니다. 예전에는
+        # 같은 디스크에 .partNNN 을 만들어, 올리는 데만 파일 크기만큼 빈 공간이 더
+        # 필요했습니다 — 디스크가 모자랄 때 정확히 실패하는 구조였습니다.
         log.warning(
-            "%s 가 %s 로 상한(%s)을 넘습니다. 분할 업로드합니다.",
+            "%s 가 %s 로 상한(%s)을 넘습니다. 분할 업로드합니다(디스크에 조각을 만들지 않음).",
             path.name, _human(size), _human(self.chunk_bytes),
         )
-        work = Path(tmp_dir or path.parent) / f".parts-{path.stem}"
-        parts = split_file(path, work, self.chunk_bytes)
+        ranges = byte_ranges(size, self.chunk_bytes)
+        total = len(ranges)
         # 조각마다 해시를 남깁니다. 원본 해시만으로는 '같은 크기의 다른 조각' 을
         # 가려낼 수 없습니다(홈 정리 검토에서 재현).
-        part_info = [{"name": f"{base}.part{p.index:03d}", "size": p.path.stat().st_size,
-                      "sha256": sha256_file(p.path)} for p in parts]
+        part_info = [{"name": f"{base}.part{idx:03d}", "size": length,
+                      "sha256": sha256_range(path, offset, length)}
+                     for idx, offset, length in ranges]
 
         manifest = {
             "original_name": path.name,
             "original_size": size,
             "sha256": digest,
-            "part_count": len(parts),
+            "part_count": total,
             "part_prefix": base,
             "parts": part_info,
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -739,36 +828,20 @@ class ReleaseUploader:
                 "linux_macos": f'cat {base}.part* > "{path.name}"',
             },
         }
-        manifest_path = work / f"{path.name}.parts.json"
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        (work / "restore.sh").write_text(RESTORE_SH, encoding="utf-8", newline="\n")
-        (work / "restore.bat").write_text(RESTORE_BAT, encoding="utf-8", newline="\r\n")
 
         uploaded = []
-        try:
-            for part in parts:
-                uploaded.append(
-                    self.upload_one(
-                        release, part.path,
-                        name=f"{base}.part{part.index:03d}",
-                        label=f"{path.name} ({part.index}/{part.total})",
-                    )
-                )
+        for idx, offset, length in ranges:
             uploaded.append(
-                self.upload_one(release, manifest_path, name=f"{base}.parts.json",
-                                label=f"{path.name} 복원 정보")
+                self.upload_range(
+                    release, path, offset, length,
+                    name=f"{base}.part{idx:03d}",
+                    label=f"{path.name} ({idx}/{total})",
+                )
             )
-        finally:
-            if not keep_parts:
-                for part in parts:
-                    part.path.unlink(missing_ok=True)
-                manifest_path.unlink(missing_ok=True)
-                (work / "restore.sh").unlink(missing_ok=True)
-                (work / "restore.bat").unlink(missing_ok=True)
-                try:
-                    work.rmdir()
-                except OSError:
-                    pass
+        uploaded.append(
+            self.upload_bytes(release, json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+                              name=f"{base}.parts.json", label=f"{path.name} 복원 정보")
+        )
 
         return {"tag": tag, "assets": uploaded, "split": True, "sha256": digest,
                 "parts": part_info}
