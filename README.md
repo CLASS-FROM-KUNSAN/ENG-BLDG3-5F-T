@@ -321,7 +321,11 @@ docs\
   CLOUD_SYNC.md          PC 없이 수집하기 (GitHub Actions)
   TERMINAL_AUDIO.md      소리만 녹음 + cron / 작업 스케줄러
   STREAMING.md           실시간 송출 (Tailscale + GitHub 이슈)
+  research\              조사 자료 — 주제별 정리 + 구현 상황표
 ```
+
+조사 자료는 [docs/research/](docs/research/README.md) 에 주제별로 정리해 두었습니다.
+어떤 권고가 실제로 코드에 들어갔고 무엇이 미적용인지 **구현 상황표**로 대조합니다.
 
 산출물은 저장소가 아니라 `%LOCALAPPDATA%\sync-note\` 에 쌓입니다
 (`general.data_dir` 로 바꿀 수 있습니다).

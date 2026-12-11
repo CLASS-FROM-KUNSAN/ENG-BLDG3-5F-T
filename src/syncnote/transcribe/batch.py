@@ -18,7 +18,7 @@ from typing import Any
 
 from ..logging_setup import get as get_logger
 from ..paths import Layout
-from . import formats
+from . import formats, vadreset
 from .cleanup import Cleaner
 from .cleanup import from_config as cleaner_from_config
 from .engine import EngineSpec
@@ -121,6 +121,131 @@ def _queue_audio_seconds(items: list[dict[str, Any]]) -> float:
 
 
 # ---------------------------------------------------------------------------
+# 디코딩·VAD 설정
+# ---------------------------------------------------------------------------
+# 기본값은 조사 자료의 환각 억제 권고다(docs/research/03-whisper-korean.md).
+# 예전에는 beam_size=5 / condition_on_previous_text=True 가 코드에 박혀 있었는데,
+# 자료의 비음성 실험에서는 beam 1 의 환각률이 가장 낮았고 키울수록 늘었다. 그리고
+# cleanup.py 가 사후에 걸러 온 '반복 루프' 의 원인이 바로 이전 문맥 전달이다.
+#
+# 상수로 두지 않고 설정으로 뺀 이유: 자료가 "한 설정을 모든 환경의 정답으로 고정할 수
+# 없다. 같은 녹음으로 비교하라" 고 반복해서 경계한다. 예전 값으로 되돌릴 수 있어야 한다.
+PROMPT_MAX_CHARS = 400
+
+
+#   ※ temperature 는 **사다리**(목록)로 둔다. 2026-12-11 실측에서 단일 값 0.0 으로
+#     고정하니 Whisper 의 '온도 올려 재시도' 가 꺼져, VAD 를 끈 61초 오디오가
+#     "1. 2. 2. 3. 3. 4. 5. 5. 5…" 로 무너졌다(핵심어 적중 9/11 -> 5/11). 그 재시도가
+#     반복 루프의 탈출구다. 자료는 temperature 0 을 '비교의 출발점' 으로 말했을 뿐
+#     영구 설정으로 권하지 않았다 — 사다리의 첫 값이 0 이면 그 요구는 이미 만족된다.
+TEMPERATURE_LADDER: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+
+
+@dataclass
+class DecodeOptions:
+    beam_size: int = 1
+    temperature: float | tuple[float, ...] = TEMPERATURE_LADDER
+    condition_on_previous_text: bool = False
+    initial_prompt: str = ""
+    # faster-whisper 가 '무음' 이라 보고 구간을 통째로 건너뛰는 기준. 1.0 = 끔.
+    # 건너뛴 구간은 cleanup 을 거치지 않아 review.json 에도 남지 않는다 — 실제 강의
+    # (2026-12-11, 42분) 에서 기본 0.6 이 강의 30초 창 5개를 흔적 없이 지웠다.
+    # 끄면 그 판단을 cleanup 이 하고, 버린 것은 review.json 에 남는다.
+    no_speech_threshold: float = 1.0
+
+    @classmethod
+    def from_config(cls, cfg) -> DecodeOptions:
+        raw = cfg.get("transcribe.decode.temperature", list(TEMPERATURE_LADDER))
+        temp: float | tuple[float, ...]
+        temp = tuple(float(t) for t in raw) if isinstance(raw, list) else float(raw)
+        return cls(
+            beam_size=max(1, int(cfg.get("transcribe.decode.beam_size", 1))),
+            temperature=temp,
+            condition_on_previous_text=bool(
+                cfg.get("transcribe.decode.condition_on_previous_text", False)
+            ),
+            initial_prompt=build_prompt(
+                str(cfg.get("transcribe.decode.initial_prompt", "") or ""),
+                str(cfg.get("transcribe.decode.term_file", "") or ""),
+            ),
+            no_speech_threshold=float(cfg.get("transcribe.decode.no_speech_threshold", 1.0)),
+        )
+
+    def as_meta(self) -> dict[str, Any]:
+        """어떤 설정으로 뽑은 전사인지 결과 파일에 남긴다(재현성)."""
+        return {
+            "beam_size": self.beam_size,
+            "temperature": (list(self.temperature)
+                            if isinstance(self.temperature, tuple) else self.temperature),
+            "condition_on_previous_text": self.condition_on_previous_text,
+            "initial_prompt_chars": len(self.initial_prompt),
+            "no_speech_threshold": self.no_speech_threshold,
+        }
+
+
+@dataclass
+class VadOptions:
+    """faster-whisper 내부 Silero VAD 파라미터."""
+
+    min_silence_ms: int = 800
+    speech_pad_ms: int = 300
+    min_speech_ms: int = 500
+    threshold: float = 0.5
+    # VAD 상태를 이 간격(초)마다 새로 시작합니다. 0 이면 faster-whisper 기본
+    # (파일 끝까지 상태를 이어 감). 이유는 vadreset.py 머리말 — 실제 강의에서
+    # 상태가 '말소리 없음' 에 고정돼 41분 중 41분이 버려졌습니다.
+    reset_s: float = 30.0
+
+    @classmethod
+    def from_config(cls, cfg) -> VadOptions:
+        return cls(
+            min_silence_ms=max(0, int(cfg.get("transcribe.vad.min_silence_ms", 800))),
+            speech_pad_ms=max(0, int(cfg.get("transcribe.vad.speech_pad_ms", 300))),
+            min_speech_ms=max(0, int(cfg.get("transcribe.vad.min_speech_ms", 500))),
+            threshold=float(cfg.get("transcribe.vad.threshold", 0.5)),
+            reset_s=max(0.0, float(cfg.get("transcribe.vad.reset_s", 30))),
+        )
+
+    def as_parameters(self) -> dict[str, Any]:
+        return {
+            "min_silence_duration_ms": self.min_silence_ms,
+            "speech_pad_ms": self.speech_pad_ms,
+            "min_speech_duration_ms": self.min_speech_ms,
+            "threshold": self.threshold,
+        }
+
+    def as_meta(self) -> dict[str, Any]:
+        # reset_s 는 faster-whisper 의 VadOptions 인자가 아니라 as_parameters 에
+        # 넣으면 안 됩니다(모델이 모르는 키로 실패). 기록용으로만 합칩니다.
+        return {**self.as_parameters(), "state_reset_s": self.reset_s}
+
+
+def build_prompt(prompt: str, term_file: str = "", *, limit: int = PROMPT_MAX_CHARS) -> str:
+    """강의 용어 목록을 initial_prompt 로 만든다.
+
+    자료의 경고를 그대로 반영한다 — 긴 문장을 넣지 말고 **반복되는 용어와 표기 규칙만**
+    넣는다. 프롬프트가 길면 모델이 그 문장을 따라 쓰기 시작한다(그 자체가 환각이 된다).
+    그래서 limit 를 넘기면 자른다.
+    """
+    parts = [prompt.strip()] if prompt.strip() else []
+    if term_file:
+        try:
+            raw = Path(term_file).read_text(encoding="utf-8")
+        except OSError as exc:            # 파일이 없거나 못 읽어도 전사는 계속한다
+            log.warning("강의 용어 파일을 읽지 못했습니다(프롬프트 없이 진행): %s", exc)
+            raw = ""
+        terms = [ln.strip() for ln in raw.splitlines()]
+        terms = [t for t in terms if t and not t.startswith("#")]
+        if terms:
+            parts.append(", ".join(terms))
+    out = " ".join(parts).strip()
+    if len(out) > limit:
+        out = out[:limit].rstrip(" ,")
+        log.info("강의 용어 프롬프트가 길어 %d자로 잘랐습니다.", limit)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 전사
 # ---------------------------------------------------------------------------
 @dataclass
@@ -149,6 +274,9 @@ def transcribe_file(
     cleaner: Cleaner | None = None,
     perf: Profile | None = None,
     device: str = "cpu",
+    decode: DecodeOptions | None = None,
+    vad: VadOptions | None = None,
+    review_max: int = 200,
 ) -> Result:
     """오디오 하나를 전사해 결과 파일들을 씁니다."""
     audio = Path(audio)
@@ -159,34 +287,55 @@ def transcribe_file(
     started = time.time()
     log.info("전사 시작: %s", audio.name)
 
+    decode = decode or DecodeOptions()
+    vad = vad or VadOptions()
     candidates = parse_language(language)
     log.info("  언어: %s", describe_language(candidates))
+    if vad_filter:
+        vadreset.install(vad.reset_s)
     segments_iter, info = model.transcribe(
         str(audio),
         language=whisper_argument(candidates),
         vad_filter=vad_filter,
-        vad_parameters={"min_silence_duration_ms": 800} if vad_filter else None,
-        beam_size=5,
+        vad_parameters=vad.as_parameters() if vad_filter else None,
+        beam_size=decode.beam_size,
+        temperature=decode.temperature,
         word_timestamps="json" in output_formats,
-        condition_on_previous_text=True,
+        condition_on_previous_text=decode.condition_on_previous_text,
+        initial_prompt=decode.initial_prompt or None,
+        no_speech_threshold=decode.no_speech_threshold,
     )
 
     cleaner = cleaner or Cleaner()
     segments: list[formats.Segment] = []
+    # 버린 구간. 자료의 요구: 의심 결과는 삭제하지 말고 '검토 필요' 로 따로 남긴다.
+    # 예전에는 DEBUG 로그로만 흘러가 뒤에 확인할 길이 없었다.
+    dropped: list[dict[str, Any]] = []
     last_report = time.time()
     for seg in segments_iter:
-        drop, reason = cleaner.should_drop(
-            seg.text,
-            getattr(seg, "no_speech_prob", None),
-            getattr(seg, "avg_logprob", None),
-        )
+        nsp = getattr(seg, "no_speech_prob", None)
+        lp = getattr(seg, "avg_logprob", None)
+        drop, reason = cleaner.should_drop(seg.text, nsp, lp)
         if drop:
             log.debug("[%.0fs] 제거(%s): %s", seg.start, reason, seg.text.strip()[:50])
+            if len(dropped) < max(0, review_max):
+                dropped.append({
+                    "start": round(float(seg.start), 3),
+                    "end": round(float(seg.end), 3),
+                    "text": seg.text.strip(),
+                    "reason": reason,
+                    "no_speech_prob": round(nsp, 3) if nsp is not None else None,
+                    "avg_logprob": round(lp, 3) if lp is not None else None,
+                })
             continue
         words = []
         if getattr(seg, "words", None):
             words = [{"start": w.start, "end": w.end, "word": w.word} for w in seg.words]
-        segments.append(formats.Segment(seg.start, seg.end, seg.text.strip(), words))
+        segments.append(formats.Segment(
+            seg.start, seg.end, seg.text.strip(), words,
+            no_speech_prob=round(nsp, 3) if nsp is not None else None,
+            avg_logprob=round(lp, 3) if lp is not None else None,
+        ))
         # 긴 파일에서 멈춘 것처럼 보이지 않도록 진행 상황을 찍습니다.
         if time.time() - last_report > 30:
             log.info("  ... %.0f분 지점까지 전사", seg.end / 60)
@@ -214,15 +363,25 @@ def transcribe_file(
         "audio_seconds": audio_seconds,
         "transcribed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "elapsed_seconds": round(spent, 1),
+        # 어떤 설정으로 뽑은 전사인지 남긴다 — 자료가 재현성을 위해 '버전과 실행 환경
+        # 고정' 을 강조한다. 설정을 바꿔 비교하려면 결과 파일에 설정이 있어야 한다.
+        "decode": decode.as_meta(),
+        "vad": vad.as_meta() if vad_filter else None,
         "cleanup": {
             "kept": cleaner.stats.kept,
             "dropped": cleaner.stats.dropped,
             "dropped_phrase": cleaner.stats.dropped_phrase,
             "dropped_silence": cleaner.stats.dropped_silence,
             "dropped_repeat": cleaner.stats.dropped_repeat,
+            "dropped_placeholder": cleaner.stats.dropped_placeholder,
         },
     }
     outputs = formats.write_all(out_stem, segments, output_formats, header=header, meta=meta)
+    # 버린 것이 있으면 검토 파일을 쓴다(formats 설정과 무관 — 사람이 봐야 하는 자료다).
+    if dropped:
+        outputs.append(formats.write_review(
+            Path(f"{out_stem}.review.json"), dropped, meta=meta))
+        log.info("  검토 필요 %d개 구간: %s.review.json", len(dropped), Path(out_stem).name)
 
     log.info(
         "전사 완료: %s  (음성 %.1f분 / 소요 %.1f분 / 배속 %.1fx)",
@@ -260,6 +419,16 @@ def run_queue(cfg, layout: Layout, *, limit: int = 0,
     output_formats = tuple(cfg.get("transcribe.formats", ["txt", "srt"]))
     default_language = language or str(cfg.get("transcribe.language", "ko"))
     vad = bool(cfg.get("transcribe.batch.vad_filter", True))
+    decode_opts = DecodeOptions.from_config(cfg)
+    vad_opts = VadOptions.from_config(cfg)
+    review_max = int(cfg.get("transcribe.cleanup.review_max", 200))
+    log.info(
+        "  디코딩: beam %d / temperature %s / 이전문맥 %s%s",
+        decode_opts.beam_size, decode_opts.temperature,
+        "전달" if decode_opts.condition_on_previous_text else "끊음",
+        f" / 용어 프롬프트 {len(decode_opts.initial_prompt)}자"
+        if decode_opts.initial_prompt else "",
+    )
 
     from .engine import pick_device
 
@@ -308,6 +477,7 @@ def run_queue(cfg, layout: Layout, *, limit: int = 0,
                     # 마지막 문장이 다음 파일의 첫 문장과 '반복' 으로 묶입니다.
                     cleaner=cleaner_from_config(cfg),
                     perf=perf, device=device,
+                    decode=decode_opts, vad=vad_opts, review_max=review_max,
                 )
             )
             queue.remove(item["audio"])
