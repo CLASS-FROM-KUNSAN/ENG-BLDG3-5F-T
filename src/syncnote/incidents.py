@@ -63,6 +63,8 @@ RULES: tuple[Rule, ...] = (
     # 디스크·시스템
     Rule("SYS.DISK.FULL", "critical", r"No space left|Errno 28|디스크.*가득", warn=True,
          title="디스크가 가득 참"),
+    Rule("SYS.DISK.RESERVE_USED", "critical", r"(?!)", title="디스크 위험 수위 — 비상 공간을 풀었음"),
+    Rule("SYS.DISK.OVERFLOW", "warning", r"(?!)", title="C: 부족 — 녹화를 다른 드라이브에 씀"),
     Rule("SYS.UNCAUGHT", "critical", r"예기치 못한 오류|처리되지 않은 예외|Unhandled exception",
          title="처리되지 않은 오류"),
     # 녹화 — 잠금·넘겨받기

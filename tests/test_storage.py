@@ -1,0 +1,209 @@
+"""C: 가 모자랄 때 — 비상 공간과 다른 드라이브로 넘기기(storage.py).
+
+실기 GYM-2F 12-01~12-09: 디스크가 가득 차 합치기가 수십 번 실패하고, 세그먼트가 몇 초에
+끊기고, 소리 트랙이 빠진 채 올라갔다. 녹화는 남은 공간을 한 번도 보지 않았다.
+사용자 결정: 비상 5GB · 10GB 아래면 다른 드라이브 · USB 같은 이동식도.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+import pytest
+
+from syncnote import storage as S
+
+GB = S.GB
+FIXED, REMOVABLE = S.DRIVE_FIXED, S.DRIVE_REMOVABLE
+
+
+def _free(table: dict[str, int]):
+    """드라이브 글자 -> 남은 바이트."""
+    def f(p):
+        return table.get(Path(p).anchor.upper() or str(p)[:3].upper())
+    return f
+
+
+SET = S.Settings(reserve_bytes=5 * GB, overflow_below=10 * GB, removable=True)
+C = Path("C:/data/recordings")
+
+
+def test_enough_space_stays_on_the_recording_drive():
+    assert S.pick_root(C, SET, drives=[(Path("D:/"), FIXED)], free=_free({"C:\\": 50 * GB})) == C
+
+
+def test_low_space_moves_to_a_fixed_drive_first():
+    free = _free({"C:\\": 3 * GB, "D:\\": 20 * GB, "E:\\": 900 * GB})
+    drives = [(Path("C:/"), FIXED), (Path("E:/"), REMOVABLE), (Path("D:/"), FIXED)]
+    assert S.pick_root(C, SET, drives=drives, free=free) == Path("D:/sync-note-overflow/recordings"), \
+        "이동식이 더 넉넉해도 붙박이 먼저"
+
+
+def test_removable_is_used_when_no_fixed_drive_fits():
+    free = _free({"C:\\": 3 * GB, "D:\\": 5 * GB, "E:\\": 64 * GB})
+    drives = [(Path("D:/"), FIXED), (Path("E:/"), REMOVABLE)]
+    assert S.pick_root(C, SET, drives=drives, free=free) == Path("E:/sync-note-overflow/recordings")
+    no_usb = S.Settings(overflow_below=10 * GB, removable=False)
+    assert S.pick_root(C, no_usb, drives=drives, free=free) == Path("D:/sync-note-overflow/recordings"), \
+        "이동식을 끄면 기준 미달이어도 1GB 넘게 더 넉넉한 붙박이로"
+
+
+def test_nothing_better_stays_put():
+    free = _free({"C:\\": 3 * GB, "D:\\": 3 * GB + 100})
+    assert S.pick_root(C, SET, drives=[(Path("D:/"), FIXED)], free=free) == C
+    assert S.pick_root(C, SET, drives=[], free=free) == C
+
+
+def test_unknown_free_space_keeps_the_old_behaviour():
+    assert S.pick_root(C, SET, drives=[(Path("D:/"), FIXED)], free=lambda p: None) == C
+
+
+def test_switched_off_never_moves():
+    off = S.Settings(overflow_below=0)
+    assert S.pick_root(C, off, drives=[(Path("D:/"), FIXED)], free=_free({"C:\\": 0, "D:\\": 99 * GB})) == C
+
+
+def test_segment_dir_keeps_the_date_and_class_structure(tmp_path):
+    rec = tmp_path / "data" / "recordings"
+    session = rec / "2026-12-09" / "운동과건강"
+    other = tmp_path / "other"
+    other.mkdir()
+    root = other / "sync-note-overflow" / "recordings"
+    # pick_root 를 직접 고정해 구조만 봅니다.
+    orig = S.pick_root
+    try:
+        S.pick_root = lambda primary, s, **kw: root
+        got = S.segment_dir(session, rec, tmp_path / "state", SET)
+    finally:
+        S.pick_root = orig
+    assert got == root / "2026-12-09" / "운동과건강" and got.is_dir()
+    assert S.known_roots(tmp_path / "state") == [root], "지킴이·복구가 같이 보도록 적어 둠"
+
+    class L:
+        recordings = rec
+        state = tmp_path / "state"
+
+    assert S.all_recording_roots(L()) == [rec, root]
+
+
+def test_unplugged_drive_is_skipped_but_remembered(tmp_path):
+    S.remember_root(tmp_path, tmp_path / "gone" / "recordings")
+    assert S.known_roots(tmp_path) == []
+    assert S.known_roots(tmp_path, existing_only=False) == [tmp_path / "gone" / "recordings"]
+
+
+# ---------------------------------------------------------------------------
+#  비상 공간
+# ---------------------------------------------------------------------------
+
+def test_reserve_is_taken_only_when_it_will_not_trigger_overflow(tmp_path):
+    small = S.Settings(reserve_bytes=1024 * 1024, overflow_below=10 * GB)
+    assert S.ensure_reserve(tmp_path, small, free=lambda p: 10 * GB) is False, \
+        "잡으면 기준 아래로 떨어지므로 잡지 않음"
+    assert S.ensure_reserve(tmp_path, small, free=lambda p: 11 * GB) is True
+    assert S.reserve_path(tmp_path).stat().st_size == 1024 * 1024
+    off = S.Settings(reserve_bytes=0)
+    assert S.ensure_reserve(tmp_path, off) is False and not S.reserve_path(tmp_path).exists()
+
+
+def test_reserve_is_released_at_danger_level_and_becomes_a_github_issue(tmp_path, caplog):
+    from syncnote import incidents
+
+    S.reserve_path(tmp_path).write_bytes(b"\0" * 1000)
+    assert S.release_reserve_if_low(tmp_path, free=lambda p: 5 * GB) is False
+    with caplog.at_level(logging.ERROR, logger="syncnote.storage"):
+        assert S.release_reserve_if_low(tmp_path, free=lambda p: 200 * 1024 * 1024) is True
+    assert not S.reserve_path(tmp_path).exists()
+    rec = next(r for r in caplog.records if getattr(r, "incident", None))
+    assert incidents.classify(rec)[0] == "SYS.DISK.RESERVE_USED"
+
+
+def test_reserve_is_not_released_for_work_on_another_drive(tmp_path):
+    S.reserve_path(tmp_path).write_bytes(b"\0" * 10)
+    other = Path("Z:/x") if Path(tmp_path).anchor.upper() != "Z:\\" else Path("Y:/x")
+    assert S.release_reserve_if_low(tmp_path, other, free=lambda p: 0) is False
+    assert S.reserve_path(tmp_path).exists()
+
+
+def test_reserve_is_released_when_the_merge_needs_more_than_is_free(tmp_path):
+    S.reserve_path(tmp_path).write_bytes(b"\0" * 10)
+    assert S.release_reserve_if_low(tmp_path, need=3 * GB, free=lambda p: 2 * GB) is True
+
+
+# ---------------------------------------------------------------------------
+#  실제 기기
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(os.name != "nt", reason="드라이브 목록은 Windows 에서만")
+def test_real_drive_listing_finds_the_system_drive():
+    drives = S.list_drives()
+    sysdrive = (os.environ.get("SYSTEMDRIVE", "C:") + "\\").upper()
+    assert any(str(d).upper() == sysdrive and k == FIXED for d, k in drives)
+
+
+def test_real_free_space_reads(tmp_path):
+    assert (S.free_bytes(tmp_path) or 0) > 0
+    assert (S.free_bytes(tmp_path / "not" / "yet") or 0) > 0, "아직 없는 폴더는 상위로 잼"
+
+
+def test_config_defaults_match_the_user_decisions():
+    from syncnote import config as C
+
+    d = C.DEFAULTS["recording"]["storage"]
+    assert (d["reserve_gb"], d["overflow_below_gb"], d["overflow_removable"]) == (5, 10, True)
+
+
+def test_guard_watches_recordings_on_the_overflow_drive(tmp_path):
+    """다른 드라이브에 쓴 녹화도 지킴이가 '확인됨' 까지."""
+    from syncnote.recorder import guard as G
+
+    main = tmp_path / "C" / "recordings"
+    over = tmp_path / "D" / "sync-note-overflow" / "recordings"
+    a = main / "2026-12-09" / "운동과건강" / "20261209_090000_part001.mkv"
+    b = over / "2026-12-09" / "운동과건강" / "20261209_093000_part002.mkv"
+    for f in (a, b):
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"x")
+    sent = []
+    hooks = G.Hooks(busy=lambda: None, recover=lambda: None, verify=lambda p: None,
+                    rebuild=lambda p, s=True: "x", digest=lambda p: str(p),
+                    record=lambda d: None,
+                    upload=lambda p: sent.append(p.name) or {"tag": "t", "asset": p.name},
+                    remote=lambda p, r: True, forget=lambda d: None)
+    g = G.Guard([main, over], G.Ledger(tmp_path / "ledger.json"), hooks)
+    g.tick()
+    assert sorted(sent) == [a.name, b.name]
+    g.roots = [main]                     # USB 를 뺐다 — 장부에서는 빠지지만
+    g.tick()
+    g.roots = [main, over]               # 다시 꽂으면 다시 봄(이미 올린 기록으로 중복 없음)
+    assert b.exists()
+
+
+def test_session_logs_the_overflow_once_as_an_issue(tmp_path, monkeypatch, caplog):
+    from syncnote import incidents
+    from syncnote.paths import Layout
+    from syncnote.recorder.session import RecordingSession
+
+    class Cfg:
+        machine_label = "PC-1"
+
+        def get(self, k, d=None):
+            return d
+
+        def section(self, _k):
+            return {}
+
+    s = RecordingSession(Cfg(), Layout(tmp_path), "운동과건강")
+    out = Layout(tmp_path).recordings / "2026-12-09" / "운동과건강"
+    target = tmp_path / "D" / "sync-note-overflow" / "recordings" / "2026-12-09" / "운동과건강"
+    monkeypatch.setattr(S, "segment_dir", lambda *a, **k: target)
+    with caplog.at_level(logging.WARNING, logger="syncnote.recorder.session"):
+        assert s._segment_dir(out) == target
+        assert s._segment_dir(out) == target
+    issues = [r for r in caplog.records if getattr(r, "incident", None)]
+    assert len(issues) == 1 and incidents.classify(issues[0])[0] == "SYS.DISK.OVERFLOW"
+
+    monkeypatch.setattr(S, "segment_dir", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+    assert s._segment_dir(out) == out, "공간을 못 보면 예전처럼 원래 자리에"

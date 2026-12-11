@@ -177,6 +177,16 @@ def _doctor(args, rep: dict) -> int:
                  if _todo else "못 올린 녹화 없음")
         print(f"  녹화 지킴이      : {_line}")
         info("녹화 지킴이", _line)
+        # 녹화 드라이브 공간·비상 공간·다른 드라이브(storage.py) — 알림만
+        from . import storage as _st
+        _free = _st.free_bytes(layout.recordings)
+        _res = _st.reserve_path(layout.state)
+        _over = _st.known_roots(layout.state, existing_only=False)
+        _sline = (f"남은 공간 {_free / _st.GB:.1f}GB" if _free is not None else "남은 공간 모름") + \
+                 f" · 비상 공간 {'있음' if _res.exists() else '없음'}" + \
+                 (f" · 다른 드라이브에 쓴 적 있음: {', '.join(str(r) for r in _over)}" if _over else "")
+        print(f"  녹화 저장공간    : {_sline}")
+        info("녹화 저장공간", _sline)
     except config_module.ConfigError as exc:
         print(f"  설정 파일        : 실패\n{exc}")
         rep["config_error"] = str(exc)
@@ -1072,7 +1082,9 @@ def _recover_recordings(cfg, layout: Layout, *, upload: bool, dry_run: bool) -> 
         return 0
     try:
         store = _store(layout, "recordings")
-        done = recover.recover_all(layout.recordings, cfg, busy=busy)
+        from . import storage
+        done = [r for root in storage.all_recording_roots(layout)
+                for r in recover.recover_all(root, cfg, busy=busy)]
         for r in done:
             if not r.finals:
                 continue
@@ -1668,11 +1680,15 @@ def cmd_record_guard(args) -> int:
         print("녹화 지킴이가 이미 돌고 있습니다.")
         return 0
     try:
-        g = G.Guard(layout.recordings, ledger, _guard_hooks(cfg, layout, dry_run=args.dry_run),
+        from . import storage
+        g = G.Guard(storage.all_recording_roots(layout), ledger,
+                    _guard_hooks(cfg, layout, dry_run=args.dry_run),
                     max_attempts=int(cfg.get("recording.guard.max_attempts", 6)),
                     verify_remote=bool(cfg.get("recording.guard.verify_remote", True)))
         interval = max(1.0, float(cfg.get("recording.guard.interval_minutes", 5))) * 60
         while True:
+            g.roots = storage.all_recording_roots(layout)   # 새로 넘겨 쓴 드라이브·다시 꽂은 USB
+            _maintain_reserve(cfg, layout)
             s = g.tick()
             if s.skipped:
                 log.info("녹화 지킴이: 쉼 — %s", s.skipped)
@@ -1698,11 +1714,13 @@ def cmd_record_recover(args) -> int:
     from .recorder import outbox, recover
 
     cfg, layout = _load(args)
-    left = recover.find_leftovers(layout.recordings)
+    from . import storage
+    roots = storage.all_recording_roots(layout)
+    left = [lo for root in roots for lo in recover.find_leftovers(root)]
     waiting = outbox.items(layout.state)
     print(f"끝나지 않은 녹화 조각 {len(left)}개, 올릴 목록에 남은 파일 {len(waiting)}개")
     for lo in left:
-        print(f"  - {lo.out_dir.relative_to(layout.recordings)} / {lo.stem}"
+        print(f"  - {_rel_to_any(lo.out_dir, roots)} / {lo.stem}"
               f"  (화면 {len(lo.videos)}, 소리 {len(lo.wavs)}, 일지 {'있음' if lo.journal else '없음'})")
     for it in waiting:
         print(f"  - 올릴 것: {it['path']}")
@@ -1720,13 +1738,15 @@ def cmd_record_remux(args) -> int:
     from .recorder.ffmpeg_util import FFmpegMissing, find_ffmpeg
 
     cfg, layout = _load(args)
-    pend = remux.find_pending(layout.recordings)
+    from . import storage
+    roots = storage.all_recording_roots(layout)
+    pend = [p for root in roots for p in remux.find_pending(root)]
     if not pend:
         print("파일로 만들 녹음이 없습니다.")
         return 0
     print(f"소리만 녹음해 둔 세그먼트 {len(pend)}개:")
     for p in pend:
-        print(f"  - {p.relative_to(layout.recordings)}")
+        print(f"  - {_rel_to_any(p, roots)}")
     if args.dry_run:
         return 0
     try:
@@ -1734,7 +1754,11 @@ def cmd_record_remux(args) -> int:
     except FFmpegMissing as exc:
         print(f"[X] {exc}")
         return 1
-    done, failed = remux.remux_all(layout.recordings)
+    done, failed = [], []
+    for root in roots:
+        d, f = remux.remux_all(root)
+        done += d
+        failed += f
     if args.upload and done:
         _upload_remuxed(cfg, layout, done, dry_run=args.upload_dry_run)
     print(f"만듦 {len(done)}개, 실패 {len(failed)}개")
@@ -1880,6 +1904,27 @@ def cmd_transcribe_queue(args) -> int:
             _actions_error("전사 결과 업로드 실패", detail)
             return 1
     return 0
+
+
+def _rel_to_any(path: Path, roots) -> Path:
+    for r in roots:
+        try:
+            return Path(path).relative_to(r)
+        except ValueError:
+            continue
+    return Path(path)
+
+
+def _maintain_reserve(cfg, layout: Layout) -> None:
+    """비상 공간: 위험 수위면 풀고(→ GitHub 이슈), 공간이 돌아오면 다시 잡습니다(storage.py)."""
+    from . import storage
+
+    try:
+        s = storage.Settings.from_config(cfg)
+        if not storage.release_reserve_if_low(layout.state):
+            storage.ensure_reserve(layout.state, s)
+    except Exception:  # noqa: BLE001 — 지킴이를 멈추지 않음
+        log.exception("비상 공간 관리 중 오류")
 
 
 def _sweep_alfred(cfg, layout: Layout) -> tuple[int, int]:

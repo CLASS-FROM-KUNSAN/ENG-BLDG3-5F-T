@@ -204,6 +204,13 @@ DEFAULTS: dict[str, Any] = {
             "max_attempts": 6,
             "verify_remote": True,
         },
+        # C: 가 모자랄 때(storage.py). 사용자 결정: 비상 5GB · 10GB 아래면 다른 드라이브 · USB 포함.
+        "storage": {
+            "reserve_gb": 5,
+            "overflow_below_gb": 10,
+            "overflow_removable": True,
+            "overflow_dir_name": "sync-note-overflow",
+        },
         "timetable": [],
         # 시간이 겹치는 수업: merge(하나로 이어서, 기본) / first(앞 수업 우선) / last(뒤 수업 우선)
         "overlap": "merge",
@@ -912,6 +919,8 @@ def problems(cfg: Config) -> list[str]:
     _positive(cfg, "transcribe.realtime.chunk_sec", errors)
     _positive(cfg, "transcribe.decode.beam_size", errors)
     _positive(cfg, "transcribe.cleanup.review_max", errors, allow_zero=True)
+    for key in ("reserve_gb", "overflow_below_gb"):
+        _positive(cfg, f"recording.storage.{key}", errors, allow_zero=True)
     for key in ("min_silence_ms", "speech_pad_ms", "min_speech_ms", "reset_s"):
         _positive(cfg, f"transcribe.vad.{key}", errors, allow_zero=True)
     # 0~1 비율 — 벗어나면 VAD 가 전부 음성 또는 전부 무음으로 판정해 조용히 망가집니다.

@@ -266,7 +266,9 @@ def _is_auth_failure(msg: str) -> bool:
 class Guard:
     def __init__(self, root: Path, ledger: Ledger, hooks: Hooks, *, max_attempts: int = 6,
                  verify_remote: bool = True, now: Callable[[], float] = time.time) -> None:
-        self.root, self.ledger, self.h = Path(root), ledger, hooks
+        # 뿌리는 여럿일 수 있습니다 — C: 가 모자라 다른 드라이브에 쓴 녹화(storage.py).
+        self.roots = [Path(r) for r in root] if isinstance(root, (list, tuple)) else [Path(root)]
+        self.root, self.ledger, self.h = self.roots[0], ledger, hooks
         self.max_attempts = max(1, int(max_attempts))
         self.verify_remote = verify_remote
         self.now = now
@@ -282,7 +284,9 @@ class Guard:
             log.exception("녹화 조각 복구 중 오류(나머지 확인은 계속)")
         changes: list[str] = []
         seen = set()
-        for t in tracked_files(self.root):          # tracks.json 은 맨 뒤(정렬)
+        found = [t for r in self.roots for t in tracked_files(r)]
+        found.sort(key=lambda t: t.kind == NOTE_KIND)  # tracks.json 은 맨 뒤(안정 정렬)
+        for t in found:
             f = t.path
             key = str(f)
             seen.add(key)
