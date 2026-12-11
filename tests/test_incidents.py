@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import types
+from pathlib import Path
 
 import pytest
 
@@ -290,3 +291,51 @@ def test_setup_installs_git_and_gh_and_doctor_checks_them():
 ])
 def test_recording_recovery_and_stream_recovery_are_told_apart(name, msg, code):
     assert I.classify(rec(msg, logging.ERROR, name))[0] == code
+
+
+# --- 디스크가 가득 찼을 때 같은 이슈를 1분마다 또 만들던 것 -----------------------------
+# 실기 GYM-2F 12-01·12-09: 디스크가 가득 찬 동안 REC.MUX.FAILED 이슈가 수 분 사이 11개 따로 열렸다.
+# 원인: 이슈를 만든 뒤 issues.json(번호)·대기열을 못 써서, 다음 올리기(1분 뒤)가 같은 것을 또 만들었다.
+
+def _disk_full(rep, monkeypatch):
+    def boom(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(rep, "_write_queue", boom)
+    real_write = Path.write_text
+
+    def write_text(self, *a, **k):
+        if self.name == "issues.json":
+            boom()
+        return real_write(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+def test_disk_full_does_not_open_the_same_issue_every_minute(tmp_path, monkeypatch):
+    gh = FakeGitHub()
+    rep = I.Reporter(tmp_path, lambda: gh, min_comment_minutes=10)
+    queue(rep, item(code="REC.MUX.FAILED", msg="합치기 실패: No space left on device"))
+    _disk_full(rep, monkeypatch)
+    for minute in range(5):
+        rep.flush(now=1000 + 60 * minute)
+    assert len(gh.issues) == 1, f"이슈가 {len(gh.issues)}개 — 같은 것을 또 만들었다"
+    assert gh.comments == [], "이미 보낸 것을 댓글로 되풀이하지 않는다"
+
+
+def test_lost_local_record_reuses_the_open_issue_on_github(tmp_path):
+    """다른 프로세스·issues.json 이 지워진 경우: 만들기 전에 GitHub 에서 같은 제목을 찾는다."""
+
+    class Searchable(FakeGitHub):
+        def find_open(self, title, labels):
+            return next((n for n, i in self.issues.items()
+                         if i["title"] == title and n not in self.closed), None)
+
+    gh = Searchable()
+    first = I.Reporter(tmp_path / "a", lambda: gh)
+    queue(first, item())
+    first.flush(now=1000)
+    other = I.Reporter(tmp_path / "b", lambda: gh)            # 기록이 없는 다른 프로세스
+    queue(other, item(at=2000))
+    r = other.flush(now=2000)
+    assert len(gh.issues) == 1 and r.created == [] and r.commented == [1]

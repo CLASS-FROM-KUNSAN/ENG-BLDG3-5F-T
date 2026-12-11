@@ -15,6 +15,12 @@ class Segment:
     end: float
     text: str
     words: list[dict[str, Any]] = field(default_factory=list)
+    # 모델이 준 신뢰도 신호. 나중에 임계값이 맞았는지 따지려면 결과 파일에 남아 있어야
+    # 합니다(예전에는 로그에만 있어서, 전사 파일만 보고는 판단할 수 없었습니다).
+    no_speech_prob: float | None = None
+    avg_logprob: float | None = None
+    # "confirmed" = 확정. 버린 구간은 이 파일이 아니라 <파일>.review.json 으로 갑니다.
+    status: str = "confirmed"
 
 
 def _timestamp(seconds: float, *, comma: bool = True) -> str:
@@ -62,6 +68,19 @@ def write_vtt(path: Path, segments: Iterable[Segment]) -> Path:
 
 def write_json(path: Path, segments: Iterable[Segment], *, meta: dict | None = None) -> Path:
     payload = {"meta": meta or {}, "segments": [asdict(s) for s in segments]}
+    Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    return Path(path)
+
+
+def write_review(path: Path, dropped: Iterable[dict], *, meta: dict | None = None) -> Path:
+    """버린 구간을 '검토 필요' 로 남깁니다.
+
+    조사 자료(docs/research/03-whisper-korean.md)의 요구: 의심 결과는 **삭제하지 말고**
+    검토 상태로 따로 저장한다. 예전에는 버린 구간이 DEBUG 로그로만 흘러가, 전사가
+    환각을 지운 것인지 교수의 실제 말을 지운 것인지 뒤에 확인할 길이 없었습니다.
+    """
+    rows = list(dropped)
+    payload = {"meta": meta or {}, "dropped": rows}
     Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     return Path(path)
 

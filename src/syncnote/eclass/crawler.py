@@ -1692,21 +1692,23 @@ class Crawler:
                     msg = f"{course.name}/{label}/{row['title']}: {exc}"
                     log.warning("글 열기 실패: %s", msg)
                     self.stats.errors.append(msg)
-                finally:
-                    # 목록으로 복귀. 상세에서 뒤로가기가 막힌 화면이 있어
-                    # URL 로 돌아갑니다. 단, 2페이지 이상에서는 URL 이
-                    # 1페이지를 가리키므로 다시 그 페이지로 넘어가야 합니다.
-                    try:
-                        self.br.goto(page_url)
-                        if page_no > 1 and not self.goto_board_page(page_no):
-                            raise RuntimeError("목록 페이지 복귀 실패")
-                    except Exception as exc:
-                        log.error("%s/%s: %d페이지로 돌아가지 못해 중단합니다: %s",
-                                  course.name, label, page_no, exc)
-                        self.stats.errors.append(
-                            f"{course.name}/{label}: {page_no}페이지 복귀 실패"
-                        )
-                        return
+                # 목록으로 복귀. 상세에서 뒤로가기가 막힌 화면이 있어
+                # URL 로 돌아갑니다. 단, 2페이지 이상에서는 URL 이
+                # 1페이지를 가리키므로 다시 그 페이지로 넘어가야 합니다.
+                # (finally 가 아닌 이유: 위 except 가 일반 예외를 다 잡으므로
+                # 여기는 항상 실행되고, finally 안 return 은 Ctrl+C 까지
+                # 삼킵니다 — ruff B012.)
+                try:
+                    self.br.goto(page_url)
+                    if page_no > 1 and not self.goto_board_page(page_no):
+                        raise RuntimeError("목록 페이지 복귀 실패")
+                except Exception as exc:
+                    log.error("%s/%s: %d페이지로 돌아가지 못해 중단합니다: %s",
+                              course.name, label, page_no, exc)
+                    self.stats.errors.append(
+                        f"{course.name}/{label}: {page_no}페이지 복귀 실패"
+                    )
+                    return
 
         if titles_only and seen_titles:
             body = (f"# {course.name} - {label} (목록만)\n\n"

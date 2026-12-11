@@ -1,0 +1,61 @@
+name: 따로 올라온 녹화 합치기
+
+# 강의실 PC 가 합치기(mux)에 실패하면(대개 디스크 부족) 화면 원본(.video.mkv)·소리 원본(.wav)·
+# 맞춰 합칠 정보(.tracks.json)를 같은 릴리스에 따로 올립니다(src/syncnote/recorder/separate.py).
+# 다시 합치는 일은 디스크가 모자란 PC 가 아니라 여기서 합니다(사용자 결정).
+#
+# 한 일: tracks.json 마다 적힌 파일이 다 올라왔는지 크기로 확인 → 내려받아 해시 확인 →
+# PC 와 같은 mux() 로 합침 → 원래 이름(<세그먼트>.mkv)으로 같은 릴리스에 올림.
+# 원본은 지우지 않습니다. 실패는 <세그먼트>.merge-failed.json 에 횟수로 남고 3번에서 멈춥니다
+# (그 파일을 지우면 다시 시도). 자세한 것은 src/syncnote/remote_merge.py.
+#
+# 저장소·PC 이름은 이 파일에 없습니다 — 실행 중인 저장소에서, PC 접두사는 에셋 이름에서 얻습니다.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'   # GitHub 가 허용하는 가장 짧은 간격(바쁠 때는 늦어질 수 있음)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '합치지 않고 무엇을 할지만 출력 (true/false)'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write           # 합친 파일·실패 기록을 릴리스에 올리기 위해
+
+concurrency:
+  group: merge-tracks       # 겹쳐 돌면 같은 세그먼트를 두 번 합칩니다
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      PYTHONPATH: src
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: python -m pip install requests
+
+      # 5분마다 도므로 ffmpeg 설치(수십 초)는 합칠 것이 있을 때만 합니다.
+      - name: 합칠 것 찾기
+        id: plan
+        run: python -m syncnote.remote_merge --dry-run
+
+      - name: ffmpeg 설치
+        if: steps.plan.outputs.ready != '0' && github.event.inputs.dry_run != 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: 합치고 올리기
+        if: steps.plan.outputs.ready != '0' && github.event.inputs.dry_run != 'true'
+        run: python -m syncnote.remote_merge

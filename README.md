@@ -321,7 +321,11 @@ docs\
   CLOUD_SYNC.md          PC 없이 수집하기 (GitHub Actions)
   TERMINAL_AUDIO.md      소리만 녹음 + cron / 작업 스케줄러
   STREAMING.md           실시간 송출 (Tailscale + GitHub 이슈)
+  research\              조사 자료 — 주제별 정리 + 구현 상황표
 ```
+
+조사 자료는 [docs/research/](docs/research/README.md) 에 주제별로 정리해 두었습니다.
+어떤 권고가 실제로 코드에 들어갔고 무엇이 미적용인지 **구현 상황표**로 대조합니다.
 
 산출물은 저장소가 아니라 `%LOCALAPPDATA%\sync-note\` 에 쌓입니다
 (`general.data_dir` 로 바꿀 수 있습니다).
@@ -380,3 +384,8 @@ CI 는 **Python 3.10 / 3.11 / 3.12 / 3.13 에서 전부** 돌립니다.
 2. 로그 파일 — `doctor.bat` 이 알려 주는 데이터 폴더의 `logs\syncnote.log`.
    작업 스케줄러로 돌리면 창이 안 뜨므로 **로그가 유일한 단서**입니다.
 3. [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+
+PC 앞에 없을 때는 GitHub 이슈가 단서입니다. PC 는 오류를 `incident` 이슈로 올리고,
+PC 가 **아예 조용해지면**(꺼짐·토큰 만료로 업로드와 이슈가 함께 멈춤) 저장소 쪽
+워치독(`.github/workflows/pc-watchdog.yml`)이 매일 아침 `watchdog` 이슈로 알립니다.
+알리기만 하고 아무것도 막지 않습니다. 휴강이라 오탐이면 이슈를 닫으면 됩니다.

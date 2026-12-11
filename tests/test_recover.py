@@ -127,7 +127,11 @@ def test_broken_video_still_saves_the_sound(tmp_path):
     assert [c.video is None for c in calls] == [False, True]
     assert rec.audio_only and rec.finals
     assert any("Invalid data found" in n and "\n" not in n for n in rec.notes)
-    assert (work / RV.LEFTOVER_DIR / f"{STEM}.video.mkv").exists()   # 다음 시작 때 또 안 붙잡음
+    # 예전에는 화면 원본을 leftover 로 치워 아무도 올리지 않았습니다. 이제 올라갈 곳으로 옮겨
+    # 함께 올립니다(일부라도 쓸 수 있을지 사람이 판단). 다음 시작 때 또 붙잡지도 않습니다.
+    assert not (work / RV.LEFTOVER_DIR / f"{STEM}.video.mkv").exists()
+    moved = work.parent / f"{STEM}.video.mkv"
+    assert moved.exists() and moved in rec.finals and rec.finals[0].name == f"{STEM}.mkv"
     assert RV.find_leftovers(tmp_path / "recordings") == []
 
 
@@ -140,12 +144,40 @@ def test_without_journal_pieces_are_still_joined(tmp_path):
     assert rec.segment().started_at == datetime(2026, 11, 23, 9, 15)   # stem 에서
 
 
-def test_no_ffmpeg_defers_to_record_remux(tmp_path):
+def test_no_ffmpeg_uploads_originals_and_still_allows_local_remux(tmp_path):
+    """예전에는 ffmpeg 가 없으면 `record remux` 를 누가 손으로 돌릴 때까지 아무것도 올라가지
+    않았다(고아 파일). 이제 WAV·tracks.json 을 따로 올려 저장소 쪽이 합치고, PC 에서도
+    나중에 remux 할 수 있게 pending 을 남긴다."""
+    from syncnote.recorder import separate
+
     work = _crashed(tmp_path, video=False)
     [lo] = RV.find_leftovers(tmp_path / "recordings")
-    rec = RV.finalize(lo, _cfg(), mux=_fake_mux([]), ffmpeg_ok=False)
-    assert rec.pending is not None and rec.pending.exists() and not rec.finals
+    calls = []
+    rec = RV.finalize(lo, _cfg(), mux=_fake_mux(calls), ffmpeg_ok=False)
+    assert not calls, "PC 에서 합치지 않는다"
+    assert rec.pending is not None and rec.pending.exists()
+    names = [p.name for p in rec.finals]
+    assert set(names[:-1]) == {f"{STEM}.system.wav", f"{STEM}.mic.wav"}
+    assert names[-1] == f"{STEM}{separate.SUFFIX}", "tracks.json 은 맨 뒤"
+    assert all(p.exists() and p.parent.name == "audio" for p in rec.finals[:-1])
+    d = separate.read_tracks(rec.finals[-1])
+    assert d["video"] is None and len(d["tracks"]) == 2
     assert not (work / f"{STEM}.journal.json").exists()
+    assert RV.find_leftovers(tmp_path / "recordings") == []
+
+
+def test_no_ffmpeg_with_video_uploads_the_screen_too(tmp_path):
+    """예전에는 '화면 조각은 남겨 둠' 으로 .work 에 남아 아무도 올리지 않았다."""
+    from syncnote.recorder import separate
+
+    work = _crashed(tmp_path)
+    [lo] = RV.find_leftovers(tmp_path / "recordings")
+    rec = RV.finalize(lo, _cfg(), mux=_fake_mux([]), ffmpeg_ok=False)
+    names = [p.name for p in rec.finals]
+    assert names[0] == f"{STEM}.video.mkv" and names[-1] == f"{STEM}{separate.SUFFIX}"
+    assert (work.parent / f"{STEM}.video.mkv").exists()
+    assert separate.read_tracks(rec.finals[-1])["video"]["file"] == f"{STEM}.video.mkv"
+    assert RV.find_leftovers(tmp_path / "recordings") == []
 
 
 def test_busy_recorder_pieces_are_left_alone(tmp_path):
@@ -425,3 +457,39 @@ def test_upload_file_derives_tag_and_asset_token_from_one_in_class(tmp_path):
     cli._upload_recording_file(cfg, store, up, f, day, False)       # 수업시간 밖
     assert up.calls[-1]["tag"] == "recordings-2026-11-29"
     assert up.calls[-1]["prefix"] == "pc01_recording_"
+
+
+def test_disk_full_is_not_mistaken_for_a_broken_video(tmp_path):
+    """실측 재현: 디스크가 가득 차 합치기가 실패하자 '화면 파일이 망가짐' 으로 보고 멀쩡한 화면을
+    leftover 로 치우고 소리만 올렸다. 이제 원본을 따로 올리고 저장소 쪽이 합친다."""
+    from syncnote.recorder import separate
+
+    work = _crashed(tmp_path)
+    [lo] = RV.find_leftovers(tmp_path / "recordings")
+    calls = []
+
+    def disk_full_mux(final, video, vstart, inputs, **kw):
+        calls.append(video)
+        Path(final).write_bytes(b"half")
+        raise OSError(28, "No space left on device")
+
+    rec = RV.finalize(lo, _cfg(), mux=disk_full_mux, ffmpeg_ok=True)
+    out = work.parent
+    assert calls == [lo.videos[0][0]], "소리만으로 다시 만들려 하지 않는다(디스크가 모자람)"
+    assert not rec.audio_only
+    assert not (out / f"{STEM}.mkv").exists(), "반쯤 쓰인 합친 파일은 지운다"
+    names = [p.name for p in rec.finals]
+    assert names[0] == f"{STEM}.video.mkv" and names[-1] == f"{STEM}{separate.SUFFIX}"
+    assert {f"{STEM}.system.wav", f"{STEM}.mic.wav"} <= set(names)
+    assert all(p.exists() for p in rec.finals)
+    assert not list((work / RV.LEFTOVER_DIR).glob("*.video.mkv")) if work.exists() else True
+    d = separate.read_tracks(out / f"{STEM}{separate.SUFFIX}")
+    assert d["video"]["file"] == f"{STEM}.video.mkv" and len(d["tracks"]) == 2
+    assert RV.find_leftovers(tmp_path / "recordings") == []
+    assert any("디스크 부족" in n for n in rec.notes)
+
+
+def test_is_disk_full_recognises_the_real_messages():
+    assert RV.is_disk_full(OSError(28, "x"))
+    assert RV.is_disk_full(RuntimeError("Error writing trailer of a.mkv: No space left on device"))
+    assert not RV.is_disk_full(RuntimeError("Invalid data found when processing input"))
