@@ -49,6 +49,13 @@ class Segment:
     # 장치 무음으로 중단된 세그먼트. 로컬에는 두되 올리지는 않습니다 —
     # 소리 없는 영상이 백업된 것처럼 보이면 안 됩니다.
     broken: bool = False
+    # 합치기가 실패해 path 와 함께 '따로' 올릴 파일들(올리는 순서대로, tracks.json 이 맨 뒤).
+    # separate.py 참고. 정상이면 비어 있습니다.
+    extra_files: list[Path] = field(default_factory=list)
+
+    @property
+    def upload_files(self) -> list[Path]:
+        return [self.path, *[p for p in self.extra_files if p != self.path]]
 
 
 _UNSET = object()
@@ -632,6 +639,59 @@ class RecordingSession:
             return
         write_journal(work, stem, data)
 
+    # -- 합치기 실패: 원본을 따로 ----------------------------------------
+    def _separate_after_mux_failure(self, failed, mux_inputs, wav_copies: dict[str, Path],
+                                    out_dir: Path, cfg, index: int, ended_at: float):
+        """합치기 실패한 모니터마다 원본(화면·소리)과 tracks.json 을 따로 올릴 수 있게 둡니다.
+
+        사용자 결정: 소리는 WAV 그대로, 반쯤 쓰인 합친 파일은 원본이 있을 때만 지움,
+        다시 합치기는 PC 가 아니라 GitHub Actions 가(separate.py).
+        """
+        from .separate import FallbackFiles, write_tracks
+
+        files = FallbackFiles([], [])
+        if not failed:
+            return files
+        started = {i.name: i.started_at for i in mux_inputs}
+        wavs = [(n, p, started[n]) for n, p in wav_copies.items()
+                if n in started and Path(p).exists()]
+        layout = str(cfg.get("recording.audio.track_layout", "separate"))
+        for video_path, _sfx, final, video_started, reason in failed:
+            has_video = video_path is not None and Path(video_path).exists()
+            if video_path is not None and not has_video:
+                # 화면 원본이 없으면 반쯤 쓰인 파일이 화면의 유일한 흔적일 수 있습니다 — 그대로 둡니다.
+                log.error("합치기 실패 후 화면 원본이 없습니다(반쯤 쓰인 파일을 그대로 둠): %s", final.name)
+                continue
+            if mux_inputs and not wavs:
+                log.error("합치기 실패 후 소리 원본이 없습니다(반쯤 쓰인 파일을 그대로 둠): %s", final.name)
+                continue
+            video_dest: Path | None = None
+            if has_video:
+                video_dest = out_dir / Path(video_path).name          # <세그먼트>.video.mkv
+                try:
+                    Path(video_path).replace(video_dest)             # 같은 디스크 — 옮기기만
+                except OSError as exc:
+                    log.error("화면 원본을 옮기지 못했습니다(작업 폴더에 둠): %s", exc)
+                    video_dest = Path(video_path)
+            # 원본이 다 있으니 반쯤 쓰인 합친 파일은 지웁니다 — 정상 녹화처럼 올라가면 안 됩니다.
+            try:
+                Path(final).unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("반쯤 쓰인 합친 파일을 지우지 못했습니다: %s", exc)
+            try:
+                note = write_tracks(
+                    final, (video_dest, video_started) if video_dest else None, wavs,
+                    layout=layout, meta=self.meta, segment_index=index, ended_at=ended_at,
+                    mic_gain_filter=autogain.from_config(cfg), reason=reason)
+                files.notes.append(note)
+            except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 원본은 올립니다
+                log.error("합치기 정보(tracks.json)를 쓰지 못했습니다: %s", exc)
+            if video_dest is not None:
+                files.media.append(video_dest)
+        if files.media or files.notes:
+            files.media.extend(p for _n, p, _s in wavs)
+        return files
+
     # -- 세그먼트 하나 -----------------------------------------------
     def _record_segment(self, index: int, out_dir: Path, minutes: float, container: str,
                         video_on: bool, audio_on: bool, result: SessionResult) -> Segment | None:
@@ -810,6 +870,7 @@ class RecordingSession:
 
         # 모니터가 여러 개면 모니터마다 mux, 하나면 기존대로.
         final_paths: list[Path] = []
+        mux_failed: list[tuple[Path | None, str, Path, float, str]] = []
         for video_path, sfx in ([] if audio_only else stopped_video_paths):
             video_started = 0.0
             if video_recs:
@@ -831,10 +892,12 @@ class RecordingSession:
             except Exception as exc:
                 log.error("합치기 실패%s: %s", f" (모니터{sfx})" if multi else "", exc)
                 result.warnings.append(f"세그먼트 {index} 합치기 실패{sfx}: {exc}")
+                mux_failed.append((video_path, sfx, final, video_started, str(exc)))
 
         # WAV 삭제 (전사 불필요) or 이동. 소리만 녹음했으면 그 WAV 가 유일한 기록이라
         # 전사 설정과 상관없이 남깁니다(파일을 만든 뒤 지울지는 pending 에 적어 둠).
-        if not keep_wav and not audio_only:
+        # 합치기가 실패했어도 남깁니다 — 그때는 WAV 가 소리의 유일한 기록이고 따로 올립니다.
+        if not keep_wav and not audio_only and not mux_failed:
             for t in audio_results:
                 if t.path.exists():
                     try:
@@ -870,6 +933,9 @@ class RecordingSession:
         except OSError as exc:
             log.debug("작업 폴더 정리 생략: %s", exc)
 
+        fallback = self._separate_after_mux_failure(
+            mux_failed, mux_inputs, wav_copies, out_dir, cfg, index, ended_at)
+
         if audio_only:
             from .remux import write_pending
             write_pending(
@@ -885,12 +951,22 @@ class RecordingSession:
 
         # 대표 파일(첫 번째 모니터)로 길이를 잽니다.
         ref_path = final_paths[0] if final_paths else None
-        seconds = duration_of(ref_path) if ref_path else max(0.0, time.time() - (audio_started or time.time()))
+        # ffprobe 가 없거나 실패하면(디스크 가득 참 등) None — 그때 '/ 60' 에서 죽으면 합친 파일이
+        # 있는데도 세그먼트가 넘겨지지 않아 올라가지 않았습니다. 벽시계로 대신합니다.
+        wall = max(0.0, time.time() - (audio_started or time.time()))
+        measured = duration_of(ref_path) if ref_path else None
+        seconds = measured if measured is not None else wall
 
         # 합친 파일이 하나면 기존 Segment 그대로, 여러 개면 목록 중 첫 번째로.
-        primary_final = ref_path if ref_path else (out_dir / f"{stem}.{container}")
+        # 하나도 못 합쳤으면 따로 올릴 원본 중 첫 번째(화면)가 대표입니다.
+        extra = fallback.ordered
+        primary_final = ref_path if ref_path else (
+            extra[0] if extra else out_dir / f"{stem}.{container}")
         log.info("세그먼트 %d 완료: %s (%.1f분)%s", index, primary_final.name, seconds / 60,
                  f" + {len(final_paths) - 1}개 추가 파일" if len(final_paths) > 1 else "")
+        if extra:
+            log.warning("세그먼트 %d: 합치지 못해 원본 %d개를 따로 올립니다: %s", index, len(extra),
+                        ", ".join(p.name for p in extra))
         return Segment(index, primary_final, now, seconds,
                        [t.name for t in audio_results], wav_copies,
-                       broken=self.broken)
+                       broken=self.broken, extra_files=extra)
