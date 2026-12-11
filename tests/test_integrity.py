@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -157,3 +158,97 @@ def test_confirm_split_upload_checks_manifest_and_every_part(tmp_path):
     assert _confirm_remote(remote, {**rec, "sha256": _sha(b"other file")}, f) is False
     del assets["PC-1_x.mkv.parts.json"]
     assert _confirm_remote(remote, rec, f) is False, "매니페스트(마지막 업로드)가 없으면 미완료"
+
+
+# ---------------------------------------------------------------------------
+#  ② 합친 파일 '안' 점검 — 이상하면 GitHub 이슈(incident)로만
+# ---------------------------------------------------------------------------
+
+def _info(*, video=True, audio=1, dur=1800.0, title=True, vstart=1.5, astart=0.0):
+    streams = ([{"codec_type": "video", "start_time": str(vstart)}] if video else []) + \
+              [{"codec_type": "audio", "start_time": str(astart)} for _ in range(audio)]
+    fmt = {"duration": str(dur), **({"tags": {"title": "운동과건강"}} if title else {})}
+    return {"streams": streams, "format": fmt}
+
+
+def _codes(info, **expect):
+    from syncnote.recorder.media_check import Expect, problems
+
+    return [c for c, _m in problems(info, Expect(**{"video": True, "audio_tracks": 1,
+                                                    "seconds": 1800.0, "title": True, **expect}))]
+
+
+def test_normal_file_raises_nothing():
+    assert _codes(_info()) == []
+
+
+def test_the_12_08_case_no_audio_track():
+    """실기 12-08: 30분 수업이 소리 트랙 없이 '정상' 으로 올라갔다."""
+    assert _codes(_info(audio=0)) == ["REC.FILE.NO_AUDIO"]
+
+
+def test_the_12_09_case_much_shorter_than_recorded():
+    """실기 12-09: 30분 세그먼트가 63초로 끝났다."""
+    assert _codes(_info(dur=63)) == ["REC.FILE.SHORT"]
+    assert _codes(_info(dur=1790)) == [], "몇 초 모자란 것은 정상"
+    assert _codes(_info(dur=20), seconds=40.0) == [], "짧은 세그먼트의 작은 차이는 봐줌"
+
+
+def test_other_mismatches():
+    assert _codes(_info(video=False)) == ["REC.FILE.NO_VIDEO"]
+    assert _codes(_info(audio=1), audio_tracks=2) == ["REC.FILE.TRACKS"]
+    assert _codes(_info(title=False)) == ["REC.FILE.NO_TAGS"]
+    assert _codes(_info(vstart=95.0)) == ["REC.FILE.OFFSET"]
+    assert _codes(_info(audio=0), audio_tracks=0) == [], "소리를 안 켰으면 없는 게 맞다"
+
+
+def test_expected_audio_tracks_follows_mux_rules():
+    from syncnote.recorder.media_check import expected_audio_tracks as e
+
+    assert (e(2, "separate"), e(2, "mixed"), e(2, "both"), e(1, "mixed"), e(0, "both")) == (2, 1, 3, 1, 0)
+
+
+def test_problems_become_incidents_not_popups(caplog):
+    """사용자 결정: 알림을 띄우지 말고 GitHub 이슈로. incident 코드를 단 경고로 남아야
+    incidents 가 이슈로 올린다."""
+    import logging
+
+    from syncnote import incidents
+    from syncnote.recorder import media_check as mc
+
+    mc_probe = mc.probe
+    try:
+        mc.probe = lambda p: _info(audio=0)
+        with caplog.at_level(logging.WARNING, logger="syncnote.recorder.media_check"):
+            found = mc.check_and_report(Path("x.mkv"), mc.Expect(True, 1, 1800.0, True), where="녹화 직후")
+    finally:
+        mc.probe = mc_probe
+    assert [c for c, _ in found] == ["REC.FILE.NO_AUDIO"]
+    rec = next(r for r in caplog.records if getattr(r, "incident", None))
+    assert incidents.classify(rec) == ("REC.FILE.NO_AUDIO", "error", "녹화 파일에 소리 트랙 없음")
+
+
+def test_check_never_raises():
+    from syncnote.recorder import media_check as mc
+
+    mc_probe = mc.probe
+    try:
+        mc.probe = lambda p: (_ for _ in ()).throw(OSError("ffprobe 사라짐"))
+        assert mc.check_and_report(Path("x.mkv"), mc.Expect(True, 1, None)) == []
+    finally:
+        mc.probe = mc_probe
+
+
+def test_real_ffprobe_catches_a_video_only_file(tmp_path):
+    import shutil
+    import subprocess
+
+    from syncnote.recorder.media_check import Expect, check_and_report
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg/ffprobe 없음")
+    f = tmp_path / "20261208_160821_part001.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x100:rate=5",
+                    "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(f)], check=True)
+    found = check_and_report(f, Expect(video=True, audio_tracks=1, seconds=3.0, title=False))
+    assert [c for c, _ in found] == ["REC.FILE.NO_AUDIO"]

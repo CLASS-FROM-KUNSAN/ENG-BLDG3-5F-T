@@ -639,6 +639,25 @@ class RecordingSession:
             return
         write_journal(work, stem, data)
 
+    # -- 합친 파일 안 점검(이상하면 GitHub 이슈로만) ----------------------
+    def _check_final(self, final: Path, video_path, video_started: float, mux_inputs,
+                     ended_at: float, cfg) -> None:
+        from .media_check import Expect, check_and_report, expected_audio_tracks
+
+        try:
+            n = sum(1 for i in mux_inputs if Path(i.path).exists() and Path(i.path).stat().st_size > 44)
+            starts = [i.started_at for i in mux_inputs if i.started_at]
+            if video_path is not None and video_started:
+                starts.append(video_started)
+            wall = (ended_at - min(starts)) if starts and ended_at else None
+            layout = str(cfg.get("recording.audio.track_layout", "separate"))
+            check_and_report(final, Expect(video=video_path is not None,
+                                           audio_tracks=expected_audio_tracks(n, layout),
+                                           seconds=wall, title=self.meta is not None),
+                             where="녹화 직후")
+        except Exception as exc:  # noqa: BLE001 — 점검은 녹화를 방해하지 않음
+            log.debug("합친 파일 점검 생략: %s", exc)
+
     # -- 합치기 실패: 원본을 따로 ----------------------------------------
     def _separate_after_mux_failure(self, failed, mux_inputs, wav_copies: dict[str, Path],
                                     out_dir: Path, cfg, index: int, ended_at: float):
@@ -889,6 +908,7 @@ class RecordingSession:
                     mic_gain_filter=autogain.from_config(cfg),
                 )
                 final_paths.append(final)
+                self._check_final(final, video_path, video_started, mux_inputs, ended_at, cfg)
             except Exception as exc:
                 log.error("합치기 실패%s: %s", f" (모니터{sfx})" if multi else "", exc)
                 result.warnings.append(f"세그먼트 {index} 합치기 실패{sfx}: {exc}")

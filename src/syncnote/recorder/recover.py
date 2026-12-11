@@ -227,6 +227,14 @@ def _park(lo: Leftover, paths: list[Path]) -> None:
                 log.warning("남은 조각을 옮기지 못했습니다(%s): %s", p.name, exc)
 
 
+def _check_recovered(final: Path, video: bool, n_audio: int, layout: str, title: bool) -> None:
+    """복구로 만든 파일도 안을 점검 — 이상하면 GitHub 이슈로만(길이는 녹화 시간을 몰라 안 봄)."""
+    from .media_check import Expect, check_and_report, expected_audio_tracks
+
+    check_and_report(final, Expect(video=video, audio_tracks=expected_audio_tracks(n_audio, layout),
+                                   seconds=None, title=title), where="꺼진 녹화 복구")
+
+
 def finalize(lo: Leftover, cfg, *, mux=None, ffmpeg_ok: bool | None = None) -> Recovered:
     """남은 조각 하나(stem) -> 최종 파일. 평소 세그먼트 마무리와 같은 순서."""
     from .meta import RecordingMeta
@@ -283,6 +291,7 @@ def finalize(lo: Leftover, cfg, *, mux=None, ffmpeg_ok: bool | None = None) -> R
             mux(final, video, vstarts.get(sfx, 0.0), inputs, layout=layout,
                 delete_video=True, delete_audio=False, meta=meta, segment_index=index)
             rec.finals.append(final)
+            _check_recovered(final, video is not None, len(inputs), layout, meta is not None)
             continue
         except Exception as exc:
             what = f"(모니터 {sfx[4:]})" if sfx else ""

@@ -86,6 +86,13 @@ RULES: tuple[Rule, ...] = (
     Rule("REC.AUDIO.FAILOVER", "warning", r"녹음 중 방법을 바꿨습니다|다시 이었습니다", warn=True,
          title="녹음 방법 전환(끊김)"),
     Rule("REC.AUDIO.SILENT", "error", r"전 구간 무음", warn=True, title="트랙 전 구간 무음"),
+    # 녹화 — 합친 파일 안(recorder/media_check.py 가 코드를 직접 줍니다. 문장으로는 잡지 않음)
+    Rule("REC.FILE.NO_AUDIO", "error", r"(?!)", title="녹화 파일에 소리 트랙 없음"),
+    Rule("REC.FILE.NO_VIDEO", "error", r"(?!)", title="녹화 파일에 영상 트랙 없음"),
+    Rule("REC.FILE.TRACKS", "warning", r"(?!)", title="녹화 파일 소리 트랙 수가 다름"),
+    Rule("REC.FILE.SHORT", "warning", r"(?!)", title="녹화 파일이 녹화한 시간보다 짧음"),
+    Rule("REC.FILE.NO_TAGS", "warning", r"(?!)", title="녹화 파일에 수업 태그 없음"),
+    Rule("REC.FILE.OFFSET", "warning", r"(?!)", title="녹화 파일 화면·소리 시작 어긋남"),
     Rule("REC.AUDIO.ZERO", "error", r"신호가 정확히 0|비트 단위 0", warn=True, title="신호가 정확히 0"),
     Rule("REC.AUDIO.LONG_SILENCE", "warning", r"무음이 .*(분|시간).*(계속|이어)", warn=True,
          title="긴 무음"),
