@@ -639,6 +639,25 @@ class RecordingSession:
             return
         write_journal(work, stem, data)
 
+    # -- 합친 파일 안 점검(이상하면 GitHub 이슈로만) ----------------------
+    def _check_final(self, final: Path, video_path, video_started: float, mux_inputs,
+                     ended_at: float, cfg) -> None:
+        from .media_check import Expect, check_and_report, expected_audio_tracks
+
+        try:
+            n = sum(1 for i in mux_inputs if Path(i.path).exists() and Path(i.path).stat().st_size > 44)
+            starts = [i.started_at for i in mux_inputs if i.started_at]
+            if video_path is not None and video_started:
+                starts.append(video_started)
+            wall = (ended_at - min(starts)) if starts and ended_at else None
+            layout = str(cfg.get("recording.audio.track_layout", "separate"))
+            check_and_report(final, Expect(video=video_path is not None,
+                                           audio_tracks=expected_audio_tracks(n, layout),
+                                           seconds=wall, title=self.meta is not None),
+                             where="녹화 직후")
+        except Exception as exc:  # noqa: BLE001 — 점검은 녹화를 방해하지 않음
+            log.debug("합친 파일 점검 생략: %s", exc)
+
     # -- 합치기 실패: 원본을 따로 ----------------------------------------
     def _separate_after_mux_failure(self, failed, mux_inputs, wav_copies: dict[str, Path],
                                     out_dir: Path, cfg, index: int, ended_at: float):
@@ -889,6 +908,7 @@ class RecordingSession:
                     mic_gain_filter=autogain.from_config(cfg),
                 )
                 final_paths.append(final)
+                self._check_final(final, video_path, video_started, mux_inputs, ended_at, cfg)
             except Exception as exc:
                 log.error("합치기 실패%s: %s", f" (모니터{sfx})" if multi else "", exc)
                 result.warnings.append(f"세그먼트 {index} 합치기 실패{sfx}: {exc}")
@@ -946,6 +966,23 @@ class RecordingSession:
                 meta=self.meta, segment_index=index, ended_at=ended_at,
                 delete_wav=not keep_wav, course_id=str(getattr(self.course, "id", "") or ""),
                 started=now)
+            # 예전에는 누가 `record remux` 를 손으로 돌릴 때까지 아무것도 올라가지 않았습니다(고아
+            # 파일). WAV 와 tracks.json(화면 없음)을 따로 올려 저장소 쪽(merge-tracks)이 소리 파일로
+            # 만듭니다. pending 은 PC 에서 나중에 직접 만들 때를 위해 그대로 둡니다.
+            from .separate import write_tracks
+            wavs = [(t.name, wav_copies.get(t.name, t.path), t.started_at or audio_started)
+                    for t in audio_results if not t.error and wav_copies.get(t.name)]
+            if wavs:
+                try:
+                    note = write_tracks(out_dir / f"{stem}.{container}", None, wavs,
+                                        layout=str(cfg.get("recording.audio.track_layout", "separate")),
+                                        meta=self.meta, segment_index=index, ended_at=ended_at,
+                                        mic_gain_filter=autogain.from_config(cfg),
+                                        reason="ffmpeg 없음 — 저장소 쪽에서 소리 파일로 만듦")
+                    fallback.media.extend(Path(p) for _n, p, _s in wavs)
+                    fallback.notes.append(note)
+                except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 녹음은 PC 에 남음
+                    log.error("tracks.json 을 쓰지 못했습니다(소리는 PC 에 남음): %s", exc)
 
         from .ffmpeg_util import duration_of
 

@@ -191,6 +191,14 @@ def split_file(src: Path, out_dir: Path, chunk_bytes: int) -> list[Part]:
     return parts
 
 
+def digest_of(asset: dict[str, Any] | None) -> str | None:
+    """GitHub 에셋의 SHA-256(hex). GitHub 가 주지 않으면 None — 그때는 크기로만 봅니다."""
+    d = (asset or {}).get("digest") if isinstance(asset, dict) else None
+    if isinstance(d, str) and d.startswith("sha256:") and len(d) == len("sha256:") + 64:
+        return d[len("sha256:"):].lower()
+    return None
+
+
 def byte_ranges(size: int, chunk_bytes: int) -> list[tuple[int, int, int]]:
     """(번호(1부터), 시작 오프셋, 길이) — split_file 과 같은 경계."""
     total = max(1, -(-size // chunk_bytes))
@@ -701,29 +709,33 @@ class ReleaseUploader:
 
     # -- 업로드 -------------------------------------------------------
     def upload_one(self, release: dict[str, Any], path: Path, *,
-                   name: str | None = None, label: str | None = None) -> dict[str, Any]:
+                   name: str | None = None, label: str | None = None,
+                   sha256: str | None = None) -> dict[str, Any]:
         """파일 하나를 에셋으로 올립니다. 같은 이름이 있으면 지우고 다시 올립니다."""
         path = Path(path)
         size = path.stat().st_size
         return self._upload_body(release, name or asset_name(path.name), label, path.name, size,
-                                 lambda: path.open("rb"))
+                                 lambda: path.open("rb"), sha256=sha256)
 
     def upload_range(self, release: dict[str, Any], path: Path, offset: int, length: int, *,
-                     name: str, label: str | None = None) -> dict[str, Any]:
+                     name: str, label: str | None = None,
+                     sha256: str | None = None) -> dict[str, Any]:
         """파일의 한 구간을 에셋 하나로 — 조각 파일을 디스크에 만들지 않습니다."""
         path = Path(path)
         return self._upload_body(release, name, label, name, length,
-                                 lambda: FileRange(path, offset, length))
+                                 lambda: FileRange(path, offset, length), sha256=sha256)
 
     def upload_bytes(self, release: dict[str, Any], data: bytes, *,
                      name: str, label: str | None = None) -> dict[str, Any]:
         """메모리의 바이트를 에셋으로(분할 매니페스트 등 작은 것)."""
         import io
 
-        return self._upload_body(release, name, label, name, len(data), lambda: io.BytesIO(data))
+        return self._upload_body(release, name, label, name, len(data), lambda: io.BytesIO(data),
+                                 sha256=hashlib.sha256(data).hexdigest())
 
     def _upload_body(self, release: dict[str, Any], target: str, label: str | None,
-                     type_name: str, size: int, factory) -> dict[str, Any]:
+                     type_name: str, size: int, factory, *,
+                     sha256: str | None = None) -> dict[str, Any]:
         if self.dry_run:
             log.info("[dry-run] 업로드 생략: %s (%s)", target, _human(size))
             return {"name": target, "browser_download_url": "(dry-run)"}
@@ -766,6 +778,14 @@ class ReleaseUploader:
                 f"보낸 {size}바이트 / 저장된 {reported}바이트. "
                 "업로드가 중간에 끊겼을 수 있으니 다시 시도하세요."
             )
+        # 크기만 같고 내용이 다른 경우는 크기로는 못 잡습니다. GitHub 가 에셋마다 SHA-256 을
+        # 돌려주면(digest: "sha256:...") 보낸 것과 맞춰 봅니다(실측: 로컬 sha256 과 정확히 일치).
+        got = digest_of(result) if isinstance(result, dict) else None
+        if sha256 and got and got != sha256:
+            raise ReleaseError(
+                f"업로드된 내용이 다릅니다: {target} — 보낸 sha256 {sha256[:12]}… / "
+                f"GitHub {got[:12]}…. 다시 시도하세요."
+            )
 
         if isinstance(result, dict):
             self._remember_asset(release, result)
@@ -796,7 +816,8 @@ class ReleaseUploader:
         if size <= self.chunk_bytes:
             # label 에는 어느 과목의 무엇인지 보이도록 상대 경로를 넣습니다.
             # 에셋 이름은 해시라서 label 이 유일한 단서입니다.
-            asset = self.upload_one(release, path, name=base, label=rel_path or path.name)
+            asset = self.upload_one(release, path, name=base, label=rel_path or path.name,
+                                    sha256=digest)
             return {"tag": tag, "assets": [asset], "split": False, "sha256": digest}
 
         # --- 분할 ---
@@ -830,12 +851,13 @@ class ReleaseUploader:
         }
 
         uploaded = []
-        for idx, offset, length in ranges:
+        for (idx, offset, length), info in zip(ranges, part_info, strict=True):
             uploaded.append(
                 self.upload_range(
                     release, path, offset, length,
                     name=f"{base}.part{idx:03d}",
                     label=f"{path.name} ({idx}/{total})",
+                    sha256=info["sha256"],
                 )
             )
         uploaded.append(

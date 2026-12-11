@@ -510,3 +510,46 @@ def test_a_real_ctrl_c_during_watch_is_130(tmp_path, monkeypatch):
 
     with pytest.raises(KeyboardInterrupt):
         cli.cmd_record_watch(_A())
+
+
+def test_failed_transcript_upload_is_retried_later(queue_with_upload, tmp_path, monkeypatch):
+    """예전에는 전사 직후 한 번만 올려서, 실패하면 다시 올리는 길이 없었다(교차검증으로 확인)."""
+    from syncnote.recorder import outbox
+
+    run, state = queue_with_upload
+    state["fail"] = True
+
+    class _Live(_Args):
+        no_upload = False
+        dry_run = False
+
+    monkeypatch.setattr(cli, "_load", lambda _a: (Cfg({"github.enabled": True}), Layout(tmp_path)))
+    assert cli.cmd_transcribe_queue(_Live()) == 1
+    layout = Layout(tmp_path)
+    assert [Path(i["path"]).name for i in outbox.items(layout.state, box=outbox.TRANSCRIPTS)] == ["t.txt"]
+
+    state["fail"] = False                                   # 다음 주기(지킴이·다음 전사)
+    ok, left = cli._drain_transcripts(Cfg({"github.enabled": True}), layout)
+    assert (ok, left) == (1, 0)
+    assert outbox.items(layout.state, box=outbox.TRANSCRIPTS) == []
+
+
+def test_transcripts_without_a_destination_stay_listed(tmp_path, monkeypatch):
+    from syncnote.recorder import outbox
+
+    layout = Layout(tmp_path)
+    f = tmp_path / "t.srt"
+    f.write_text("x", encoding="utf-8")
+    outbox.add(layout.state, f, box=outbox.TRANSCRIPTS, tag="recordings-2026-12-09")
+    monkeypatch.setattr(cli, "_uploader", lambda *a, **k: None)      # 과목을 몰라 올릴 곳 없음
+    assert cli._drain_transcripts(Cfg({"github.enabled": True}), layout) == (0, 1)
+    assert len(outbox.items(layout.state, box=outbox.TRANSCRIPTS)) == 1
+
+
+def test_recording_and_transcript_outboxes_do_not_mix(tmp_path):
+    from syncnote.recorder import outbox
+
+    outbox.add(tmp_path, tmp_path / "a.mkv")
+    outbox.add(tmp_path, tmp_path / "a.txt", box=outbox.TRANSCRIPTS)
+    assert [Path(i["path"]).name for i in outbox.items(tmp_path)] == ["a.mkv"]
+    assert [Path(i["path"]).name for i in outbox.items(tmp_path, box=outbox.TRANSCRIPTS)] == ["a.txt"]

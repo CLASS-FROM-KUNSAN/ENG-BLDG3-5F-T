@@ -1492,7 +1492,11 @@ def _file_origin(layout: Layout, path: Path) -> tuple[str, str, object]:
     from .recorder import outbox
 
     item = next((i for i in outbox.items(layout.state) if Path(i["path"]) == Path(path)), None)
-    label = str((item or {}).get("label") or Path(path).parent.name)
+    # audio/(따로 올리는 WAV)·.work/leftover/(치워 둔 원본) 안의 파일은 그 위 세션 폴더가 라벨입니다.
+    folder = Path(path).parent
+    while folder.name in ("audio", "leftover", ".work") and folder.parent != folder:
+        folder = folder.parent
+    label = str((item or {}).get("label") or folder.name)
     course_id = str((item or {}).get("course_id") or "")
     day = None
     try:
@@ -1516,6 +1520,44 @@ def _split_manifest_name(asset_name: str) -> str | None:
     if sep and len(tail) == 3 and tail.isdigit():
         return base + ".parts.json"
     return None
+
+
+def _confirm_remote(up, rec: dict, path: Path) -> bool:
+    """릴리스에 이 파일이 '정말' 있나 — 이름·크기에 더해 GitHub 의 SHA-256(digest)까지.
+
+    크기만 보면 크기가 같은 다른 내용을 못 잡습니다. GitHub 는 에셋마다 sha256 을 주고(실측:
+    로컬 sha256 과 정확히 일치), 주지 않는 옛 에셋은 크기로만 봅니다. 나눠 올린 큰 파일은
+    매니페스트를 받아 원본 해시와 조각마다의 해시·크기를 맞춥니다.
+    """
+    from .release import digest_of
+
+    local_sha = str(rec.get("sha256") or "")
+    asset = up.find_asset(rec["tag"], rec["asset"])
+    if asset is None:
+        return False
+    manifest_name = _split_manifest_name(str(rec["asset"]))
+    if manifest_name is None:
+        if int(asset.get("size", -1)) != path.stat().st_size:
+            return False
+        got = digest_of(asset)
+        return not (got and local_sha) or got == local_sha
+    # 나눠 올린 큰 파일: 매니페스트(마지막 업로드)까지 있어야 완료
+    man_asset = up.find_asset(rec["tag"], manifest_name)
+    if man_asset is None:
+        return False
+    manifest = json.loads(up.download_asset(man_asset))
+    if local_sha and manifest.get("sha256") != local_sha:
+        return False
+    if int(manifest.get("original_size", -1)) != path.stat().st_size:
+        return False
+    for part in manifest.get("parts", []):
+        pa = up.find_asset(rec["tag"], part["name"])
+        if pa is None or int(pa.get("size", -1)) != int(part["size"]):
+            return False
+        got = digest_of(pa)
+        if got and got != part["sha256"]:
+            return False
+    return True
 
 
 def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
@@ -1587,14 +1629,8 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
         if up is None or dry_run or not rec.get("tag") or not rec.get("asset"):
             return None
         try:
-            asset = up.find_asset(rec["tag"], rec["asset"])
-            if asset is None:
-                return False
-            manifest = _split_manifest_name(str(rec["asset"]))
-            if manifest is not None:        # 나눠 올린 큰 파일: 매니페스트(마지막 업로드)까지 있어야 완료
-                return up.find_asset(rec["tag"], manifest) is not None
-            return int(asset.get("size", -1)) == Path(path).stat().st_size
-        except ReleaseError as exc:
+            return _confirm_remote(up, rec, Path(path))
+        except (ReleaseError, ValueError) as exc:
             log.info("릴리스 확인 실패(나중에 다시): %s", exc)
             return None
 
@@ -1640,6 +1676,12 @@ def cmd_record_guard(args) -> int:
             s = g.tick()
             if s.skipped:
                 log.info("녹화 지킴이: 쉼 — %s", s.skipped)
+            elif cfg.get("github.enabled") and not args.dry_run:
+                for name, sweep in (("전사 결과", _drain_transcripts), ("Alfred", _sweep_alfred)):
+                    try:
+                        sweep(cfg, layout)                 # 녹화 폴더 밖의 고아도 같은 주기로
+                    except Exception:  # noqa: BLE001 — 지킴이는 멈추지 않음
+                        log.exception("녹화 지킴이: %s 다시 올리기 중 오류", name)
             if args.once:
                 print(G.status_text(ledger))
                 c = s.counts
@@ -1794,6 +1836,11 @@ def cmd_transcribe_queue(args) -> int:
                              model=str(cfg.get("transcribe.batch.model", "small")),
                              device=device))
         return 0
+    if not getattr(args, "no_upload", False) and cfg.get("github.enabled") and not args.dry_run:
+        try:
+            _drain_transcripts(cfg, layout)              # 지난번에 못 올린 전사 결과부터
+        except Exception:  # noqa: BLE001 — 다시 올리기 실패가 전사를 막지 않게
+            log.exception("지난 전사 결과 다시 올리기 실패(목록에 남김)")
     tally: dict[str, int] = {}
     results = run_queue(cfg, layout, limit=args.limit, language=args.language,
                         tally=tally)
@@ -1815,29 +1862,90 @@ def cmd_transcribe_queue(args) -> int:
     _print_transcribe_results(results)
 
     if not args.no_upload and cfg.get("github.enabled"):
-        from .release import tag_for, upload_many
+        from .release import tag_for
 
-        store = _store(layout, "recordings")
         tag = tag_for(str(cfg.get("github.tag_prefix_recording", "recordings")))
         files = [p for r in results for p in r.outputs]
-        uploader = _uploader(cfg, dry_run=args.dry_run, what="전사 결과")
-        if uploader is None:
-            log.info("전사 결과 %d개는 로컬에만 둡니다.", len(files))
-        else:
-            up_tally: dict[str, int] = {}
-            got = upload_many(uploader, files, tag,
-                              prefix=f"{cfg.machine_label}_", store=store,
-                              tally=up_tally)
-            blocked = (up_tally.get("failed", 0) + up_tally.get("collision", 0)
-                       + up_tally.get("missing", 0))
-            if blocked:
-                detail = (f"성공 {len(got)}건 / 실패 {up_tally.get('failed', 0)} / "
-                          f"이름충돌 {up_tally.get('collision', 0)} / "
-                          f"파일없음 {up_tally.get('missing', 0)}")
-                log.error("전사 결과를 올리지 못했습니다. %s", detail)
-                _actions_error("전사 결과 업로드 실패", detail)
-                return 1
+        # 먼저 '올릴 목록' 에 적습니다. 예전에는 전사 직후 한 번만 올려서, 실패하거나 올릴 곳이
+        # 없으면 다시 올리는 길이 없었습니다(교차검증으로 확인한 고아 파일). 실패한 것은 목록에
+        # 남아 다음 전사·녹화 지킴이가 다시 올립니다.
+        if not args.dry_run:
+            from .recorder import outbox
+            for p in files:
+                outbox.add(layout.state, p, box=outbox.TRANSCRIPTS, tag=tag)
+        ok, failed = _drain_transcripts(cfg, layout, dry_run=args.dry_run, only=files, tag=tag)
+        if failed:
+            detail = f"성공 {ok}건 / 실패·보류 {failed}건 — 올릴 목록에 남겨 다음에 다시 올립니다"
+            log.error("전사 결과를 올리지 못했습니다. %s", detail)
+            _actions_error("전사 결과 업로드 실패", detail)
+            return 1
     return 0
+
+
+def _sweep_alfred(cfg, layout: Layout) -> tuple[int, int]:
+    """Alfred 조각 폴더의 못 올린 것을 올립니다. (올림, 실패).
+
+    Alfred 는 녹화 폴더 밖(<data>/alfred)이라 녹화 지킴이가 보지 않았고, `alfred run`/`upload`
+    가 돌 때만 올렸습니다 — 끝난 뒤 남은 것은 아무도 올리지 않았습니다(교차검증으로 확인).
+    지금 녹화 중이면(alfred.lock) 아직 쓰이는 가장 최근 조각은 빼고 올립니다.
+    """
+    from .alfred import upload as aup
+    from .alfred.config import AlfredConfig, alfred_dir
+    from .recorder import lock as rec_lock
+
+    ac = AlfredConfig.from_cfg(cfg)
+    if not ac.enabled:
+        return 0, 0
+    folder = alfred_dir(layout)
+    files = sorted(folder.glob("*.mkv"))
+    if not files:
+        return 0, 0
+    info = rec_lock.read(layout.state / "alfred.lock")
+    recording = info is not None and not rec_lock._stale(info)
+    return aup.upload_pending(ac, layout, folder, machine_label=cfg.machine_label,
+                              exclude={files[-1]} if recording else ())
+
+
+def _drain_transcripts(cfg, layout: Layout, *, dry_run: bool = False, only=None,
+                       tag: str = "") -> tuple[int, int]:
+    """전사 결과 '올릴 목록' 을 올립니다. (올림, 남음). 올라간 것만 목록에서 뺍니다."""
+    from .recorder import outbox
+    from .release import tag_for, upload_many
+    from .state import sha256_file
+
+    box = outbox.TRANSCRIPTS
+    if only is not None:
+        pending = [{"path": str(p), "tag": tag} for p in only]
+    else:
+        pending = outbox.items(layout.state, box=box)
+    if not pending:
+        return 0, 0
+    uploader = _uploader(cfg, dry_run=dry_run, what="전사 결과")
+    if uploader is None:
+        log.info("전사 결과 %d개는 올릴 곳이 정해질 때까지 목록에 남깁니다.", len(pending))
+        return 0, len(pending)
+    store = _store(layout, "recordings")
+    slug = getattr(uploader, "slug", "")
+    ok = left = 0
+    by_tag: dict[str, list[Path]] = {}
+    for it in pending:
+        p = Path(it["path"])
+        if not p.exists():
+            outbox.remove(layout.state, p, box=box)
+            continue
+        by_tag.setdefault(str(it.get("tag") or tag_for(
+            str(cfg.get("github.tag_prefix_recording", "recordings")))), []).append(p)
+    for t, files in by_tag.items():
+        tally: dict[str, int] = {}
+        upload_many(uploader, files, t, prefix=f"{cfg.machine_label}_", store=store, tally=tally)
+        ok += tally.get("uploaded", 0) + tally.get("skipped", 0)
+        left += tally.get("failed", 0) + tally.get("collision", 0) + tally.get("missing", 0)
+        if dry_run:
+            continue
+        for p in files:
+            if p.exists() and store.is_uploaded(sha256_file(p), slug):
+                outbox.remove(layout.state, p, box=box)       # 올라간 것만 목록에서 뺍니다
+    return ok, left
 
 
 def _print_transcribe_results(results) -> None:

@@ -449,3 +449,41 @@ def test_split_upload_record_still_counts_as_uploaded(tmp_path):
     up = _Up()
     _upload(store, up, f)
     assert up.sent == []
+
+
+def test_remote_merge_builds_an_audio_only_file_with_real_ffmpeg(tmp_path):
+    """ffmpeg 가 없는 PC 가 올린 소리만(tracks.json 의 video 가 null)을 저장소 쪽이 파일로."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from syncnote import remote_merge as rm
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg 없음")
+    wav = tmp_path / "w.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000",
+                    "-t", "2", str(wav)], check=True)
+    body = wav.read_bytes()
+    note = {"version": 1, "merged_name": "20261209_100000_part006.mkv", "video": None,
+            "tracks": [{"name": "system", "file": "20261209_100000_part006.system.wav", "started_at": 10.0,
+                        "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}],
+            "layout": "separate", "meta": None, "segment_index": 6, "ended_at": 12.0,
+            "mic_gain_filter": "", "reason": "ffmpeg 없음"}
+    up = FakeUp({P + "20261209_100000_part006.system.wav": body,
+                 P + "20261209_100000_part006.tracks.json": json.dumps(note).encode()})
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    def keep(path, tag, prefix=""):
+        shutil.copy(path, out_dir / Path(path).name)
+        up.uploaded.append((tag, prefix, Path(path).name))
+        return {"assets": []}
+
+    up.upload = keep
+    assert rm.run(up)["merged"] == 1
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                            str(out_dir / "20261209_100000_part006.mkv")], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+    assert probe.stdout.split() == ["audio"]
