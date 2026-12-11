@@ -133,4 +133,5 @@ RealtimeSTT 를 비교해 보지는 않았다.
 - https://github.com/snakers4/silero-vad
 - https://github.com/SYSTRAN/faster-whisper
 - https://github.com/m-bain/whisperx
-- https://github.com/microsoft/playwright-python
+
+(Playwright 는 이 프로젝트가 고른 도구일 뿐 원본 자료에는 나오지 않아 출처에 넣지 않는다.)

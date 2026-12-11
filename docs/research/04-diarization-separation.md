@@ -95,6 +95,22 @@ diarization = pipeline("lecture.wav")
 `[출처]` 학습 자료는 **겹침 비율을 단계적으로 올리며** 구성한다. 낮은 음량 화자를
 보호하려면 손실 함수 쪽에서 다뤄야 하고, 발화 시작부·종료부의 복원을 강화해야 한다.
 
+`[출처]` 평가 세트는 LibriCSS 의 조건을 빌려 **겹침 비율 구간을 나눠** 따로 센다
+(`한국어-강의-자료에-맞는-단계별-겹침-비율은.txt`).
+
+| 구간 | 정의 | 강의에서의 쓰임 |
+|---|---|---|
+| 0S | 비겹침, 발화 사이 침묵 0.1~0.5초 | 설명 직후 바로 이어지는 질문 |
+| 0L | 비겹침, 침묵 2.9~3.0초 | 긴 정지·자료 전환 뒤 발화 |
+| 10% | 짧은 끼어들기 | 교수 문장 끝에 학생 질문이 걸침 |
+| 20% | 질문 삽입 | 설명 중간에 질문이 시작됨 |
+| 30% | 적극적 동시 발화 | 설명과 질문이 한동안 함께 진행 |
+| 40% | 한계 조건(스트레스 테스트) | 두 사람이 긴 구간을 동시에 말함 |
+
+0S 와 0L 을 하나의 '0% 겹침' 으로 합치지 않는다. LibriCSS 에서는 30%·40% 로 갈수록
+전사 오류가 늘었다고 보고된다. 40% 는 **실제 강의의 평균 조건으로 쓰면 안 된다.** 이
+구간들이 한국어 대학 강의에 맞는다는 직접 검증은 자료에 없다.
+
 ## 4. 평가 — RTTM 과 DER
 
 `[출처]` 화자 분리 평가의 표준 형식은 **RTTM** 이다. `diarization.write_rttm(file)` 로
@@ -125,7 +141,8 @@ diarization = pipeline("lecture.wav")
 - **화자 수를 모르는 강의의 처리 정책.** `[출처]` 고정값으로 두지 말라고만 한다.
 - **음원 분리가 전사 정확도를 올리는지.** `[출처]` 상관이 약할 수 있고, 처리 인공물이
   오히려 해로울 수 있다고 보고된다([01-recording-quality.md](01-recording-quality.md) 5절).
-- **겹침 비율별 성능.** 자료가 단계적 학습을 권하지만 수치는 없다.
+- **겹침 비율별 성능.** 자료가 평가 구간(0S/0L/10~40%)은 제시하지만, 한국어 강의에서의
+  구간별 오류율 수치는 없다.
 
 ## 출처
 
@@ -133,10 +150,10 @@ diarization = pipeline("lecture.wav")
 - https://huggingface.co/pyannote/speaker-diarization-3.1
 - https://huggingface.co/jaman21/pyannote-speaker-diarization-community-1
 - https://github.com/orgs/pyannote/discussions/1157
-- https://github.com/juanmc2005/diart — 실시간 화자 분리
+- https://joss.theoj.org/papers/10.21105/joss.05266 — Diart, 실시간 화자 분리(JOSS 2024)
 - https://github.com/speechbrain/speechbrain — SepFormer
 - https://github.com/asteroid-team/asteroid — Asteroid
-- https://github.com/espnet/espnet — ESPnet-SE
+- https://ieeexplore.ieee.org/document/9383615/ — ESPnet-SE(SLT 2021)
 - https://arxiv.org/html/2508.10830v1
 - https://arxiv.org/pdf/2401.15993
 - https://www.isca-archive.org/interspeech_2024/chen24h_interspeech.pdf
