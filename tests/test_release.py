@@ -464,7 +464,7 @@ def test_label_carries_the_relative_path(tmp_path):
     f.write_text("x", encoding="utf-8")
     seen = {}
 
-    def fake_upload_one(release, path, *, name=None, label=None):
+    def fake_upload_one(release, path, *, name=None, label=None, sha256=None):
         seen.update(name=name, label=label)
         return {"name": name}
 
@@ -486,7 +486,7 @@ def test_upload_derives_the_asset_name_from_the_relative_path(tmp_path):
     f.write_text("x", encoding="utf-8")
     names = []
 
-    up.upload_one = lambda release, path, *, name=None, label=None: (
+    up.upload_one = lambda release, path, *, name=None, label=None, sha256=None: (
         names.append(name) or {"name": name}
     )
     up.get_or_create_release = lambda tag: {"id": 1, "upload_url": "u"}

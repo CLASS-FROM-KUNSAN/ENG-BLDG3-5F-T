@@ -529,3 +529,96 @@ def test_is_auth_failure_precision():
     assert not G._is_auth_failure("read 4013 bytes then connection reset")
     assert not G._is_auth_failure("timeout after 1403 ms")
     assert not G._is_auth_failure("네트워크 끊김")
+
+
+# ---------------------------------------------------------------------------
+#  고아 파일 — 지킴이가 합친 녹화 말고도 지켜야 하는 것(교차검증으로 찾음)
+# ---------------------------------------------------------------------------
+
+def _orphan_tree(root: Path) -> dict[str, Path]:
+    s = root / "2026-12-09" / "운동과건강"
+    stem = "20261209_093744_part005"
+    files = {
+        "merged": s / "20261209_090000_part001.mkv",
+        "video": s / f"{stem}.video.mkv",
+        "wav": s / "audio" / f"{stem}.system.wav",
+        "note": s / f"{stem}.tracks.json",
+        "transcribe_wav": s / "audio" / "20261209_090000_part001.system.wav",   # 전사용 — 안 올림
+        "work_piece": s / ".work" / "20261209_110000_part007.video.mkv",        # 복구가 맡음
+        "bad": s / ".work" / "leftover" / "20261209_140000_part010.mkv.bad-20261209140000",
+        "parked": s / ".work" / "leftover" / "20261208_160821_part001.video.mkv",   # 예전 복구가 치움
+        "parked_log": s / ".work" / "leftover" / "20261208_160821_part001.video.mkv.ffmpeg.log",
+        "muxfail_log": s / f"{stem}.mkv.muxfail.log",
+        "terminal": root / "2026-12-09" / "terminal" / "record_20261209_150000.wav",
+        "terminal_temp": root / "2026-12-09" / "terminal" / "record_20261209_160000.temp.wav",
+    }
+    for p in files.values():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * 10)
+    files["note"].write_text(json.dumps({
+        "version": 1, "merged_name": f"{stem}.mkv",
+        "video": {"file": f"{stem}.video.mkv", "started_at": 1.5, "size": 10, "sha256": "x"},
+        "tracks": [{"name": "system", "file": f"{stem}.system.wav", "started_at": 0, "size": 10, "sha256": "x"}],
+    }), encoding="utf-8")
+    return files
+
+
+def test_tracked_files_covers_the_orphans_found_by_cross_check(tmp_path):
+    files = _orphan_tree(tmp_path / "r")
+    got = {t.path: t for t in G.tracked_files(tmp_path / "r")}
+    kinds = {name: got[p].kind for name, p in files.items() if p in got}
+    assert kinds == {"merged": G.MEDIA_KIND, "video": G.MEDIA_KIND, "wav": G.TRACK_KIND,
+                     "note": G.NOTE_KIND, "bad": G.BAD_KIND, "parked": G.BAD_KIND,
+                     "terminal": G.TERMINAL_KIND}
+    assert set(got[files["note"]].needs) == {files["video"], files["wav"]}
+    assert list(got)[-1] == files["note"], "tracks.json 은 맨 뒤에 처리"
+
+
+def test_tracks_json_waits_until_every_listed_file_is_up(tmp_path):
+    files = _orphan_tree(tmp_path / "r")
+    w = World(tmp_path / "r")
+    for k in ("merged", "bad", "terminal"):
+        files[k].unlink()
+    failing = {files["wav"].name}
+    hooks = w.hooks()
+    real_upload = hooks.upload
+
+    def upload(p):
+        if p.name in failing:
+            raise RuntimeError("네트워크")
+        return real_upload(p)
+
+    hooks.upload = upload
+    g = G.Guard(w.root, G.Ledger(w.root.parent / "ledger.json"), hooks, now=lambda: w.t)
+    g.tick()
+    assert not any(c == f"upload {files['note'].name}" for c in w.calls), "WAV 가 실패했으니 아직"
+    failing.clear()
+    w.t += 3600
+    g.tick()
+    uploads = [c for c in w.calls if c.startswith("upload")]
+    assert uploads[-1] == f"upload {files['note'].name}"
+    assert g.ledger.entries[str(files["note"])].state == G.CONFIRMED
+
+
+def test_bad_original_and_broken_tracks_are_uploaded_not_rebuilt(tmp_path):
+    files = _orphan_tree(tmp_path / "r")
+    w = World(tmp_path / "r")
+    w.bad = {files["wav"].name, files["terminal"].name}
+    g = w.guard()
+    g.tick()
+    assert not any(c.startswith("rebuild") for c in w.calls), "원본·터미널 녹음은 고치지 않고 그대로"
+    assert not any(c == f"verify {files['bad'].name}" for c in w.calls), "치운 원본은 검사 없이 보존"
+    for k in ("wav", "terminal", "bad", "note"):
+        assert g.ledger.entries[str(files[k])].state == G.CONFIRMED, k
+
+
+def test_file_origin_climbs_out_of_audio_and_leftover(tmp_path):
+    from datetime import date
+
+    from syncnote import cli
+
+    layout = Layout(tmp_path)
+    s = tmp_path / "recordings" / "2026-12-09" / "운동과건강"
+    for p in (s / "audio" / "20261209_093744_part005.system.wav",
+              s / ".work" / "leftover" / "20261209_140000_part010.mkv.bad-1"):
+        assert cli._file_origin(layout, p) == ("", "운동과건강", date(2026, 12, 9))
