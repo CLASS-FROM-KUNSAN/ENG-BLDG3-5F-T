@@ -20,9 +20,11 @@ FIXED, REMOVABLE = S.DRIVE_FIXED, S.DRIVE_REMOVABLE
 
 
 def _free(table: dict[str, int]):
-    """드라이브 글자 -> 남은 바이트."""
+    """드라이브 글자 -> 남은 바이트. 리눅스 CI 에서도 같게 PureWindowsPath 로 읽습니다."""
+    from pathlib import PureWindowsPath
+
     def f(p):
-        return table.get(Path(p).anchor.upper() or str(p)[:3].upper())
+        return table.get(PureWindowsPath(str(p)).drive.upper() + "\\")
     return f
 
 
@@ -120,10 +122,11 @@ def test_reserve_is_released_at_danger_level_and_becomes_a_github_issue(tmp_path
     assert incidents.classify(rec)[0] == "SYS.DISK.RESERVE_USED"
 
 
-def test_reserve_is_not_released_for_work_on_another_drive(tmp_path):
+def test_reserve_is_not_released_for_work_on_another_drive(tmp_path, monkeypatch):
     S.reserve_path(tmp_path).write_bytes(b"\0" * 10)
-    other = Path("Z:/x") if Path(tmp_path).anchor.upper() != "Z:\\" else Path("Y:/x")
-    assert S.release_reserve_if_low(tmp_path, other, free=lambda p: 0) is False
+    # 비상 공간은 C:, 지금 일은 D: — 리눅스 CI 에서도 같게 드라이브 판정을 고정합니다.
+    monkeypatch.setattr(S, "_anchor", lambda p: "D:" if str(p).startswith("D:") else "C:")
+    assert S.release_reserve_if_low(tmp_path, Path("D:/x"), free=lambda p: 0) is False
     assert S.reserve_path(tmp_path).exists()
 
 

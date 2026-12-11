@@ -66,6 +66,12 @@ def free_bytes(path: Path) -> int | None:
 
 
 def _anchor(path: Path) -> str:
+    """같은 드라이브인지 가리는 열쇠. 드라이브 글자가 있으면 그것으로(어느 OS 에서 돌려도 같게)."""
+    from pathlib import PureWindowsPath
+
+    drive = PureWindowsPath(str(path)).drive
+    if drive:
+        return drive.upper()
     return (Path(path).resolve().anchor or str(path)).upper()
 
 
