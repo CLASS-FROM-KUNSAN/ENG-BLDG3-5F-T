@@ -33,8 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GITHUB_REPOSITORY: ${{ github.repository }}
+      # 올릴 저장소는 config.example.toml 의 [github] owner/repo(repo_target.py).
+      # 이 저장소와 다르면 그 저장소에 권한 있는 토큰을 SYNCNOTE_GITHUB_TOKEN 시크릿으로.
+      GITHUB_TOKEN: ${{ secrets.SYNCNOTE_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
       PYTHONPATH: src
       PYTHONIOENCODING: utf-8
     steps:
