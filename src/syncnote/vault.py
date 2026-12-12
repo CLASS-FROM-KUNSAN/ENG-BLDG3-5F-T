@@ -190,8 +190,8 @@ def ensure_tools() -> Tools:
 # 공식 MSI(Launchpad). winget 은 이 환경에서 UAC·마법사 창을 기다리며 멈추는 일이 잦아(실측),
 # 서명을 확인한 MSI 를 msiexec /qn 으로 무음 설치합니다. 버전·주소는 환경변수로 덮을 수 있습니다.
 MSI_VERSION = "1.26.31"
-MSI_URL = (f"https://launchpad.net/veracrypt/trunk/{MSI_VERSION}/+download/"
-           f"VeraCrypt_Setup_x64_{MSI_VERSION}.msi")
+MSI_URL = (f"https://github.com/veracrypt/VeraCrypt/releases/download/"
+           f"VeraCrypt_{MSI_VERSION}/VeraCrypt_Setup_x64_{MSI_VERSION}.msi")
 MSI_SIGNER = "IDRIX"            # Authenticode 서명자(인증서 주체)에 이 문자열이 있어야 실행
 _install_tried = False
 
