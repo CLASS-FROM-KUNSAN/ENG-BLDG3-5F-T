@@ -198,6 +198,9 @@ MSI_VERSION = "1.26.31"
 MSI_URL = (f"https://github.com/veracrypt/VeraCrypt/releases/download/"
            f"VeraCrypt_{MSI_VERSION}/VeraCrypt_Setup_x64_{MSI_VERSION}.msi")
 MSI_SIGNER = "IDRIX"            # Authenticode 서명자(인증서 주체)에 이 문자열이 있어야 실행
+# 핀한 SHA-256(VeraCrypt_Setup_x64_1.26.31.msi). 실측으로 공식 GitHub 다운로드·사용자 업로드가
+# 동일함을 확인. 버전(MSI_VERSION)을 올리면 이 값도 함께 바꿉니다. 빈 문자열이면 해시 검사 생략.
+MSI_SHA256 = "6b0dbcc1d6910ec9f045689dd29172b4ae825b5fdcdae1a2d5f1e5b692782265"
 _install_tried = False
 
 
@@ -213,6 +216,24 @@ def _download(url: str, dest: Path, timeout: int) -> bool:
         dest.unlink(missing_ok=True)
         return False
     return dest.exists() and dest.stat().st_size > 0
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_msi(path: Path, signer: str) -> bool:
+    """핀한 SHA-256(버전 고정이라 알 때)과 Authenticode 서명(서명자)을 둘 다 확인."""
+    if MSI_SHA256 and _sha256(path).lower() != MSI_SHA256.lower():
+        log.error("MSI 해시가 핀한 값과 다릅니다 — 설치하지 않습니다: %s", path.name)
+        return False
+    return _signed_by(path, signer)
 
 
 def _signed_by(path: Path, signer: str) -> bool:
@@ -248,15 +269,30 @@ def _msiexec(msi: Path, timeout: int) -> None:
                    timeout=timeout, creationflags=_NO_WINDOW)
 
 
+def local_msi() -> Path | None:
+    """PC 에 미리 둔 MSI(오프라인·망 차단 PC 용). env SYNCNOTE_VERACRYPT_MSI_PATH 먼저,
+    없으면 저장소 옆 tools/veracrypt/*.msi. tools/ 는 .gitignore 라 저장소에 올라가지 않습니다."""
+    env = os.environ.get("SYNCNOTE_VERACRYPT_MSI_PATH")
+    cands = [Path(env)] if env else []
+    root = Path(__file__).resolve().parents[2]
+    cands += sorted((root / "tools" / "veracrypt").glob("*.msi"))
+    for c in cands:
+        if c.is_file():
+            return c
+    return None
+
+
 def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_download,
-                      verify=_signed_by, run=_msiexec) -> bool:
+                      verify=_verify_msi, run=_msiexec) -> bool:
     """VeraCrypt 를 설치합니다(doctor·setup 전용 — 녹화 경로에서는 부르지 않습니다).
 
     순서(사용자 결정 2026-12-12):
       0) 이미 설치돼 있으면 아무것도 하지 않음(find_tools 최상단).
       1) 이 프로세스에서 한 번만 시도(캐싱 가드).
-      2) 공식 MSI 를 내려받아 **Authenticode 서명(IDRIX) 확인** 후 msiexec /qn 무음 설치.
-         관리자가 아니면 UAC(RunAs)로 승격. UAC 를 띄울 수 없는 세션이면 실패하고 넘어갑니다.
+      2) PC 에 미리 둔 MSI(tools/veracrypt/ 또는 SYNCNOTE_VERACRYPT_MSI_PATH)가 있으면 그것으로,
+         없으면 공식 MSI 를 내려받아 — 둘 다 **SHA-256 핀 + Authenticode 서명(IDRIX) 확인** 후
+         msiexec /qn 무음 설치(마법사 창 없음). 관리자가 아니면 UAC(RunAs)로 승격. UAC 를 띄울 수
+         없는 세션이면 실패하고 넘어갑니다.
     """
     global _install_tried
     if find_tools() is not None:          # 0) 최상단: 이미 있으면 설치 로직을 타지 않음
@@ -266,10 +302,17 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
     if _install_tried:                    # 1) 프로세스당 1회
         return False
     _install_tried = True
-    env_url = os.environ.get("SYNCNOTE_VERACRYPT_MSI_URL")
-    msi_url = url or env_url or MSI_URL
+
+    local = local_msi()
+    if local is not None:
+        log.warning("VeraCrypt 가 없어 미리 둔 MSI 로 설치합니다(서명 확인 후 무음): %s", local)
+        if verify(local, MSI_SIGNER):
+            run(local, timeout)
+        return find_tools() is not None
+
     import tempfile
 
+    msi_url = url or os.environ.get("SYNCNOTE_VERACRYPT_MSI_URL") or MSI_URL
     tmp = Path(tempfile.mkdtemp(prefix="vc-")) / Path(msi_url).name.split("?")[0]
     log.warning("VeraCrypt 가 없어 공식 MSI 로 설치합니다(서명 확인 후 무음): %s", msi_url)
     try:
