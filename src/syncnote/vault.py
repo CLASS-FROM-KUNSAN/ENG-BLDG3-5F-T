@@ -47,6 +47,11 @@ FILE_ATTRIBUTE_HIDDEN = 0x2
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def _is_windows() -> bool:
+    """Windows 인가. 테스트가 os.name 을 직접 바꾸면 pathlib 까지 흔들려(실측 CI 깨짐) 이걸 씁니다."""
+    return os.name == "nt"
+
+
 class VaultUnavailable(RuntimeError):
     """VeraCrypt 를 쓸 수 없음 — 다른 드라이브에 쓰지 않고 원래 자리에."""
 
@@ -256,7 +261,7 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
     global _install_tried
     if find_tools() is not None:          # 0) 최상단: 이미 있으면 설치 로직을 타지 않음
         return True
-    if os.name != "nt":
+    if not _is_windows():
         return False
     if _install_tried:                    # 1) 프로세스당 1회
         return False
