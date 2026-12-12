@@ -17,3 +17,6 @@
 *.png binary
 *.jpg binary
 *.woff2 binary
+
+# VeraCrypt 설치 MSI 조각(바이너리) — eol 변환 금지
+vendor/veracrypt/*.msi.* binary

@@ -253,3 +253,46 @@ def test_workflows_do_not_hardcode_the_upload_repository():
             m = re.match(r"""\s*(owner|repo)\s*=\s*["']([^"']*)["']""", line)
             if m:
                 assert m.group(2).startswith("@") or "${" in m.group(2), f"{wf.name}: {line.strip()}"
+
+
+# ---------------------------------------------------------------------------
+#  모든 스크립트는 config 의 [github] 저장소 기준(사용자 결정) — repo_target
+# ---------------------------------------------------------------------------
+
+def test_repo_target_prefers_config_toml_then_the_example(tmp_path, monkeypatch):
+    from syncnote import repo_target as rt
+
+    monkeypatch.delenv("SYNCNOTE_CONFIG", raising=False)
+    (tmp_path / "config.example.toml").write_text('[github]\nowner = "ex"\nrepo = "room"\n', encoding="utf-8")
+    assert rt.slug(tmp_path) == "ex/room", "config.toml 이 없는 곳(GitHub Actions)은 예시 파일"
+    (tmp_path / "config.toml").write_text('[github]\nowner = "pc-owner"\nrepo = "room"\n', encoding="utf-8")
+    assert rt.slug(tmp_path) == "pc-owner/room", "PC 는 실제로 올리는 config.toml"
+
+
+def test_repo_target_refuses_an_empty_repository(tmp_path, monkeypatch):
+    import pytest
+
+    from syncnote import repo_target as rt
+
+    monkeypatch.delenv("SYNCNOTE_CONFIG", raising=False)
+    (tmp_path / "config.example.toml").write_text('[github]\nowner = ""\nrepo = "x"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        rt.slug(tmp_path)
+
+
+def test_no_workflow_or_script_picks_the_repository_on_its_own():
+    """워크플로가 도는 저장소(github.repository)나 적어 둔 이름이 아니라 config 기준이어야 한다."""
+    import re
+
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        text = wf.read_text(encoding="utf-8")
+        assert "github.repository" not in text, wf.name
+        assert "event.repository" not in text, wf.name
+    # 외부 내려받기 주소(python-build-standalone 등)는 괜찮고, '올릴 저장소' 를 적는 것만 막습니다.
+    from syncnote import repo_target as rt
+
+    target = re.escape(rt.slug(ROOT).lower())
+    for script in sorted((ROOT / "scripts").glob("*.*")):
+        if script.suffix.lower() in {".bat", ".ps1", ".sh", ".cmd"}:
+            text = script.read_text(encoding="utf-8", errors="replace").lower()
+            assert not re.search(target, text), f"{script.name}: 올릴 저장소가 적혀 있음"
