@@ -14,7 +14,8 @@ PC 쪽(recorder/separate.py)은 합치기가 실패하면 같은 릴리스에 �
 접두사(PC 이름·수업 여부)는 코드에 없습니다 — tracks.json 에셋 이름에서 로컬 파일 이름을
 떼어 내 얻습니다. PC 가 올릴 때 쓴 release.asset_name 과 같은 규칙이라 그대로 맞습니다.
 
-실행: python -m syncnote.remote_merge [--dry-run]   (GITHUB_TOKEN, GITHUB_REPOSITORY)
+실행: python -m syncnote.remote_merge [--dry-run]   (GITHUB_TOKEN. 저장소는 config 의 [github] —
+      repo_target.py. 워크플로가 도는 저장소와 다르면 그 저장소에 권한 있는 토큰이 필요)
 """
 
 from __future__ import annotations
@@ -162,7 +163,7 @@ def merge_job(up, job: Job, names: dict[str, dict], work: Path, *, mux=None) -> 
     mux(out, video[0], video[1], inputs, layout=d.get("layout", "separate"),
         delete_video=False, delete_audio=False, meta=meta,
         segment_index=int(d.get("segment_index", 1)), ended_at=d.get("ended_at"),
-        mic_gain_filter=d.get("mic_gain_filter", ""))
+        mic_gain_filter=d.get("mic_gain_filter", ""), extra_tags=d.get("extra_tags") or None)
     return out
 
 
@@ -202,12 +203,17 @@ def run(up, *, dry_run: bool = False, mux=None) -> dict[str, int]:
 
 
 def main() -> int:
+    from . import repo_target
     from .release import ReleaseUploader
 
     token = os.environ.get("GITHUB_TOKEN", "")
-    slug = os.environ.get("GITHUB_REPOSITORY", "")
-    if not token or "/" not in slug:
-        print("GITHUB_TOKEN 과 GITHUB_REPOSITORY(owner/repo) 가 필요합니다.", file=sys.stderr)
+    if not token:
+        print("GITHUB_TOKEN 이 필요합니다.", file=sys.stderr)
+        return 2
+    try:
+        slug = repo_target.slug()                 # config 의 [github] — 사용자 결정
+    except (OSError, ValueError) as exc:
+        print(f"저장소를 정하지 못했습니다: {exc}", file=sys.stderr)
         return 2
     owner, repo = slug.split("/", 1)
     dry = "--dry-run" in sys.argv[1:] or (os.environ.get("MERGE_DRY_RUN") or "").lower() in {"1", "true"}

@@ -48,5 +48,6 @@ if errorlevel 1 (
 
 echo.
 call "%~dp0_say.bat" rel_done
-echo   https://github.com/seongbin45/gym-w-hall-2f/actions
+REM Actions URL comes from config ([github] owner/repo) - no repository name in scripts.
+for /f "usebackq delims=" %%U in (`"%PY%" -m syncnote.repo_target --url actions`) do echo   %%U
 endlocal & exit /b 0
