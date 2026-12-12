@@ -1,4 +1,13 @@
 @echo off
+REM Admin by default: installing VeraCrypt's driver (or registering tasks) needs elevation.
+REM Self-elevate once via UAC; the --elevated marker stops a loop if admin detection fails
+REM (same block as timetable_edit.bat / alfred_admin.bat).
+if "%~1"=="--elevated" goto :sn_go
+fltmc >nul 2>&1
+if not errorlevel 1 goto :sn_go
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -ArgumentList '--elevated' -Verb RunAs" >nul 2>&1
+if not errorlevel 1 exit /b
+:sn_go
 REM Install VeraCrypt, used for encrypted containers when recordings overflow to
 REM another drive (src/syncnote/vault.py). Separate from recording on purpose, so
 REM recording never triggers an install. Downloads the official signed MSI and
