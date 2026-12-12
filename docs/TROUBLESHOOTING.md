@@ -278,6 +278,15 @@ preset = "ultrafast"
     암호 없이 두지 않고 원래 자리에 계속 씁니다 — 이슈 `SYS.DISK.VAULT_UNAVAILABLE`. 녹화 작업은 보통
     일반 사용자로 돌아 자동 설치가 안 되므로, **강의실 PC 에는 관리자가 미리 설치하세요**:
     `winget install --id IDRIX.VeraCrypt -e`
+  - **설치**(녹화와 분리): `scripts\install_vault.bat` 을 **관리자로** 한 번 실행하거나
+    `python -m syncnote.vault --install`. 공식 MSI(GitHub, 1.26.31)를 받아 **SHA-256 핀 + 서명(IDRIX)
+    확인 후** `msiexec /qn` 으로 **무음** 설치합니다 — 설치 마법사 창이 없어 클릭할 것이 없습니다.
+    - 망이 막힌 PC: MSI 를 `toolseracrypt\` 에 두면(또는 `SYNCNOTE_VERACRYPT_MSI_PATH`) 내려받지
+      않고 그것으로 설치합니다. `tools\` 는 저장소에 올라가지 않습니다.
+    - **관리자 권한이 필요합니다.** VeraCrypt 는 드라이버를 설치·적재하므로 UAC 승인이 한 번
+      필요하고, 이 창은 Windows 보안 데스크톱이라 자동 클릭으로 넘길 수 없습니다. 그래서 배포 때
+      관리자가 한 번 설치합니다. winget(`winget install --id IDRIX.VeraCrypt -e`)은 설치 마법사·UAC 를
+      대화형으로 띄우므로, 무인 설치에는 위 MSI 방식을 씁니다.
   - **USB 는 다 올라가기 전에 빼지 마세요** — 빼도 지워지지는 않고, 다시 꽂으면 이어서 올립니다.
 - **비상 공간** — `state
 eserve.bin`(기본 5GB)을 미리 잡아 두었다가, 디스크가 1GB 아래로

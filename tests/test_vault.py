@@ -320,6 +320,7 @@ def test_install_downloads_verifies_signature_then_runs(monkeypatch):
     tools = iter([None, V.Tools(Path("a"), Path("b"))])
     monkeypatch.setattr(V, "find_tools", lambda: next(tools))
     monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)
     seen = {}
 
     def dl(url, dest, timeout):
@@ -345,6 +346,7 @@ def test_install_refuses_unsigned_or_wrong_publisher(monkeypatch):
     V.reset_install_attempt()
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
     ran = []
 
     def dl(u, d, t):
@@ -360,6 +362,7 @@ def test_install_stops_if_download_fails(monkeypatch):
     V.reset_install_attempt()
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
     verified = []
     assert V.install_veracrypt(download=lambda *a: False, verify=lambda *a: verified.append(1) or True,
                                run=lambda *a: None) is False
@@ -370,6 +373,7 @@ def test_install_is_attempted_only_once_per_process(monkeypatch):
     V.reset_install_attempt()
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
     tries = []
     for _ in range(3):
         V.install_veracrypt(download=lambda u, d, t: tries.append(1) or False,
@@ -397,3 +401,79 @@ def test_real_signature_check_rejects_an_unsigned_file(tmp_path):
     f = tmp_path / "fake.msi"
     f.write_bytes(b"not a real signed msi")
     assert V._signed_by(f, "IDRIX") is False
+
+
+def test_local_msi_is_used_before_downloading(monkeypatch, tmp_path):
+    """PC 에 미리 둔 MSI 가 있으면 내려받지 않고 그것으로 설치(오프라인·망 차단 PC)."""
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    msi = tmp_path / "VeraCrypt_Setup_x64_1.26.31.msi"
+    msi.write_bytes(b"msi")
+    monkeypatch.setattr(V, "local_msi", lambda: msi)
+    downloaded = []
+    ran = []
+    V.install_veracrypt(download=lambda *a: downloaded.append(1) or True,
+                        verify=lambda p, s: True, run=lambda m, t: ran.append(Path(m)))
+    assert downloaded == [], "미리 둔 MSI 가 있으면 내려받지 않음"
+    assert ran == [msi]
+
+
+def test_local_msi_still_verified_before_running(monkeypatch, tmp_path):
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    msi = tmp_path / "x.msi"
+    msi.write_bytes(b"msi")
+    monkeypatch.setattr(V, "local_msi", lambda: msi)
+    ran = []
+    assert V.install_veracrypt(verify=lambda p, s: False, run=lambda m, t: ran.append(1)) is False
+    assert ran == [], "미리 둔 MSI 도 서명 확인 실패면 실행 안 함"
+
+
+def test_local_msi_finds_tools_folder_and_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("SYNCNOTE_VERACRYPT_MSI_PATH", raising=False)
+    root = tmp_path / "repo" / "src" / "syncnote"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(V, "__file__", str(root / "vault.py"))
+    assert V.local_msi() is None
+    vdir = tmp_path / "repo" / "tools" / "veracrypt"
+    vdir.mkdir(parents=True)
+    (vdir / "VeraCrypt_Setup_x64_1.26.31.msi").write_bytes(b"x")
+    assert V.local_msi() == vdir / "VeraCrypt_Setup_x64_1.26.31.msi"
+    env_msi = tmp_path / "custom.msi"
+    env_msi.write_bytes(b"x")
+    monkeypatch.setenv("SYNCNOTE_VERACRYPT_MSI_PATH", str(env_msi))
+    assert V.local_msi() == env_msi, "env 가 tools/ 보다 우선"
+
+
+def test_verify_msi_rejects_wrong_hash(monkeypatch, tmp_path):
+    monkeypatch.setattr(V, "MSI_SHA256", "0" * 64)
+    f = tmp_path / "x.msi"
+    f.write_bytes(b"not the pinned bytes")
+    signed = []
+    monkeypatch.setattr(V, "_signed_by", lambda p, s: signed.append(1) or True)
+    assert V._verify_msi(f, "IDRIX") is False
+    assert signed == [], "해시가 다르면 서명 검사까지 가지 않음"
+
+
+@windows_only
+def test_real_pinned_hash_matches_the_official_msi_if_present():
+    """tools/veracrypt 에 MSI 를 두면, 핀한 SHA-256 과 실제로 일치하는지 확인."""
+    msi = V.local_msi()
+    if msi is None or not V.MSI_SHA256:
+        import pytest
+        pytest.skip("미리 둔 MSI 없음")
+    assert V._sha256(msi).lower() == V.MSI_SHA256.lower()
+
+
+def test_packer_script_keeps_the_verification_and_silent_install():
+    """오프라인 단일 설치기 패커(scripts/pack_vault_installer.ps1)에서 안전장치가 빠지지 않게 고정.
+    실행은 Windows 전용이라 CI 에서 돌리지 않고, 핵심 단계가 들어 있는지만 본다."""
+    root = Path(__file__).resolve().parents[1]
+    ps = (root / "scripts" / "pack_vault_installer.ps1").read_text(encoding="utf-8")
+    for needed in ("Get-FileHash", "Get-AuthenticodeSignature", "-Verb RunAs",
+                   "/qn", "FromBase64String", "IDRIX", "UIAutomation"):
+        assert needed in ps, f"패커에서 빠지면 안 되는 부분: {needed}"
