@@ -3,6 +3,15 @@ REM =====================================================================
 REM  One-time setup. Double-click it. (Korean guide: docs/SCRIPTS.md)
 REM  ASCII only; messages come from msg\setup_*.txt via _say.bat.
 REM =====================================================================
+REM Admin by default: installing VeraCrypt's driver (or registering tasks) needs elevation.
+REM Self-elevate once via UAC; the --elevated marker stops a loop if admin detection fails
+REM (same block as timetable_edit.bat / alfred_admin.bat).
+if "%~1"=="--elevated" goto :sn_go
+fltmc >nul 2>&1
+if not errorlevel 1 goto :sn_go
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -ArgumentList '--elevated' -Verb RunAs" >nul 2>&1
+if not errorlevel 1 exit /b
+:sn_go
 REM Show the PowerShell execution policy check (done in _common.bat).
 set "SN_POLICY_SHOW=1"
 call "%~dp0_common.bat"
