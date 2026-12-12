@@ -67,29 +67,6 @@ def test_switched_off_never_moves():
     assert S.pick_root(C, off, drives=[(Path("D:/"), FIXED)], free=_free({"C:\\": 0, "D:\\": 99 * GB})) == C
 
 
-def test_segment_dir_keeps_the_date_and_class_structure(tmp_path):
-    rec = tmp_path / "data" / "recordings"
-    session = rec / "2026-12-09" / "운동과건강"
-    other = tmp_path / "other"
-    other.mkdir()
-    root = other / "sync-note-overflow" / "recordings"
-    # pick_root 를 직접 고정해 구조만 봅니다.
-    orig = S.pick_root
-    try:
-        S.pick_root = lambda primary, s, **kw: root
-        got = S.segment_dir(session, rec, tmp_path / "state", SET)
-    finally:
-        S.pick_root = orig
-    assert got == root / "2026-12-09" / "운동과건강" and got.is_dir()
-    assert S.known_roots(tmp_path / "state") == [root], "지킴이·복구가 같이 보도록 적어 둠"
-
-    class L:
-        recordings = rec
-        state = tmp_path / "state"
-
-    assert S.all_recording_roots(L()) == [rec, root]
-
-
 def test_unplugged_drive_is_skipped_but_remembered(tmp_path):
     S.remember_root(tmp_path, tmp_path / "gone" / "recordings")
     assert S.known_roots(tmp_path) == []
@@ -184,8 +161,7 @@ def test_guard_watches_recordings_on_the_overflow_drive(tmp_path):
     assert b.exists()
 
 
-def test_session_logs_the_overflow_once_as_an_issue(tmp_path, monkeypatch, caplog):
-    from syncnote import incidents
+def _session(tmp_path):
     from syncnote.paths import Layout
     from syncnote.recorder.session import RecordingSession
 
@@ -198,15 +174,63 @@ def test_session_logs_the_overflow_once_as_an_issue(tmp_path, monkeypatch, caplo
         def section(self, _k):
             return {}
 
-    s = RecordingSession(Cfg(), Layout(tmp_path), "운동과건강")
-    out = Layout(tmp_path).recordings / "2026-12-09" / "운동과건강"
-    target = tmp_path / "D" / "sync-note-overflow" / "recordings" / "2026-12-09" / "운동과건강"
-    monkeypatch.setattr(S, "segment_dir", lambda *a, **k: target)
-    with caplog.at_level(logging.WARNING, logger="syncnote.recorder.session"):
-        assert s._segment_dir(out) == target
-        assert s._segment_dir(out) == target
-    issues = [r for r in caplog.records if getattr(r, "incident", None)]
-    assert len(issues) == 1 and incidents.classify(issues[0])[0] == "SYS.DISK.OVERFLOW"
+    lay = Layout(tmp_path)
+    return RecordingSession(Cfg(), lay, "운동과건강"), lay.recordings / "2026-12-09" / "운동과건강"
 
-    monkeypatch.setattr(S, "segment_dir", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
-    assert s._segment_dir(out) == out, "공간을 못 보면 예전처럼 원래 자리에"
+
+def test_overflow_goes_into_an_encrypted_container_and_is_an_issue_once(tmp_path, monkeypatch, caplog):
+    """사용자 결정: 다른 드라이브에는 VeraCrypt 컨테이너(세그먼트마다)로만."""
+    from syncnote import incidents
+    from syncnote import vault as V
+
+    s, out = _session(tmp_path)
+    over = tmp_path / "D" / "sync-note-overflow" / "recordings"
+    mounted = tmp_path / "Z"
+    monkeypatch.setattr(S, "pick_root", lambda *a, **k: over)
+    made = []
+
+    def create(base, state, name):
+        made.append((base, name))
+        return V.Vault(base / ".v" / f"{name}.hc", state / "vault_keys" / f"{name}.key")
+
+    def mount(v):
+        v.letter = "Z"
+        return v
+
+    monkeypatch.setattr(V, "create", create)
+    monkeypatch.setattr(V, "mount", mount)
+    monkeypatch.setattr(V.Vault, "mounted_root", property(lambda self: mounted))
+    monkeypatch.setattr(V, "metadata", lambda v: {"syncnote_vault": v.container.name, "syncnote_vault_password": "pw"})
+    monkeypatch.setattr(V, "dismount", lambda v, **k: True)
+    with caplog.at_level(logging.WARNING, logger="syncnote.recorder.session"):
+        first = s._segment_dir(out)
+        s._close_vault()
+        second = s._segment_dir(out)
+    assert first == mounted / "recordings" / "2026-12-09" / "운동과건강" and first.is_dir()
+    assert second == first and len(made) == 2, "세그먼트마다 컨테이너 하나"
+    assert made[0][0] == over.parent, "<드라이브>/sync-note-overflow 아래"
+    assert s._vault_tags["syncnote_vault_password"] == "pw", "올리는 파일 메타데이터에 남길 암호"
+    issues = [r for r in caplog.records if getattr(r, "incident", None)]
+    assert [incidents.classify(r)[0] for r in issues] == ["SYS.DISK.OVERFLOW"]
+
+
+def test_without_veracrypt_it_stays_on_the_recording_drive(tmp_path, monkeypatch, caplog):
+    """사용자 결정: 컨테이너를 못 쓰면 다른 드라이브에 암호 없이 두지 않고 원래 자리에."""
+    from syncnote import incidents
+    from syncnote import vault as V
+
+    s, out = _session(tmp_path)
+    monkeypatch.setattr(S, "pick_root", lambda *a, **k: tmp_path / "D" / "sync-note-overflow" / "recordings")
+    monkeypatch.setattr(V, "create", lambda *a, **k: (_ for _ in ()).throw(V.VaultUnavailable("설치 안 됨")))
+    with caplog.at_level(logging.ERROR, logger="syncnote.recorder.session"):
+        assert s._segment_dir(out) == out
+        assert s._segment_dir(out) == out
+    assert not (tmp_path / "D").exists(), "다른 드라이브에 아무것도 만들지 않음"
+    issues = [r for r in caplog.records if getattr(r, "incident", None)]
+    assert len(issues) == 1 and incidents.classify(issues[0])[0] == "SYS.DISK.VAULT_UNAVAILABLE"
+
+
+def test_unreadable_free_space_keeps_the_old_place(tmp_path, monkeypatch):
+    s, out = _session(tmp_path)
+    monkeypatch.setattr(S, "pick_root", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+    assert s._segment_dir(out) == out

@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import signal
 import threading
@@ -52,6 +53,10 @@ class Segment:
     # 합치기가 실패해 path 와 함께 '따로' 올릴 파일들(올리는 순서대로, tracks.json 이 맨 뒤).
     # separate.py 참고. 정상이면 비어 있습니다.
     extra_files: list[Path] = field(default_factory=list)
+    # 다른 드라이브의 암호 컨테이너(vault.py)에 쓴 세그먼트면 그 이름과 이번에 마운트된 뿌리.
+    # 드라이브 글자는 마운트할 때마다 바뀌므로 경로를 오래 쥐지 않습니다.
+    vault: str = ""
+    vault_root: Path | None = None
 
     @property
     def upload_files(self) -> list[Path]:
@@ -590,6 +595,7 @@ class RecordingSession:
                 # 통째로 빕니다. 간격을 두고(5 → 15 → 30 → 60초) 다음 세그먼트로 다시 시도합니다.
                 log.exception("세그먼트 %d 실패 — 잠시 뒤 다음 세그먼트로 계속합니다", index)
                 result.warnings.append(f"세그먼트 {index} 실패(녹화는 계속): {exc}")
+                self._close_vault()
                 wait = (5, 15, 30, 60)[min(fails, 3)]
                 fails += 1
                 self._stop_event.wait(min(wait, max(0.0, deadline - time.time())))
@@ -601,12 +607,16 @@ class RecordingSession:
             else:
                 self._video_quick_deaths = 0
             if segment is not None:
+                v = getattr(self, "_vault", None)
+                if v is not None:
+                    segment.vault, segment.vault_root = v.name, v.mounted_root
                 result.segments.append(segment)
                 if self.on_segment_done:
                     try:
                         self.on_segment_done(segment)
                     except Exception:
                         log.exception("세그먼트 후처리 콜백 실패")
+            self._close_vault()                # 다음 세그먼트는 다시 고름(남은 공간이 돌아왔을 수도)
 
         result.ended_at = datetime.now()
         log.info("=" * 58)
@@ -642,19 +652,56 @@ class RecordingSession:
 
     # -- C: 가 모자라면 다음 세그먼트는 다른 드라이브에 ---------------------
     def _segment_dir(self, out_dir: Path) -> Path:
-        from .. import storage
+        """이번 세그먼트를 쓸 곳. 다른 드라이브로 넘기면 그 드라이브의 암호 컨테이너 안(vault.py).
 
+        사용자 결정: 다른 드라이브에는 VeraCrypt 컨테이너(세그먼트마다 하나)로만 씁니다. 쓸 수
+        없으면(설치 안 됨·관리자 권한 없음) 다른 드라이브에 두지 않고 원래 자리에 씁니다.
+        """
+        from .. import storage, vault
+
+        self._vault = None
+        self._vault_tags = None
         try:
             s = storage.Settings.from_config(self.cfg)
-            target = storage.segment_dir(out_dir, self.layout.recordings, self.layout.state, s)
+            root = storage.pick_root(self.layout.recordings, s)
         except Exception as exc:  # noqa: BLE001 — 공간을 못 보면 예전처럼 원래 자리에
             log.debug("녹화 드라이브 고르기 생략: %s", exc)
             return out_dir
-        if target != out_dir and getattr(self, "_overflow_noted", None) != target:
-            self._overflow_noted = target
-            log.warning("녹화 드라이브 공간이 모자라 이 세그먼트부터 다른 드라이브에 씁니다: %s", target,
-                        extra={"incident": "SYS.DISK.OVERFLOW"})
+        if Path(root) == Path(self.layout.recordings):
+            return out_dir
+        try:
+            rel = Path(out_dir).relative_to(self.layout.recordings)
+            name = f"{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+            v = vault.create(Path(root).parent, self.layout.state, name)
+            vault.mount(v)
+            storage.remember_root(self.layout.state, Path(root))     # 남은 컨테이너를 다시 찾게
+            target = v.mounted_root / "recordings" / rel
+            target.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001 — 암호 없이 다른 드라이브에 두지 않음(사용자 결정)
+            if getattr(self, "_vault_failed_noted", False) is False:
+                self._vault_failed_noted = True
+                log.error("다른 드라이브의 암호 컨테이너를 쓸 수 없어 원래 자리에 계속 씁니다: %s", exc,
+                          extra={"incident": "SYS.DISK.VAULT_UNAVAILABLE"})
+            return out_dir
+        self._vault, self._vault_tags = v, vault.metadata(v)
+        if getattr(self, "_overflow_noted", None) != Path(root):
+            self._overflow_noted = Path(root)
+            log.warning("녹화 드라이브 공간이 모자라 이 세그먼트부터 다른 드라이브의 암호 컨테이너에 "
+                        "씁니다: %s", root, extra={"incident": "SYS.DISK.OVERFLOW"})
         return target
+
+    def _close_vault(self) -> None:
+        """세그먼트가 끝나면 해제만 합니다. 지우는 것은 업로드·전사가 다 끝난 뒤(지킴이)."""
+        v = getattr(self, "_vault", None)
+        if v is None:
+            return
+        try:
+            from .. import vault
+            vault.dismount(v)
+        except Exception as exc:  # noqa: BLE001
+            log.error("암호 컨테이너 해제 실패(다음 확인 때 다시): %s", exc)
+        self._vault = None
+        self._vault_tags = None
 
     # -- 합친 파일 안 점검(이상하면 GitHub 이슈로만) ----------------------
     def _check_final(self, final: Path, video_path, video_started: float, mux_inputs,
@@ -718,7 +765,8 @@ class RecordingSession:
                 note = write_tracks(
                     final, (video_dest, video_started) if video_dest else None, wavs,
                     layout=layout, meta=self.meta, segment_index=index, ended_at=ended_at,
-                    mic_gain_filter=autogain.from_config(cfg), reason=reason)
+                    mic_gain_filter=autogain.from_config(cfg), reason=reason,
+                    extra_tags=getattr(self, "_vault_tags", None))
                 files.notes.append(note)
             except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 원본은 올립니다
                 log.error("합치기 정보(tracks.json)를 쓰지 못했습니다: %s", exc)
@@ -932,6 +980,7 @@ class RecordingSession:
                     delete_audio=False,  # 마지막 mux 뒤에 한 번만 지웁니다
                     meta=self.meta, segment_index=index, ended_at=ended_at,
                     mic_gain_filter=autogain.from_config(cfg),
+                    extra_tags=getattr(self, "_vault_tags", None),
                 )
                 final_paths.append(final)
                 self._check_final(final, video_path, video_started, mux_inputs, ended_at, cfg)
@@ -1004,7 +1053,8 @@ class RecordingSession:
                                         layout=str(cfg.get("recording.audio.track_layout", "separate")),
                                         meta=self.meta, segment_index=index, ended_at=ended_at,
                                         mic_gain_filter=autogain.from_config(cfg),
-                                        reason="ffmpeg 없음 — 저장소 쪽에서 소리 파일로 만듦")
+                                        reason="ffmpeg 없음 — 저장소 쪽에서 소리 파일로 만듦",
+                                        extra_tags=getattr(self, "_vault_tags", None))
                     fallback.media.extend(Path(p) for _n, p, _s in wavs)
                     fallback.notes.append(note)
                 except Exception as exc:  # noqa: BLE001 — 기록을 못 써도 녹음은 PC 에 남음
