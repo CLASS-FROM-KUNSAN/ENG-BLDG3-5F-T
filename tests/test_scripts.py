@@ -502,3 +502,27 @@ def test_common_heals_when_venv_wholly_deleted():
     # config.toml 로 SN_HEAL 을 켜는 줄(SYNCNOTE_CONFIG 줄과 달리 SN_HEAL=1 로 끝남).
     assert 'config.toml" set "SN_HEAL=1"' in t, \
         "SN_HEAL 트리거에 config.toml(커미셔닝 증거) 마커가 있어야 합니다"
+
+
+# ---------------------------------------------------------------------------
+# 설치 스크립트는 관리자 승격을 기본으로 한다(사용자 결정 2026-12-13): 창이 관리자가 아니면
+# UAC 로 한 번 자기 자신을 다시 띄운다. 반대로 녹화·업데이트·GUI(doctor --json)는 UAC 를
+# 띄우면 안 된다 — 수업 중 녹화가 막히거나 편집기가 깨진다.
+# ---------------------------------------------------------------------------
+_ELEVATE_INSTALLERS = ["setup.bat", "install_vault.bat"]
+_NEVER_ELEVATE = ["record_now.bat", "record_schedule.bat", "record_watch.bat",
+                  "record_guard.bat", "update.bat", "doctor.bat", "install_ffmpeg.bat"]
+
+
+@pytest.mark.parametrize("name", _ELEVATE_INSTALLERS)
+def test_installer_self_elevates(name):
+    text = (SCRIPTS / name).read_text(encoding="utf-8-sig")
+    assert 'if "%~1"=="--elevated" goto :sn_go' in text, f"{name}: 승격 루프 가드가 없음"
+    assert "fltmc >nul 2>&1" in text, f"{name}: 관리자 감지(fltmc)가 없음"
+    assert "-Verb RunAs" in text, f"{name}: UAC 승격(RunAs)이 없음"
+
+
+@pytest.mark.parametrize("name", _NEVER_ELEVATE)
+def test_recording_and_gui_scripts_do_not_force_uac(name):
+    text = (SCRIPTS / name).read_text(encoding="utf-8-sig")
+    assert "-Verb RunAs" not in text, f"{name}: 여기서 UAC 를 띄우면 녹화·편집기가 막힌다"
