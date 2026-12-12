@@ -319,7 +319,7 @@ def test_install_downloads_verifies_signature_then_runs(monkeypatch):
     V.reset_install_attempt()
     tools = iter([None, V.Tools(Path("a"), Path("b"))])
     monkeypatch.setattr(V, "find_tools", lambda: next(tools))
-    monkeypatch.setattr(V.os, "name", "nt")
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
     seen = {}
 
     def dl(url, dest, timeout):
@@ -344,7 +344,7 @@ def test_install_refuses_unsigned_or_wrong_publisher(monkeypatch):
     """서명이 유효하지 않거나 서명자가 IDRIX 가 아니면 실행하지 않는다(내려받은 바이너리 안전)."""
     V.reset_install_attempt()
     monkeypatch.setattr(V, "find_tools", lambda: None)
-    monkeypatch.setattr(V.os, "name", "nt")
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
     ran = []
 
     def dl(u, d, t):
@@ -359,7 +359,7 @@ def test_install_refuses_unsigned_or_wrong_publisher(monkeypatch):
 def test_install_stops_if_download_fails(monkeypatch):
     V.reset_install_attempt()
     monkeypatch.setattr(V, "find_tools", lambda: None)
-    monkeypatch.setattr(V.os, "name", "nt")
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
     verified = []
     assert V.install_veracrypt(download=lambda *a: False, verify=lambda *a: verified.append(1) or True,
                                run=lambda *a: None) is False
@@ -369,7 +369,7 @@ def test_install_stops_if_download_fails(monkeypatch):
 def test_install_is_attempted_only_once_per_process(monkeypatch):
     V.reset_install_attempt()
     monkeypatch.setattr(V, "find_tools", lambda: None)
-    monkeypatch.setattr(V.os, "name", "nt")
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
     tries = []
     for _ in range(3):
         V.install_veracrypt(download=lambda u, d, t: tries.append(1) or False,
