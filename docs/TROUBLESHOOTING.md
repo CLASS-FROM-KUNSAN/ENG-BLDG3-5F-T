@@ -281,8 +281,10 @@ preset = "ultrafast"
   - **설치**(녹화와 분리): `scripts\install_vault.bat` 을 **관리자로** 한 번 실행하거나
     `python -m syncnote.vault --install`. 공식 MSI(GitHub, 1.26.31)를 받아 **SHA-256 핀 + 서명(IDRIX)
     확인 후** `msiexec /qn` 으로 **무음** 설치합니다 — 설치 마법사 창이 없어 클릭할 것이 없습니다.
-    - 망이 막힌 PC: MSI 를 `toolseracrypt\` 에 두면(또는 `SYNCNOTE_VERACRYPT_MSI_PATH`) 내려받지
-      않고 그것으로 설치합니다. `tools\` 는 저장소에 올라가지 않습니다.
+    - **저장소에 MSI 조각이 들어 있습니다**(`vendor/veracrypt/*.msi.001..`). 클론만 하면 외부
+      다운로드 없이 설치됩니다 — 설치기가 조각을 합쳐 SHA-256·서명을 확인한 뒤 설치합니다.
+    - 특정 MSI 를 쓰려면 `toolseracrypt\` 에 두거나 `SYNCNOTE_VERACRYPT_MSI_PATH` 로 지정하면
+      그게 조각·다운로드보다 우선합니다. `tools\` 는 저장소에 올라가지 않습니다.
     - **관리자 권한이 필요합니다.** VeraCrypt 는 드라이버를 설치·적재하므로 UAC 승인이 한 번
       필요하고, 이 창은 Windows 보안 데스크톱이라 자동 클릭으로 넘길 수 없습니다. 그래서 배포 때
       관리자가 한 번 설치합니다. winget(`winget install --id IDRIX.VeraCrypt -e`)은 설치 마법사·UAC 를

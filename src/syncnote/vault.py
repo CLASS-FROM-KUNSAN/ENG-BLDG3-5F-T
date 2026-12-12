@@ -282,6 +282,27 @@ def local_msi() -> Path | None:
     return None
 
 
+def part_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "vendor" / "veracrypt"
+
+
+def reassemble_parts(dest_dir: Path) -> Path | None:
+    """저장소에 넣어 둔 조각(vendor/veracrypt/<이름>.001..)을 하나의 MSI 로 합칩니다.
+
+    클론만 하면 외부 다운로드 없이 설치할 수 있게 조각을 저장소에 둡니다(README 참고). 조각은
+    그대로 두고 dest_dir 에 복원본을 만듭니다. 조각이 없으면 None(그때는 다운로드로).
+    """
+    parts = sorted(p for p in part_dir().glob("*.msi.[0-9][0-9][0-9]") if p.is_file())
+    if not parts:
+        return None
+    name = parts[0].name.rsplit(".", 1)[0]          # <...>.msi.001 -> <...>.msi
+    dest = Path(dest_dir) / name
+    with dest.open("wb") as out:
+        for p in parts:
+            out.write(p.read_bytes())
+    return dest
+
+
 def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_download,
                       verify=_verify_msi, run=_msiexec) -> bool:
     """VeraCrypt 를 설치합니다(doctor·setup 전용 — 녹화 경로에서는 부르지 않습니다).
@@ -312,10 +333,17 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
 
     import tempfile
 
-    msi_url = url or os.environ.get("SYNCNOTE_VERACRYPT_MSI_URL") or MSI_URL
-    tmp = Path(tempfile.mkdtemp(prefix="vc-")) / Path(msi_url).name.split("?")[0]
-    log.warning("VeraCrypt 가 없어 공식 MSI 로 설치합니다(서명 확인 후 무음): %s", msi_url)
+    work = Path(tempfile.mkdtemp(prefix="vc-"))
     try:
+        parts_msi = reassemble_parts(work)
+        if parts_msi is not None:
+            log.warning("VeraCrypt 가 없어 저장소 조각을 합쳐 설치합니다(서명 확인 후 무음): %s", parts_msi.name)
+            if verify(parts_msi, MSI_SIGNER):
+                run(parts_msi, timeout)
+            return find_tools() is not None
+        msi_url = url or os.environ.get("SYNCNOTE_VERACRYPT_MSI_URL") or MSI_URL
+        tmp = work / Path(msi_url).name.split("?")[0]
+        log.warning("VeraCrypt 가 없어 공식 MSI 로 설치합니다(서명 확인 후 무음): %s", msi_url)
         if not download(msi_url, tmp, timeout):
             return False
         if not verify(tmp, MSI_SIGNER):
@@ -323,7 +351,7 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
         run(tmp, timeout)
     finally:
         try:
-            shutil.rmtree(tmp.parent, ignore_errors=True)
+            shutil.rmtree(work, ignore_errors=True)
         except OSError:
             pass
     return find_tools() is not None
