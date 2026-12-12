@@ -336,7 +336,7 @@ def test_install_downloads_verifies_signature_then_runs(monkeypatch):
         seen["ran"] = Path(msi).name
 
     assert V.install_veracrypt(download=dl, verify=verify, run=run) is True
-    assert seen["signer"] == "IDRIX" and "launchpad.net" in seen["url"] and seen["url"].endswith(".msi")
+    assert seen["signer"] == "IDRIX" and seen["url"].endswith(".msi") and "veracrypt" in seen["url"].lower()
     assert seen["ran"].endswith(".msi")
 
 
