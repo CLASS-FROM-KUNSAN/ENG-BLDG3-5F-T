@@ -187,6 +187,14 @@ def _doctor(args, rep: dict) -> int:
                  (f" · 다른 드라이브에 쓴 적 있음: {', '.join(str(r) for r in _over)}" if _over else "")
         print(f"  녹화 저장공간    : {_sline}")
         info("녹화 저장공간", _sline)
+        # 암호 컨테이너(vault.py) — C: 가 모자라 다른 드라이브로 넘길 때만 씀. doctor 는 상태만
+        # 알리고, 설치는 setup 또는 `python -m syncnote.vault --install` 로(녹화와 분리된 경로).
+        from . import vault as _v
+        _vline = _v.status_line(layout)
+        if _v.find_tools() is None and float(cfg.get("recording.storage.overflow_below_gb", 10)) > 0:
+            _vline += " — 넘기기를 쓰려면: python -m syncnote.vault --install (관리자)"
+        print(f"  암호 컨테이너    : {_vline}")
+        info("암호 컨테이너", _vline)
     except config_module.ConfigError as exc:
         print(f"  설정 파일        : 실패\n{exc}")
         rep["config_error"] = str(exc)

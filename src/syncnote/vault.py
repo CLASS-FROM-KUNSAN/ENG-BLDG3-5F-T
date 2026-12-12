@@ -161,31 +161,130 @@ def find_tools() -> Tools | None:
     return None
 
 
-def install_with_winget(timeout: int = 600) -> bool:
-    """사용자 결정: 없으면 winget 으로 조용히 설치 시도. 관리자 권한이 필요할 수 있음."""
-    if os.name != "nt" or not shutil.which("winget"):
+def is_admin() -> bool:
+    """이 프로세스가 이미 관리자 권한으로 돌고 있는가."""
+    if os.name != "nt":
         return False
-    log.warning("VeraCrypt 가 없어 winget 으로 설치를 시도합니다(관리자 권한이 필요할 수 있음)")
     try:
-        r = subprocess.run(["winget", "install", "--id", "IDRIX.VeraCrypt", "-e", "--silent",
-                            "--accept-package-agreements", "--accept-source-agreements"],
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ensure_tools() -> Tools:
+    """설치돼 있으면 그 경로를, 없으면 VaultUnavailable. **설치는 하지 않습니다.**
+
+    녹화 핫패스(_segment_dir → create → ensure_tools)에서 불립니다. 사용자 결정(2026-12-12):
+    설치는 녹화와 완전히 분리해 doctor·setup 에서만(install_veracrypt). 녹화 중에는 없으면
+    그냥 C: 로 물러섭니다 — winget·UAC·다운로드가 녹화 시작을 지연시키지 않게.
+    """
+    t = find_tools()
+    if t is None:
+        raise VaultUnavailable("VeraCrypt 를 쓸 수 없습니다(설치되지 않음 — doctor·setup 에서 설치)")
+    return t
+
+
+# ---------------------------------------------------------------------------
+#  설치 — 녹화와 분리된 경로(doctor·setup)에서만 부릅니다
+# ---------------------------------------------------------------------------
+# 공식 MSI(Launchpad). winget 은 이 환경에서 UAC·마법사 창을 기다리며 멈추는 일이 잦아(실측),
+# 서명을 확인한 MSI 를 msiexec /qn 으로 무음 설치합니다. 버전·주소는 환경변수로 덮을 수 있습니다.
+MSI_VERSION = "1.26.31"
+MSI_URL = (f"https://launchpad.net/veracrypt/trunk/{MSI_VERSION}/+download/"
+           f"VeraCrypt_Setup_x64_{MSI_VERSION}.msi")
+MSI_SIGNER = "IDRIX"            # Authenticode 서명자(인증서 주체)에 이 문자열이 있어야 실행
+_install_tried = False
+
+
+def _download(url: str, dest: Path, timeout: int) -> bool:
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "syncnote"})
+        with urllib.request.urlopen(req, timeout=timeout) as r, dest.open("wb") as f:  # noqa: S310
+            shutil.copyfileobj(r, f)
+    except Exception as exc:  # noqa: BLE001 — 네트워크 차단·지연 등: 설치 안 함
+        log.error("VeraCrypt MSI 를 내려받지 못했습니다(%s): %s", url, exc)
+        dest.unlink(missing_ok=True)
+        return False
+    return dest.exists() and dest.stat().st_size > 0
+
+
+def _signed_by(path: Path, signer: str) -> bool:
+    """Authenticode 서명이 유효하고 서명자가 signer 인지(powershell). 아니면 실행하지 않습니다."""
+    ps = (f"$s = Get-AuthenticodeSignature -LiteralPath '{path}'; "
+          f"if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -like '*{signer}*') "
+          f"{{ exit 0 }} else {{ Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject; exit 1 }}")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, creationflags=_NO_WINDOW)
+                           timeout=60, creationflags=_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        log.error("VeraCrypt 설치 실패: %s", exc)
+        log.error("MSI 서명을 확인하지 못했습니다: %s", exc)
         return False
     if r.returncode != 0:
-        log.error("VeraCrypt 설치 실패(코드 %s): %s", r.returncode, (r.stdout + r.stderr).strip()[-300:])
+        log.error("MSI 서명이 유효하지 않거나 서명자가 %s 가 아닙니다 — 설치하지 않습니다: %s",
+                  signer, (r.stdout or "").strip())
+    return r.returncode == 0
+
+
+def _msiexec(msi: Path, timeout: int) -> None:
+    """관리자면 바로, 아니면 UAC(RunAs)로 승격해 msiexec /qn 무음 설치. 성공은 find_tools() 로 판정."""
+    args = ["/i", str(msi), "/qn", "/norestart"]
+    if is_admin():
+        subprocess.run(["msiexec", *args], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=timeout, creationflags=_NO_WINDOW)
+        return
+    quoted = ",".join(f"'{a}'" for a in args)
+    ps = (f"$p = Start-Process msiexec -ArgumentList {quoted} -Verb RunAs -Wait -PassThru; "
+          f"exit $p.ExitCode")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace",
+                   timeout=timeout, creationflags=_NO_WINDOW)
+
+
+def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_download,
+                      verify=_signed_by, run=_msiexec) -> bool:
+    """VeraCrypt 를 설치합니다(doctor·setup 전용 — 녹화 경로에서는 부르지 않습니다).
+
+    순서(사용자 결정 2026-12-12):
+      0) 이미 설치돼 있으면 아무것도 하지 않음(find_tools 최상단).
+      1) 이 프로세스에서 한 번만 시도(캐싱 가드).
+      2) 공식 MSI 를 내려받아 **Authenticode 서명(IDRIX) 확인** 후 msiexec /qn 무음 설치.
+         관리자가 아니면 UAC(RunAs)로 승격. UAC 를 띄울 수 없는 세션이면 실패하고 넘어갑니다.
+    """
+    global _install_tried
+    if find_tools() is not None:          # 0) 최상단: 이미 있으면 설치 로직을 타지 않음
+        return True
+    if os.name != "nt":
+        return False
+    if _install_tried:                    # 1) 프로세스당 1회
+        return False
+    _install_tried = True
+    env_url = os.environ.get("SYNCNOTE_VERACRYPT_MSI_URL")
+    msi_url = url or env_url or MSI_URL
+    import tempfile
+
+    tmp = Path(tempfile.mkdtemp(prefix="vc-")) / Path(msi_url).name.split("?")[0]
+    log.warning("VeraCrypt 가 없어 공식 MSI 로 설치합니다(서명 확인 후 무음): %s", msi_url)
+    try:
+        if not download(msi_url, tmp, timeout):
+            return False
+        if not verify(tmp, MSI_SIGNER):
+            return False
+        run(tmp, timeout)
+    finally:
+        try:
+            shutil.rmtree(tmp.parent, ignore_errors=True)
+        except OSError:
+            pass
     return find_tools() is not None
 
 
-def ensure_tools(*, install=install_with_winget) -> Tools:
-    t = find_tools()
-    if t is None and install():
-        t = find_tools()
-    if t is None:
-        raise VaultUnavailable("VeraCrypt 를 쓸 수 없습니다(설치되지 않음)")
-    return t
+def reset_install_attempt() -> None:
+    """설치를 다시 시도할 수 있게(관리자가 설치한 뒤 등). 주로 테스트·긴 실행용."""
+    global _install_tried
+    _install_tried = False
 
 
 def create_cmd(t: Tools, container: Path, password: str, *, dynamic: bool, filesystem: str) -> list[str]:
@@ -362,3 +461,42 @@ def open_by_name(layout, name: str, **kw) -> Vault | None:
     except Exception as exc:  # noqa: BLE001
         log.warning("암호 컨테이너를 열지 못했습니다(%s): %s", name, exc)
         return None
+
+
+def status_line(layout) -> str:
+    """doctor 용 한 줄: 설치 여부와 쓰고 있는 암호 컨테이너 수."""
+    tools = find_tools()
+    where = "설치됨" if tools else "없음(다른 드라이브로 넘길 때만 필요)"
+    try:
+        n = len(pending(bases(layout), layout.state))
+    except Exception:  # noqa: BLE001
+        n = 0
+    extra = f" · 열려 있는 암호 컨테이너 {n}개" if n else ""
+    return f"VeraCrypt {where}{extra}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """녹화와 분리된 설치·점검 경로(doctor·setup 에서 부름). 녹화 중에는 쓰지 않습니다.
+
+        python -m syncnote.vault            설치 여부만
+        python -m syncnote.vault --install  없으면 설치(관리자가 아니면 UAC 승격)
+    """
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    t = find_tools()
+    if "--install" in args and t is None:
+        print("VeraCrypt 가 없어 설치합니다(공식 MSI, 서명 확인 후 무음)…")
+        reset_install_attempt()
+        install_veracrypt(timeout=int(os.environ.get("SYNCNOTE_VERACRYPT_TIMEOUT") or 300))
+        t = find_tools()
+    print(f"VeraCrypt: {'설치됨 — ' + str(t.veracrypt) if t else '설치되지 않음'}")
+    if t is None and "--install" in args:
+        print("설치하지 못했습니다. 관리자 PowerShell 에서 직접: "
+              "winget install --id IDRIX.VeraCrypt -e  (또는 공식 MSI)", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

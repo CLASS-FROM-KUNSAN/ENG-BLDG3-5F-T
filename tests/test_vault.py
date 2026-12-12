@@ -53,10 +53,10 @@ def test_commands_never_log_the_password_and_use_dynamic_only_on_ntfs(tmp_path):
     assert V.dismount_cmd(t, "Z")[1:3] == ["/dismount", "Z"]
 
 
-def test_unavailable_veracrypt_is_reported_not_installed_silently_forever():
+def test_unavailable_veracrypt_is_reported(monkeypatch):
+    monkeypatch.setattr(V, "find_tools", lambda: None)
     with pytest.raises(V.VaultUnavailable):
-        V.ensure_tools(install=lambda: False) if V.find_tools() is None else (_ for _ in ()).throw(
-            V.VaultUnavailable("설치돼 있음 — 이 검사는 해당 없음"))
+        V.ensure_tools()
 
 
 # ---------------------------------------------------------------------------
@@ -283,3 +283,117 @@ def test_real_veracrypt_create_mount_write_hide_destroy(tmp_path):
     finally:
         assert V.destroy(v)
     assert not v.container.exists() and not v.key_file.exists()
+
+
+# ---------------------------------------------------------------------------
+#  설치 — 녹화와 분리(doctor·setup). MSI 우선, 서명 확인, 필요하면 UAC 승격 (사용자 결정 2026-12-12)
+# ---------------------------------------------------------------------------
+
+def test_recording_path_never_installs(monkeypatch):
+    """ensure_tools(녹화 핫패스)는 설치하지 않고, 없으면 바로 물러선다 — 녹화 지연 방지."""
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    called = []
+    monkeypatch.setattr(V, "install_veracrypt", lambda **k: called.append(1) or True)
+    with pytest.raises(V.VaultUnavailable):
+        V.ensure_tools()
+    assert called == [], "녹화 중에는 설치를 시도하지 않는다"
+
+
+def test_ensure_tools_returns_existing_install(monkeypatch):
+    t = V.Tools(Path("a"), Path("b"))
+    monkeypatch.setattr(V, "find_tools", lambda: t)
+    assert V.ensure_tools() is t
+
+
+def test_install_skips_entirely_when_already_present(monkeypatch):
+    """find_tools() 통과면 다운로드·설치 로직을 아예 타지 않음(최상단)."""
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: V.Tools(Path("a"), Path("b")))
+    hit = []
+    assert V.install_veracrypt(download=lambda *a: hit.append("dl") or True,
+                               verify=lambda *a: True, run=lambda *a: hit.append("run")) is True
+    assert hit == [], "이미 있으면 내려받지도 설치하지도 않음"
+
+
+def test_install_downloads_verifies_signature_then_runs(monkeypatch):
+    V.reset_install_attempt()
+    tools = iter([None, V.Tools(Path("a"), Path("b"))])
+    monkeypatch.setattr(V, "find_tools", lambda: next(tools))
+    monkeypatch.setattr(V.os, "name", "nt")
+    seen = {}
+
+    def dl(url, dest, timeout):
+        seen["url"] = url
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_bytes(b"msi")
+        return True
+
+    def verify(path, signer):
+        seen["signer"] = signer
+        return True
+
+    def run(msi, timeout):
+        seen["ran"] = Path(msi).name
+
+    assert V.install_veracrypt(download=dl, verify=verify, run=run) is True
+    assert seen["signer"] == "IDRIX" and "launchpad.net" in seen["url"] and seen["url"].endswith(".msi")
+    assert seen["ran"].endswith(".msi")
+
+
+def test_install_refuses_unsigned_or_wrong_publisher(monkeypatch):
+    """서명이 유효하지 않거나 서명자가 IDRIX 가 아니면 실행하지 않는다(내려받은 바이너리 안전)."""
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V.os, "name", "nt")
+    ran = []
+
+    def dl(u, d, t):
+        Path(d).parent.mkdir(parents=True, exist_ok=True)
+        Path(d).write_bytes(b"x")
+        return True
+
+    assert V.install_veracrypt(download=dl, verify=lambda p, s: False, run=lambda *a: ran.append(1)) is False
+    assert ran == [], "서명 확인 실패면 실행하지 않음"
+
+
+def test_install_stops_if_download_fails(monkeypatch):
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V.os, "name", "nt")
+    verified = []
+    assert V.install_veracrypt(download=lambda *a: False, verify=lambda *a: verified.append(1) or True,
+                               run=lambda *a: None) is False
+    assert verified == [], "못 내려받으면 서명 확인·설치로 가지 않음"
+
+
+def test_install_is_attempted_only_once_per_process(monkeypatch):
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V.os, "name", "nt")
+    tries = []
+    for _ in range(3):
+        V.install_veracrypt(download=lambda u, d, t: tries.append(1) or False,
+                            verify=lambda *a: True, run=lambda *a: None)
+    assert tries == [1], "실패한 설치를 한 프로세스에서 다시 시도하지 않음"
+    V.reset_install_attempt()
+
+
+def test_msiexec_uses_qn_and_elevates_only_when_not_admin(monkeypatch):
+    import types as _t
+    cmds = []
+    monkeypatch.setattr(V.subprocess, "run",
+                        lambda cmd, **kw: cmds.append(cmd) or _t.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(V, "is_admin", lambda: True)
+    V._msiexec(Path("x.msi"), 60)
+    assert cmds[-1][0] == "msiexec" and "/qn" in cmds[-1] and "/norestart" in cmds[-1]
+    monkeypatch.setattr(V, "is_admin", lambda: False)
+    V._msiexec(Path("x.msi"), 60)
+    joined = " ".join(cmds[-1])
+    assert "powershell" in joined and "-Verb RunAs" in joined and "/qn" in joined
+
+
+@windows_only
+def test_real_signature_check_rejects_an_unsigned_file(tmp_path):
+    f = tmp_path / "fake.msi"
+    f.write_bytes(b"not a real signed msi")
+    assert V._signed_by(f, "IDRIX") is False
