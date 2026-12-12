@@ -321,6 +321,7 @@ def test_install_downloads_verifies_signature_then_runs(monkeypatch):
     monkeypatch.setattr(V, "find_tools", lambda: next(tools))
     monkeypatch.setattr(V, "_is_windows", lambda: True)
     monkeypatch.setattr(V, "local_msi", lambda: None)
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: None)
     seen = {}
 
     def dl(url, dest, timeout):
@@ -347,6 +348,7 @@ def test_install_refuses_unsigned_or_wrong_publisher(monkeypatch):
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
     monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: None)
     ran = []
 
     def dl(u, d, t):
@@ -363,6 +365,7 @@ def test_install_stops_if_download_fails(monkeypatch):
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
     monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: None)
     verified = []
     assert V.install_veracrypt(download=lambda *a: False, verify=lambda *a: verified.append(1) or True,
                                run=lambda *a: None) is False
@@ -374,6 +377,7 @@ def test_install_is_attempted_only_once_per_process(monkeypatch):
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
     monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: None)
     tries = []
     for _ in range(3):
         V.install_veracrypt(download=lambda u, d, t: tries.append(1) or False,
@@ -409,6 +413,7 @@ def test_local_msi_is_used_before_downloading(monkeypatch, tmp_path):
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
     monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: None)
     msi = tmp_path / "VeraCrypt_Setup_x64_1.26.31.msi"
     msi.write_bytes(b"msi")
     monkeypatch.setattr(V, "local_msi", lambda: msi)
@@ -425,6 +430,7 @@ def test_local_msi_still_verified_before_running(monkeypatch, tmp_path):
     monkeypatch.setattr(V, "find_tools", lambda: None)
     monkeypatch.setattr(V, "_is_windows", lambda: True)
     monkeypatch.setattr(V, "local_msi", lambda: None)   # 다운로드 경로를 보려면 미리 둔 MSI 없음으로
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: None)
     msi = tmp_path / "x.msi"
     msi.write_bytes(b"msi")
     monkeypatch.setattr(V, "local_msi", lambda: msi)
@@ -477,3 +483,37 @@ def test_packer_script_keeps_the_verification_and_silent_install():
     for needed in ("Get-FileHash", "Get-AuthenticodeSignature", "-Verb RunAs",
                    "/qn", "FromBase64String", "IDRIX", "UIAutomation"):
         assert needed in ps, f"패커에서 빠지면 안 되는 부분: {needed}"
+
+
+def test_reassemble_parts_rebuilds_the_exact_msi():
+    """저장소에 넣은 조각이 원본 MSI 로 정확히 합쳐지고, 핀한 SHA-256 과 일치하는지."""
+    import tempfile
+
+    if not V.part_dir().exists() or not any(V.part_dir().glob("*.msi.[0-9][0-9][0-9]")):
+        import pytest
+        pytest.skip("저장소에 MSI 조각이 없음")
+    d = Path(tempfile.mkdtemp())
+    try:
+        msi = V.reassemble_parts(d)
+        assert msi is not None and msi.exists()
+        assert V._sha256(msi).lower() == V.MSI_SHA256.lower(), "조각 합본이 핀한 해시와 달라짐"
+    finally:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_install_uses_repo_parts_when_no_whole_msi(monkeypatch, tmp_path):
+    """미리 둔 whole MSI 가 없으면 저장소 조각을 합쳐 쓴다(외부 다운로드 없이)."""
+    V.reset_install_attempt()
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
+    monkeypatch.setattr(V, "local_msi", lambda: None)
+    built = tmp_path / "VeraCrypt_Setup_x64_1.26.31.msi"
+    built.write_bytes(b"msi-from-parts")
+    monkeypatch.setattr(V, "reassemble_parts", lambda d: built)
+    downloaded = []
+    ran = []
+    V.install_veracrypt(download=lambda *a: downloaded.append(1) or True,
+                        verify=lambda p, s: True, run=lambda m, t: ran.append(Path(m).name))
+    assert downloaded == [], "조각이 있으면 내려받지 않음"
+    assert ran == ["VeraCrypt_Setup_x64_1.26.31.msi"]
