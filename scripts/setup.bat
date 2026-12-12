@@ -153,6 +153,13 @@ if errorlevel 1 (
     call "%~dp0_say.bat" setup_tasks_failed
 )
 
+REM VeraCrypt: encrypted container for recordings that overflow to another drive
+REM when C: is low (src/syncnote/vault.py). Installed here, apart from recording,
+REM so recording never triggers an install. Skipped if already present; if the
+REM install fails, setup continues (overflow just stays off). Elevates via UAC if needed.
+echo.
+"%PY%" -m syncnote.vault --install
+
 echo.
 call "%~dp0_say.bat" setup_next
 pause

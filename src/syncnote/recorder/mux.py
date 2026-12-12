@@ -133,6 +133,7 @@ def mux(
     segment_index: int = 1,
     ended_at: float | None = None,
     mic_gain_filter: str = "",
+    extra_tags: dict | None = None,
 ) -> Path:
     """최종 파일을 만듭니다.
 
@@ -264,6 +265,9 @@ def mux(
             # mp4 는 이 옵션이 없으면 정해진 몇 개 말고는 태그를 버립니다.
             cmd += ["-movflags", "+use_metadata_tags"]
 
+    # 파일 전체에 붙이는 태그(예: 다른 드라이브의 암호 컨테이너 정보 — vault.py, 사용자 결정).
+    for k, v in (extra_tags or {}).items():
+        cmd += ["-metadata", f"{k}={v}"]
     cmd += ["-fflags", "+genpts", str(out_path)]
 
     log.info("합치는 중 -> %s (트랙: %s)", out_path.name, ", ".join(out_track_names) or "없음")

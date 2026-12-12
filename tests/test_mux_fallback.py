@@ -373,7 +373,8 @@ def test_merge_workflow_is_frequent_light_and_not_hardcoded():
     assert "cron: '*/5 * * * *'" in wf
     assert "python -m syncnote.remote_merge --dry-run" in wf
     assert "steps.plan.outputs.ready != '0'" in wf, "합칠 게 없으면 ffmpeg 를 설치하지 않는다"
-    assert "${{ github.repository }}" in wf and "contents: write" in wf
+    assert "github.repository" not in wf, "올릴 저장소는 config 기준(repo_target) — 사용자 결정"
+    assert "contents: write" in wf
 
 
 # ---------------------------------------------------------------------------

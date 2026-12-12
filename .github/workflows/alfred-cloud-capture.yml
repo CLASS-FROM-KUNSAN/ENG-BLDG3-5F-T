@@ -72,12 +72,11 @@ jobs:
           fi
 
       - name: Configure Alfred channel (linux backend)
-        env:
-          # 올릴 곳 = 이 워크플로가 도는 저장소. 강의실(저장소) 이름을 여기 적지 않습니다 —
-          # 다른 강의실 저장소로 복사하면 그 저장소로 올라가야 합니다.
-          GH_OWNER: ${{ github.repository_owner }}
-          GH_REPO: ${{ github.event.repository.name }}
         run: |
+          # 올릴 곳 = config.example.toml 의 [github] owner/repo(사용자 결정 — 모든 스크립트가 같은 기준).
+          # 저장소 이름을 여기 적지 않습니다(repo_target.py).
+          SLUG="$(PYTHONPATH=src python -m syncnote.repo_target)"
+          GH_OWNER="${SLUG%%/*}"; GH_REPO="${SLUG#*/}"
           # A clean, single [alfred] table. (Copying config.example.toml and appending another
           # [alfred] made a DUPLICATE table -> the lenient loader dropped it -> defaults, so
           # backend stayed "windows" and record raised "audio_device 필요".) Defaults fill the rest.
