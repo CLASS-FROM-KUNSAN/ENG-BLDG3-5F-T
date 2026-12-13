@@ -409,7 +409,7 @@ def test_wizard_script_drives_the_real_wizard():
     for needed in ("-Verb RunAs", "UIAutomationClient", "InvokePattern", "TogglePattern",
                    "I accept the terms in the License Agreement", '"Next"', '"Install"', '"Finish"'):
         assert needed in ps, f"마법사 드라이버에서 빠지면 안 되는 부분: {needed}"
-    code = chr(10).join(l for l in ps.splitlines() if not l.lstrip().startswith("#"))
+    code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
     assert "/qn" not in code and "Cancel" not in code
 
 
@@ -496,7 +496,7 @@ def test_packer_script_keeps_the_verification_and_wizard_install():
     for needed in ("Get-FileHash", "Get-AuthenticodeSignature", "-Verb RunAs",
                    "FromBase64String", "IDRIX", "vault_wizard_install.ps1"):
         assert needed in ps, f"패커에서 빠지면 안 되는 부분: {needed}"
-    code = chr(10).join(l for l in ps.splitlines() if not l.lstrip().startswith("#"))
+    code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
     assert '"/qn"' not in code, "무음 설치(/qn)로 되돌아가지 않음"
 
 

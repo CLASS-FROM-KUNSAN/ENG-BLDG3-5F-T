@@ -249,6 +249,7 @@ def test_slow_container_creation_never_stalls_the_segment_loop(tmp_path, monkeyp
     준비가 안 됐으면 즉시 원래 자리로 — 만들기는 뒤에서."""
     import threading
     import time
+
     from syncnote import vault as V
 
     s, out = _session(tmp_path)
@@ -271,6 +272,7 @@ def test_slow_container_creation_never_stalls_the_segment_loop(tmp_path, monkeyp
 
 def test_unused_spare_is_destroyed_when_the_session_ends(tmp_path, monkeypatch):
     import threading
+
     from syncnote import vault as V
 
     s, out = _session(tmp_path)
