@@ -370,6 +370,12 @@ def reset_install_attempt() -> None:
     _install_tried = False
 
 
+def _size_bytes(s: str) -> int:
+    units = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+    s = s.strip().upper()
+    return int(float(s[:-1]) * units[s[-1]]) if s[-1:] in units else int(s)
+
+
 def create_cmd(t: Tools, container: Path, password: str, *, dynamic: bool, filesystem: str) -> list[str]:
     cmd = [str(t.formatter), "/create", str(container), "/password", password,
            "/size", DEFAULT_SIZE if dynamic else FIXED_SIZE,
@@ -400,10 +406,65 @@ def free_letter() -> str:
     raise VaultUnavailable("빈 드라이브 글자가 없습니다")
 
 
+def _visible_windows(pid: int) -> list[str]:
+    """pid 가 가진 보이는 최상위 창들의 '제목 | 안쪽 글자'. Windows 가 아니면 []."""
+    if not _is_windows():
+        return []
+    user32 = ctypes.windll.user32
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    found: list[str] = []
+
+    def text_of(h) -> str:
+        n = user32.GetWindowTextLengthW(h)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(h, buf, n + 1)
+        return buf.value
+
+    def on_top(h, _l):
+        owner = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(h):
+            parts: list[str] = []
+
+            def on_child(c, _l2):
+                t = text_of(c).strip()
+                if t:
+                    parts.append(t)
+                return True
+
+            user32.EnumChildWindows(h, proc(on_child), None)
+            found.append(" | ".join([text_of(h)] + parts))
+        return True
+
+    user32.EnumWindows(proc(on_top), None)
+    return found
+
+
 def _run(cmd: list[str], *, timeout: int = 300) -> subprocess.CompletedProcess:
-    # 암호가 명령줄에 들어갑니다 — 로그에는 남기지 않습니다.
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, creationflags=_NO_WINDOW)
+    """VeraCrypt 를 /silent 로 실행. 창이 하나라도 뜨면 = 오류 대화상자 → 곧바로 끝내고 실패.
+
+    /silent 여도 VeraCrypt Format 은 오류를 모달 대화상자로 띄우고 OK 를 누를 때까지 기다립니다
+    (실측: 'container file size ... greater than the available disk free space'). 녹화 PC 에는
+    누를 사람이 없어 timeout(최대 900초)까지 멈춰 있었습니다. 정상 실행에서는 창이 뜨지 않습니다
+    (실측: 만들기·마운트 중 VeraCrypt 창 없음). 암호가 명령줄에 들어가므로 명령은 로그에 남기지 않습니다.
+    """
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    deadline = time.time() + timeout
+    while True:
+        try:
+            out, err = p.communicate(timeout=0.5)
+            return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            pass
+        dialog = _visible_windows(p.pid)
+        if dialog or time.time() >= deadline:
+            p.kill()
+            out, err = p.communicate()
+            why = (f"VeraCrypt 가 대화상자를 띄워 멈춰 끝냈습니다: {' / '.join(dialog)}" if dialog
+                   else f"VeraCrypt 가 {timeout}초 안에 끝나지 않아 끝냈습니다")
+            log.error(why)
+            return subprocess.CompletedProcess(cmd, -1, out, (err or "") + why)
 
 
 # ---------------------------------------------------------------------------
@@ -441,16 +502,30 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
     hide(Path(overflow_base))
     hide(vdir)
     container = vdir / f"{name}{SUFFIX}"
+    fs = filesystem_of(container)
+    dynamic = fs.upper() == "NTFS"
+    # 자리가 모자라면 VeraCrypt 가 대화상자를 띄우고 멈춥니다(실측) — 미리 보고 바로 물러섬.
+    need = _size_bytes(FIXED_SIZE) + (64 << 20) if not dynamic else (1 << 30)
+    try:
+        free = shutil.disk_usage(vdir).free
+    except OSError:
+        free = None
+    if free is not None and free < need:
+        raise VaultUnavailable(f"다른 드라이브 빈 공간이 모자랍니다({free >> 20}MB < {need >> 20}MB)")
     password = secrets.token_urlsafe(32)
     kp = key_path(state_dir, name)
     kp.parent.mkdir(parents=True, exist_ok=True)
     kp.write_bytes(protect(password.encode("utf-8")))
-    fs = filesystem_of(container)
-    dynamic = fs.upper() == "NTFS"
-    r = run(create_cmd(t, container, password, dynamic=dynamic, filesystem="NTFS" if dynamic else "exFAT"),
-            timeout=900)
+    r = None
+    try:
+        r = run(create_cmd(t, container, password, dynamic=dynamic,
+                           filesystem="NTFS" if dynamic else "exFAT"), timeout=900)
+    finally:
+        if r is None or r.returncode != 0 or not container.exists():
+            kp.unlink(missing_ok=True)                 # 실패·예외면 암호도 남기지 않음
+            if r is not None and r.returncode != 0:
+                container.unlink(missing_ok=True)      # 끊긴 반쪽 컨테이너
     if r.returncode != 0 or not container.exists():
-        kp.unlink(missing_ok=True)
         raise VaultUnavailable(f"암호 컨테이너를 만들지 못했습니다(코드 {r.returncode})")
     hide(container)
     if dynamic and not owner_only(container):
@@ -558,17 +633,33 @@ def status_line(layout) -> str:
     return f"VeraCrypt {where}{extra}"
 
 
+def live_capture() -> str:
+    """라이브(검증된) 녹화·중계가 있으면 그 라벨, 없으면 ''. VB-CABLE 설치 게이트와 같은 판정."""
+    try:
+        from . import vbcable_fetch
+        return vbcable_fetch._active_capture(vbcable_fetch._state_dir())
+    except Exception:  # noqa: BLE001 — 확인 실패가 설치를 영원히 막지 않게
+        return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     """녹화와 분리된 설치·점검 경로(doctor·setup 에서 부름). 녹화 중에는 쓰지 않습니다.
 
         python -m syncnote.vault            설치 여부만
         python -m syncnote.vault --install  없으면 설치(관리자가 아니면 UAC 승격)
+    종료 코드: 0 설치됨/있음, 1 설치 실패, 3 라이브 녹화·중계 중이라 미룸.
     """
     import sys
 
     args = list(sys.argv[1:] if argv is None else argv)
     t = find_tools()
     if "--install" in args and t is None:
+        live = live_capture()
+        if live:
+            # 드라이버 설치(MSI 약 55초 디스크·CPU + 커널 드라이버 적재)를 라이브 녹음과 겹치지 않게
+            # — VB-CABLE 과 같은 게이트(검증된 잠금: PID 생존 + 신선도). 다음 실행 때 다시.
+            print(f"녹화/중계 중이라 VeraCrypt 설치를 미룹니다({live}) — 끝난 뒤 스크립트를 실행하면 설치합니다.")
+            return 3
         print("VeraCrypt 가 없어 설치합니다(공식 MSI, 서명 확인 후 설치 마법사를 띄워 자동 진행)…")
         reset_install_attempt()
         install_veracrypt(timeout=int(os.environ.get("SYNCNOTE_VERACRYPT_TIMEOUT") or 300))

@@ -571,3 +571,18 @@ def test_vault_step_is_a_safe_no_op_when_installed():
     assert t.index(r"VeraCrypt\VeraCrypt.exe") < first_install, "설치돼 있으면 파이썬도 안 띄우고 끝"
     assert "SN_VAULT_TRIED" in t and "SN_VAULT_SKIP" in t
     assert "exit /b 0" in t.splitlines()[-1] or t.rstrip().endswith("exit /b 0"), "호출한 스크립트를 실패시키지 않음"
+
+
+@pytest.mark.parametrize("name", ["record_now", "stream_now"])
+def test_live_capture_scripts_install_veracrypt_only_after_the_session(name: str):
+    """녹화·송출 시작을 UAC·설치(최대 수 분)로 늦추지 않고, 라이브 캡처와 겹치지 않게."""
+    text = (SCRIPTS / f"{name}.bat").read_bytes().decode("ascii")
+    run = max(i for i, ln in enumerate(text.splitlines()) if '"%PY%" -m syncnote' in ln)
+    step = next(i for i, ln in enumerate(text.splitlines()) if "_vault_step.bat" in ln)
+    assert step > run, f"{name}.bat: VeraCrypt 단계는 세션이 끝난 뒤"
+
+
+def test_vault_step_tells_deferred_from_failed():
+    t = (SCRIPTS / "_vault_step.bat").read_bytes().decode("ascii")
+    assert t.index("errorlevel 3") < t.index("errorlevel 1"), "errorlevel N 은 N 이상 — 3 을 먼저"
+    assert "vault_install_deferred" in t

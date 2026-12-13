@@ -532,3 +532,76 @@ def test_install_uses_repo_parts_when_no_whole_msi(monkeypatch, tmp_path):
                         verify=lambda p, s: True, run=lambda m, t: ran.append(Path(m).name))
     assert downloaded == [], "조각이 있으면 내려받지 않음"
     assert ran == ["VeraCrypt_Setup_x64_1.26.31.msi"]
+
+
+# ---------------------------------------------------------------------------
+#  녹화를 멈추게 하지 않기(교차검증 2026-12-14): VeraCrypt 대화상자·자리 부족
+# ---------------------------------------------------------------------------
+
+def test_size_bytes():
+    assert V._size_bytes("2G") == 2 << 30 and V._size_bytes("8G") == 8 << 30
+    assert V._size_bytes("64M") == 64 << 20 and V._size_bytes("123") == 123
+
+
+def test_run_kills_veracrypt_when_it_shows_a_dialog(monkeypatch):
+    """실측: /silent 여도 '빈 공간 부족' 모달 대화상자를 띄우고 OK 를 기다리며 멈춤."""
+    import sys
+    import time as _time
+    monkeypatch.setattr(V, "_visible_windows", lambda pid: ["VeraCrypt Volume Creation Wizard | OK | not enough"])
+    t0 = _time.time()
+    r = V._run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=900)
+    assert _time.time() - t0 < 10, "대화상자가 보이면 기다리지 않고 끝냄"
+    assert r.returncode != 0 and "대화상자" in r.stderr
+
+
+def test_run_returns_normally_without_a_dialog(monkeypatch):
+    import sys
+    monkeypatch.setattr(V, "_visible_windows", lambda pid: [])
+    r = V._run([sys.executable, "-c", "print('ok')"], timeout=60)
+    assert r.returncode == 0 and "ok" in r.stdout
+
+
+def test_create_refuses_early_when_the_drive_is_too_full(monkeypatch, tmp_path):
+    """자리가 모자라면 VeraCrypt 를 띄우지도 않고(대화상자 방지) 바로 물러섬, 암호도 안 남김."""
+    import collections
+    monkeypatch.setattr(V, "filesystem_of", lambda p: "FAT32")
+    monkeypatch.setattr(V.shutil, "disk_usage",
+                        lambda p: collections.namedtuple("U", "total used free")(1, 1, 600 << 20))
+    ran = []
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    with pytest.raises(V.VaultUnavailable):
+        V.create(tmp_path / "D" / "sync-note-overflow", tmp_path / "state", "x", tools=t,
+                 run=lambda *a, **k: ran.append(1))
+    assert ran == [] and not list((tmp_path / "state").rglob("*.key"))
+
+
+def test_create_leaves_no_key_when_veracrypt_fails(monkeypatch, tmp_path):
+    import collections
+    import types as _t
+    monkeypatch.setattr(V, "filesystem_of", lambda p: "NTFS")
+    monkeypatch.setattr(V.shutil, "disk_usage",
+                        lambda p: collections.namedtuple("U", "total used free")(1, 1, 100 << 30))
+    monkeypatch.setattr(V, "protect", lambda b: b)
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    with pytest.raises(V.VaultUnavailable):
+        V.create(tmp_path / "D" / "sync-note-overflow", tmp_path / "state", "x", tools=t,
+                 run=lambda *a, **k: _t.SimpleNamespace(returncode=-1, stdout="", stderr="dialog"))
+    assert not list((tmp_path / "state").rglob("*.key")), "실패하면 봉인한 암호도 지움"
+
+
+def test_install_is_deferred_during_a_live_capture(monkeypatch, capsys):
+    """VB-CABLE 과 같은 게이트: 라이브 녹화·중계 중엔 드라이버 설치를 미룸(종료 코드 3)."""
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "live_capture", lambda: "운동과건강")
+    called = []
+    monkeypatch.setattr(V, "install_veracrypt", lambda **k: called.append(1))
+    assert V.main(["--install"]) == 3
+    assert called == [] and "미룹니다" in capsys.readouterr().out
+
+
+def test_install_proceeds_when_nothing_is_live(monkeypatch):
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "live_capture", lambda: "")
+    called = []
+    monkeypatch.setattr(V, "install_veracrypt", lambda **k: called.append(1))
+    assert V.main(["--install"]) == 1 and called == [1]

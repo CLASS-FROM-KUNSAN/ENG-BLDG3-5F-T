@@ -22,6 +22,11 @@ if /i "%PY%"=="%~dp0_no_python.bat" exit /b 0
 echo.
 call "%~dp0_say.bat" vault_install
 "%PY%" -m syncnote.vault --install
-if errorlevel 1 call "%~dp0_say.bat" vault_install_failed
+REM 3 = a live recording/stream holds the capture lock: deferred, not failed.
+if errorlevel 3 (
+    call "%~dp0_say.bat" vault_install_deferred
+) else if errorlevel 1 (
+    call "%~dp0_say.bat" vault_install_failed
+)
 echo.
 exit /b 0

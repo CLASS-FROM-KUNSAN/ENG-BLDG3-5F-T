@@ -203,11 +203,16 @@ def test_overflow_goes_into_an_encrypted_container_and_is_an_issue_once(tmp_path
     monkeypatch.setattr(V, "metadata", lambda v: {"syncnote_vault": v.container.name, "syncnote_vault_password": "pw"})
     monkeypatch.setattr(V, "dismount", lambda v, **k: True)
     with caplog.at_level(logging.WARNING, logger="syncnote.recorder.session"):
+        zero = s._segment_dir(out)            # 아직 준비 전 — 기다리지 않고 원래 자리
+        s._spare_thread.join(5)
         first = s._segment_dir(out)
         s._close_vault()
+        s._spare_thread.join(5)
         second = s._segment_dir(out)
+        s._spare_thread.join(5)
+    assert zero == out, "컨테이너를 만드는 동안 녹화가 기다리지 않음"
     assert first == mounted / "recordings" / "2026-12-09" / "운동과건강" and first.is_dir()
-    assert second == first and len(made) == 2, "세그먼트마다 컨테이너 하나"
+    assert second == first and len(made) == 3, "세그먼트마다 컨테이너 하나(+다음 것 미리)"
     assert made[0][0] == over.parent, "<드라이브>/sync-note-overflow 아래"
     assert s._vault_tags["syncnote_vault_password"] == "pw", "올리는 파일 메타데이터에 남길 암호"
     issues = [r for r in caplog.records if getattr(r, "incident", None)]
@@ -224,6 +229,9 @@ def test_without_veracrypt_it_stays_on_the_recording_drive(tmp_path, monkeypatch
     monkeypatch.setattr(V, "create", lambda *a, **k: (_ for _ in ()).throw(V.VaultUnavailable("설치 안 됨")))
     with caplog.at_level(logging.ERROR, logger="syncnote.recorder.session"):
         assert s._segment_dir(out) == out
+        s._spare_thread.join(5)
+        assert s._segment_dir(out) == out
+        s._spare_thread.join(5)
         assert s._segment_dir(out) == out
     assert not (tmp_path / "D").exists(), "다른 드라이브에 아무것도 만들지 않음"
     issues = [r for r in caplog.records if getattr(r, "incident", None)]
@@ -234,3 +242,58 @@ def test_unreadable_free_space_keeps_the_old_place(tmp_path, monkeypatch):
     s, out = _session(tmp_path)
     monkeypatch.setattr(S, "pick_root", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
     assert s._segment_dir(out) == out
+
+
+def test_slow_container_creation_never_stalls_the_segment_loop(tmp_path, monkeypatch):
+    """실측: FAT32 USB 에 2GB 컨테이너 만들기 111초. 세그먼트 경계에서 그만큼 기다리면 소리가 빔.
+    준비가 안 됐으면 즉시 원래 자리로 — 만들기는 뒤에서."""
+    import threading
+    import time
+    from syncnote import vault as V
+
+    s, out = _session(tmp_path)
+    monkeypatch.setattr(S, "pick_root", lambda *a, **k: tmp_path / "D" / "sync-note-overflow" / "recordings")
+    gate = threading.Event()
+
+    def slow_create(base, state, name):
+        gate.wait(10)
+        return V.Vault(base / ".v" / f"{name}.hc", state / f"{name}.key")
+
+    monkeypatch.setattr(V, "create", slow_create)
+    monkeypatch.setattr(V, "mount", lambda v: v)
+    t0 = time.time()
+    assert s._segment_dir(out) == out
+    assert s._segment_dir(out) == out, "준비 중에 다시 불려도 기다리지 않고, 두 번 만들지 않음"
+    assert time.time() - t0 < 1.0
+    gate.set()
+    s._spare_thread.join(5)
+
+
+def test_unused_spare_is_destroyed_when_the_session_ends(tmp_path, monkeypatch):
+    import threading
+    from syncnote import vault as V
+
+    s, out = _session(tmp_path)
+    monkeypatch.setattr(S, "pick_root", lambda *a, **k: tmp_path / "D" / "sync-note-overflow" / "recordings")
+    gate = threading.Event()
+    destroyed = []
+
+    def create(base, state, name):
+        gate.wait(10)
+        return V.Vault(base / ".v" / f"{name}.hc", state / f"{name}.key")
+
+    monkeypatch.setattr(V, "create", create)
+    monkeypatch.setattr(V, "mount", lambda v: v)
+    monkeypatch.setattr(V, "destroy", lambda v, **k: destroyed.append(v.name) or True)
+    s._segment_dir(out)                       # 준비 시작
+    s._close_spare()                          # 세션 끝(아직 만드는 중) — 기다리지 않음
+    gate.set()
+    s._spare_thread.join(5)
+    assert len(destroyed) == 1, "끝난 뒤 완성된 준비분은 쓰지 않고 지움"
+
+    s2, out2 = _session(tmp_path / "b")
+    monkeypatch.setattr(V, "create", lambda base, state, name: V.Vault(base / ".v" / f"{name}.hc", state / f"{name}.key"))
+    s2._segment_dir(out2)
+    s2._spare_thread.join(5)
+    s2._close_spare()                         # 준비 완료 상태에서 세션 끝
+    assert len(destroyed) == 2
