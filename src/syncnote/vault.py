@@ -487,7 +487,16 @@ class Vault:
         return Path(f"{self.letter}:\\")
 
     def password(self) -> str:
-        return unprotect(self.key_file.read_bytes()).decode("utf-8")
+        """봉인한 암호 파일에서. 없거나 깨졌으면(예기치 않은 종료) 키링 백업에서 — 그리고 파일을 되살림."""
+        try:
+            return unprotect(self.key_file.read_bytes()).decode("utf-8")
+        except Exception as exc:  # noqa: BLE001 — 파일 없음·깨짐·DPAPI 실패: 키링으로
+            e = keyring_get(self.name)
+            if not e or not e.get("pw"):
+                raise
+            log.warning("암호 파일을 못 읽어 키링 백업으로 엽니다(%s): %s", self.name, exc)
+            _restore_key_file(self.key_file, str(e["pw"]))
+            return str(e["pw"])
 
 
 def key_path(state_dir: Path, name: str) -> Path:
@@ -531,7 +540,9 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
     hide(container)
     if dynamic and not owner_only(container):
         log.warning("컨테이너 접근 목록을 좁히지 못했습니다(암호화는 그대로): %s", container.name)
-    return Vault(container, kp)
+    v = Vault(container, kp)
+    keyring_backup(v, password)                     # 예기치 않은 종료 대비 — GitHub 확인 뒤 지움
+    return v
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +662,11 @@ def prune_orphans(overflow_bases: list[Path], state_dir: Path, *, min_age_s: flo
             except OSError:
                 continue
             if old and c.stem not in mounted and not key_path(state_dir, c.stem).exists():
+                e = keyring_get(c.stem)
+                if e and e.get("pw"):                   # 지우지 말고 키링 백업으로 되살림
+                    _restore_key_file(key_path(state_dir, c.stem), str(e["pw"]))
+                    log.warning("암호 파일이 없는 컨테이너를 키링 백업으로 되살렸습니다: %s", c.name)
+                    continue
                 try:
                     c.unlink()
                     gone += 1
@@ -689,6 +705,175 @@ def reap_orphans(*, run=subprocess.run) -> bool:
         return False
 
 
+# ---------------------------------------------------------------------------
+#  키링 백업 — 예기치 않은 종료에도 열 수 있게(사용자 결정 2026-12-14)
+# ---------------------------------------------------------------------------
+# Windows 자격 증명 관리자(keyring). 서비스 이름을 따로 둬 secrets.py(sync-note) 와 섞이지 않게.
+# 항목마다: 암호, 컨테이너 경로, 드라이브(루트·볼륨 이름·일련번호 — USB 글자가 바뀌어도 찾게),
+# 마운트 글자. 키링은 항목을 나열할 수 없어 '_index' 항목에 이름 목록을 둡니다.
+# 항목마다 서비스 이름을 따로(sync-note-vault/<이름>): Windows keyring 은 한 서비스에 사용자가 여럿이면
+# 대상 이름을 '서비스' 와 '사용자@서비스' 로 번갈아 써서, 지우고 쓰는 순서에 따라 옛 값이 남았음(실측).
+# 지우는 때: GitHub 릴리스·태그에 올라간 것을 확인하고 컨테이너를 지운 뒤(destroy forget_key).
+KEYRING_SERVICE = "sync-note-vault"
+_KR_INDEX = "_index"
+_KR_USER = "vault"
+
+
+def _svc(name: str) -> str:
+    return f"{KEYRING_SERVICE}/{name}"
+_kr_lock = threading.Lock()
+
+
+def _kr():
+    """keyring 모듈. 끄였거나(SYNCNOTE_VAULT_KEYRING=0 — 테스트) 없으면 None."""
+    if os.environ.get("SYNCNOTE_VAULT_KEYRING", "1") == "0":
+        return None
+    try:
+        import keyring  # type: ignore
+        return keyring
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _volume_info(path: Path) -> dict:
+    """드라이브 루트·볼륨 이름·일련번호(USB 글자가 바뀌어도 같은 드라이브를 찾으려고)."""
+    root = Path(Path(path).anchor or path)
+    info = {"root": str(root), "label": "", "serial": 0}
+    if not _is_windows():
+        return info
+    name = ctypes.create_unicode_buffer(261)
+    fs = ctypes.create_unicode_buffer(261)
+    serial = ctypes.c_ulong()
+    if ctypes.windll.kernel32.GetVolumeInformationW(str(root), name, 261, ctypes.byref(serial),
+                                                    None, None, fs, 261):
+        info["label"], info["serial"] = name.value, int(serial.value)
+    return info
+
+
+def _kr_read(user: str):
+    k = _kr()
+    if k is None:
+        return None
+    try:
+        raw = k.get_password(_svc(user), _KR_USER)
+        return json.loads(raw) if raw else None
+    except Exception as exc:  # noqa: BLE001 — 키링 문제는 동작을 막지 않음(파일이 1차)
+        log.debug("키링 읽기 실패(%s): %s", user, exc)
+        return None
+
+
+def _kr_write(user: str, value) -> bool:
+    k = _kr()
+    if k is None:
+        return False
+    try:
+        k.set_password(_svc(user), _KR_USER, json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("키링에 백업하지 못했습니다(%s): %s", user, exc)
+        return False
+
+
+def keyring_names() -> list[str]:
+    return [str(n) for n in (_kr_read(_KR_INDEX) or []) if n]
+
+
+def keyring_get(name: str) -> dict | None:
+    e = _kr_read(name)
+    return e if isinstance(e, dict) else None
+
+
+def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
+    """마운트 가능한 키(암호)와 드라이브 정보를 키링에. 실패해도 동작은 계속(파일이 1차)."""
+    if _kr() is None:
+        return False
+    c = Path(v.container)
+    vol = _volume_info(c)
+    try:
+        rel = str(c.relative_to(Path(vol["root"])))
+    except ValueError:
+        rel = str(c)
+    entry = {"v": 1, "pw": password, "container": str(c), "rel": rel, "drive": vol,
+             "letter": letter, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    with _kr_lock:
+        if not _kr_write(v.name, entry):
+            return False
+        names = keyring_names()
+        if v.name not in names:
+            _kr_write(_KR_INDEX, names + [v.name])
+    return True
+
+
+def keyring_set_letter(name: str, letter: str) -> None:
+    with _kr_lock:
+        e = keyring_get(name)
+        if e is not None and e.get("letter") != letter:
+            e["letter"] = letter
+            _kr_write(name, e)
+
+
+def keyring_forget(name: str) -> None:
+    """GitHub 확인 뒤(또는 빈 준비분) — 키링 백업과 목록에서 지움."""
+    k = _kr()
+    if k is None:
+        return
+    with _kr_lock:
+        try:
+            k.delete_password(_svc(name), _KR_USER)
+        except Exception:  # noqa: BLE001 — 이미 없음
+            pass
+        names = [n for n in keyring_names() if n != name]
+        if names:
+            _kr_write(_KR_INDEX, names)
+        else:
+            # 비면 목록 항목 자체를 지움. Windows keyring 은 갱신할 때마다 옛 값을 '사용자@서비스'
+            # 로 옮겨 두는데(실측), 지우기만이 두 곳을 다 지웁니다 — 흔적이 남지 않게.
+            try:
+                k.delete_password(_svc(_KR_INDEX), _KR_USER)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def keyring_locate(e: dict) -> Path | None:
+    """키링 항목의 컨테이너가 지금 어디 있나: 적힌 경로 → 같은 일련번호 드라이브 → 아무 드라이브."""
+    c = Path(str(e.get("container") or ""))
+    if str(c) and c.exists():
+        return c
+    rel = str(e.get("rel") or "")
+    if not rel or not _is_windows():
+        return None
+    serial = int((e.get("drive") or {}).get("serial") or 0)
+    roots = [Path(f"{d}:\\") for d in "DEFGHIJKLMNOPQRSTUVWXYZC" if Path(f"{d}:\\").exists()]
+    if serial:
+        roots.sort(key=lambda r: _volume_info(r).get("serial") != serial)
+    for r in roots:
+        cand = r / rel
+        if cand.exists():
+            return cand
+    return None
+
+
+def keyring_bases() -> list[Path]:
+    """키링에 적힌 컨테이너들이 지금 있는 넘김 폴더(<드라이브>/sync-note-overflow)."""
+    out: list[Path] = []
+    for n in keyring_names():
+        e = keyring_get(n)
+        c = keyring_locate(e) if e else None
+        if c is not None:
+            b = c.parent.parent                      # .../sync-note-overflow/.v/<name>.hc
+            if b not in out:
+                out.append(b)
+    return out
+
+
+def _restore_key_file(kp: Path, password: str) -> None:
+    try:
+        kp.parent.mkdir(parents=True, exist_ok=True)
+        kp.write_bytes(protect(password.encode("utf-8")))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("암호 파일을 되살리지 못했습니다(%s): %s", kp.name, exc)
+
+
 def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.0) -> Vault:
     t = tools or ensure_tools()
     letter = free_letter()
@@ -701,6 +886,7 @@ def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.
         raise VaultUnavailable(f"암호 컨테이너를 마운트하지 못했습니다(코드 {r.returncode}): {v.name}")
     v.letter = letter
     _note_mount(v, letter)
+    keyring_set_letter(v.name, letter)
     return v
 
 
@@ -711,14 +897,19 @@ def dismount(v: Vault, *, tools: Tools | None = None, run=_run) -> bool:
     r = run(dismount_cmd(t, v.letter))
     if r.returncode == 0:
         _note_mount(v, None)
+        keyring_set_letter(v.name, "")
         v.letter = ""
         return True
     log.error("암호 컨테이너 해제 실패(코드 %s): %s", r.returncode, v.name)
     return False
 
 
-def destroy(v: Vault, **kw) -> bool:
-    """업로드가 끝난 뒤: 해제하고 컨테이너와 봉인한 암호를 지웁니다(사용자 결정)."""
+def destroy(v: Vault, *, forget_key: bool = False, **kw) -> bool:
+    """해제하고 컨테이너와 봉인한 암호 파일을 지웁니다(사용자 결정: 업로드·전사가 끝나면).
+
+    forget_key: 키링 백업도 지움. 부르는 쪽이 'GitHub 릴리스·태그에 올라간 것을 확인했다'
+    (지킴이, cli._verify_on_github) 또는 '아무것도 안 담긴 준비분'일 때만 True. 기본은 남김 —
+    확인 없이 지운 경우에도 백업은 남아 있게(안전한 쪽)."""
     if v.letter and not dismount(v, **kw):
         return False
     try:
@@ -727,17 +918,36 @@ def destroy(v: Vault, **kw) -> bool:
     except OSError as exc:
         log.error("암호 컨테이너를 지우지 못했습니다(%s): %s", v.name, exc)
         return False
+    if forget_key:
+        keyring_forget(v.name)
     return True
 
 
 def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
-    """아직 지워지지 않은 컨테이너(올릴 것이 남았을 수 있음)."""
+    """아직 지워지지 않은 컨테이너(올릴 것이 남았을 수 있음).
+
+    암호 파일이 없어도 키링 백업이 있으면 포함하고 파일을 되살립니다(예기치 않은 종료 복구)."""
     out = []
-    for base in overflow_bases:
+    seen: set[str] = set()
+    for base in list(overflow_bases) + keyring_bases():
         for c in sorted((Path(base) / VAULT_DIR).glob(f"*{SUFFIX}")):
+            if c.stem in seen:
+                continue
             kp = key_path(state_dir, c.stem)
+            if not kp.exists():
+                e = keyring_get(c.stem)
+                if e and e.get("pw"):
+                    _restore_key_file(kp, str(e["pw"]))
+                    log.warning("암호 파일이 없어 키링 백업으로 되살렸습니다: %s", c.stem)
             if kp.exists():
-                out.append(Vault(c, kp))
+                seen.add(c.stem)
+                v = Vault(c, kp)
+                if _kr() is not None and keyring_get(c.stem) is None:
+                    try:                                # 이 기능 전에 만든 것도 백업(한 번)
+                        keyring_backup(v, v.password())
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("키링 백필 생략(%s): %s", c.stem, exc)
+                out.append(v)
     return out
 
 
@@ -755,7 +965,11 @@ def bases(layout) -> list[Path]:
     """컨테이너가 있을 수 있는 곳 — 넘겨 쓴 적 있는 드라이브의 sync-note-overflow."""
     from .storage import known_roots
 
-    return [Path(r).parent for r in known_roots(layout.state, existing_only=False)]
+    out = [Path(r).parent for r in known_roots(layout.state, existing_only=False)]
+    for b in keyring_bases():                     # overflow_roots.json 을 잃어도(종료 중 손상) 찾게
+        if str(b).lower() not in {str(x).lower() for x in out}:
+            out.append(b)
+    return out
 
 
 def find(layout, name: str) -> Vault | None:
