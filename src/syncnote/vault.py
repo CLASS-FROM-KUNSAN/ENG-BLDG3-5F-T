@@ -965,8 +965,61 @@ def _kr_write(user: str, value) -> bool:
         return False
 
 
+def _cred_targets(prefix: str) -> list[str] | None:
+    """Windows 자격 증명 관리자에서 대상 이름이 prefix 로 시작하는 것들. 못 읽으면 None."""
+    if not _is_windows():
+        return None
+    from ctypes import wintypes
+
+    class _CRED(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD),
+                    ("TargetName", wintypes.LPWSTR), ("Comment", wintypes.LPWSTR),
+                    ("LastWritten", wintypes.FILETIME), ("CredentialBlobSize", wintypes.DWORD),
+                    ("CredentialBlob", ctypes.c_void_p), ("Persist", wintypes.DWORD),
+                    ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
+                    ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
+
+    adv = ctypes.windll.advapi32
+    count = wintypes.DWORD()
+    arr = ctypes.POINTER(ctypes.POINTER(_CRED))()
+    if not adv.CredEnumerateW(prefix + "*", 0, ctypes.byref(count), ctypes.byref(arr)):
+        return [] if ctypes.GetLastError() == 1168 else None      # ERROR_NOT_FOUND = 없음(확인됨)
+    try:
+        return [arr[i].contents.TargetName or "" for i in range(count.value)]
+    finally:
+        adv.CredFree(arr)
+
+
+def _kr_enumerable() -> bool:
+    """진짜 Windows 자격 증명 관리자(WinVaultKeyring)면 목록 항목 없이 바로 나열할 수 있음."""
+    k = _kr()
+    try:
+        return k is not None and type(k.get_keyring()).__name__ == "WinVaultKeyring"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def keyring_names() -> list[str]:
+    """키링에 백업된 컨테이너 이름들(3단계 정규화).
+
+    Windows 에서는 자격 증명을 'sync-note-vault/' 로 바로 나열합니다 — 따로 두던 '_index' 목록은
+    쓰기 실패·크기 한도(2560바이트)로 실제 항목과 어긋날 수 있었습니다. 나열할 수 없는 키링(다른
+    OS·테스트)만 목록 항목을 씁니다."""
+    if _kr_enumerable():
+        t = _cred_targets(KEYRING_SERVICE + "/")
+        if t is not None:
+            pre = KEYRING_SERVICE + "/"
+            return sorted({x[len(pre):] for x in t if x.startswith(pre)} - {_KR_INDEX, ""})
     return [str(n) for n in (_kr_read(_KR_INDEX) or []) if n]
+
+
+def _drop_legacy_index(k) -> None:
+    """나열할 수 있게 됐으면 옛 '_index' 항목은 필요 없음 — 지워 둠(두 곳 모두 지워짐)."""
+    try:
+        if k.get_password(_svc(_KR_INDEX), _KR_USER) is not None:
+            k.delete_password(_svc(_KR_INDEX), _KR_USER)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def keyring_get(name: str) -> dict | None:
@@ -993,9 +1046,12 @@ def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
     with _kr_lock:
         if not _kr_write(v.name, entry):
             return False
-        names = keyring_names()
-        if v.name not in names:
-            _kr_write(_KR_INDEX, names + [v.name])
+        if _kr_enumerable():
+            _drop_legacy_index(_kr())
+        else:
+            names = keyring_names()
+            if v.name not in names:
+                _kr_write(_KR_INDEX, names + [v.name])
     return True
 
 
@@ -1017,6 +1073,9 @@ def keyring_forget(name: str) -> None:
             k.delete_password(_svc(name), _KR_USER)
         except Exception:  # noqa: BLE001 — 이미 없음
             pass
+        if _kr_enumerable():
+            _drop_legacy_index(k)
+            return
         names = [n for n in keyring_names() if n != name]
         if names:
             _kr_write(_KR_INDEX, names)
@@ -1226,9 +1285,43 @@ def bases(layout) -> list[Path]:
     from .storage import known_roots
 
     out = [Path(r).parent for r in known_roots(layout.state, existing_only=False)]
-    for b in keyring_bases():                     # overflow_roots.json 을 잃어도(종료 중 손상) 찾게
-        if str(b).lower() not in {str(x).lower() for x in out}:
+    # 3단계 정규화: 기록(overflow_roots.json)·키링에만 기대지 않고 모든 붙박이·이동식 드라이브의
+    # <드라이브>\<넘김 폴더>\.v 를 직접 봄 — 기록을 잃었거나 다른 글자로 꽂힌 USB 도 찾게.
+    extra = keyring_bases() + scan_drives({b.name for b in out} | {DEFAULT_OVERFLOW_DIR})
+    seen = {os.path.normcase(str(x)) for x in out}
+    for b in extra:
+        if os.path.normcase(str(b)) not in seen:
+            seen.add(os.path.normcase(str(b)))
             out.append(b)
+    return out
+
+
+DEFAULT_OVERFLOW_DIR = "sync-note-overflow"
+
+
+def scan_drives(dir_names: set[str]) -> list[Path]:
+    r"""붙박이·이동식 드라이브에서 <드라이브>\<이름>\.v 가 있는 넘김 폴더. 빈 카드 리더·광학 드라이브가
+    '디스크 없음' 대화상자를 띄우지 않게 오류 모드를 잠시 바꿈."""
+    if not _is_windows():
+        return []
+    from .storage import list_drives
+
+    k = ctypes.windll.kernel32
+    old = ctypes.c_uint()
+    SEM = 0x0001 | 0x8000                      # SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+    k.SetThreadErrorMode(SEM, ctypes.byref(old))
+    out: list[Path] = []
+    try:
+        for root, _kind in list_drives():
+            for n in sorted(dir_names):
+                b = Path(root) / n
+                try:
+                    if (b / VAULT_DIR).is_dir():
+                        out.append(b)
+                except OSError:
+                    continue
+    finally:
+        k.SetThreadErrorMode(old.value, None)
     return out
 
 
