@@ -11,7 +11,8 @@ C: 가 모자라 녹화를 다른 드라이브로 넘길 때 암호 컨테이너
 
 ## 쓰임
 `python -m syncnote.vault --install` 또는 `scripts/install_vault.bat`(관리자) 이 조각을 합쳐
-`%TEMP%` 에 MSI 를 복원 → SHA-256·서명 확인 → `msiexec /qn` 무음 설치합니다. 조각은
+`%TEMP%` 에 MSI 를 복원 → SHA-256·서명 확인 → 실제 설치 마법사 창을 띄워
+`scripts/vault_wizard_install.ps1` 이 UI Automation 으로 버튼을 눌러 설치합니다(`/qn` 무음 설치 안 씀). 조각은
 그대로 두고(저장소에 유지), 복원한 임시 MSI 만 지웁니다.
 
 ## 버전 올릴 때(조각 다시 만들기)

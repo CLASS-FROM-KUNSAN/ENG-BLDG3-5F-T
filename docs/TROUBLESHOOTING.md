@@ -280,7 +280,9 @@ preset = "ultrafast"
     `winget install --id IDRIX.VeraCrypt -e`
   - **설치**(녹화와 분리): `scripts\install_vault.bat` 을 **관리자로** 한 번 실행하거나
     `python -m syncnote.vault --install`. 공식 MSI(GitHub, 1.26.31)를 받아 **SHA-256 핀 + 서명(IDRIX)
-    확인 후** `msiexec /qn` 으로 **무음** 설치합니다 — 설치 마법사 창이 없어 클릭할 것이 없습니다.
+    확인 후** **실제 설치 마법사 창(VeraCrypt Setup)을 띄우고** `scriptsault_wizard_install.ps1` 이
+    Windows UI Automation 으로 Next → 라이선스 동의 체크 → Next → Next → Install → Finish 를 직접 누릅니다
+    (`/qn` 무음 설치는 쓰지 않음). 진행 기록: `%TEMP%\syncnote_veracrypt_wizard.log`(+ `.msi.log`).
     - **저장소에 MSI 조각이 들어 있습니다**(`vendor/veracrypt/*.msi.001..`). 클론만 하면 외부
       다운로드 없이 설치됩니다 — 설치기가 조각을 합쳐 SHA-256·서명을 확인한 뒤 설치합니다.
     - 특정 MSI 를 쓰려면 `toolseracrypt\` 에 두거나 `SYNCNOTE_VERACRYPT_MSI_PATH` 로 지정하면
@@ -288,7 +290,7 @@ preset = "ultrafast"
     - **관리자 권한이 필요합니다.** VeraCrypt 는 드라이버를 설치·적재하므로 UAC 승인이 한 번
       필요하고, 이 창은 Windows 보안 데스크톱이라 자동 클릭으로 넘길 수 없습니다. 그래서 배포 때
       관리자가 한 번 설치합니다. winget(`winget install --id IDRIX.VeraCrypt -e`)은 설치 마법사·UAC 를
-      대화형으로 띄우므로, 무인 설치에는 위 MSI 방식을 씁니다.
+      대화형으로 띄우고 멈추는 일이 잦아, 위 MSI 마법사 자동 진행 방식을 씁니다.
   - **USB 는 다 올라가기 전에 빼지 마세요** — 빼도 지워지지는 않고, 다시 꽂으면 이어서 올립니다.
 - **비상 공간** — `state
 eserve.bin`(기본 5GB)을 미리 잡아 두었다가, 디스크가 1GB 아래로

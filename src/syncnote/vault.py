@@ -193,7 +193,7 @@ def ensure_tools() -> Tools:
 #  설치 — 녹화와 분리된 경로(doctor·setup)에서만 부릅니다
 # ---------------------------------------------------------------------------
 # 공식 MSI(Launchpad). winget 은 이 환경에서 UAC·마법사 창을 기다리며 멈추는 일이 잦아(실측),
-# 서명을 확인한 MSI 를 msiexec /qn 으로 무음 설치합니다. 버전·주소는 환경변수로 덮을 수 있습니다.
+# 서명을 확인한 MSI 의 실제 설치 마법사 창을 띄워 UI Automation 으로 눌러 설치합니다(/qn 안 씀). 버전·주소는 환경변수로 덮을 수 있습니다.
 MSI_VERSION = "1.26.31"
 MSI_URL = (f"https://github.com/veracrypt/VeraCrypt/releases/download/"
            f"VeraCrypt_{MSI_VERSION}/VeraCrypt_Setup_x64_{MSI_VERSION}.msi")
@@ -254,19 +254,25 @@ def _signed_by(path: Path, signer: str) -> bool:
     return r.returncode == 0
 
 
-def _msiexec(msi: Path, timeout: int) -> None:
-    """관리자면 바로, 아니면 UAC(RunAs)로 승격해 msiexec /qn 무음 설치. 성공은 find_tools() 로 판정."""
-    args = ["/i", str(msi), "/qn", "/norestart"]
-    if is_admin():
-        subprocess.run(["msiexec", *args], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=timeout, creationflags=_NO_WINDOW)
+def wizard_script() -> Path:
+    return Path(__file__).resolve().parents[2] / "scripts" / "vault_wizard_install.ps1"
+
+
+def _run_wizard(msi: Path, timeout: int) -> None:
+    """실제 MSI 설치 마법사 창을 띄우고 UI Automation 으로 버튼을 눌러 설치(사용자 결정 2026-12-13,
+    /qn 무음 설치 안 씀). scripts/vault_wizard_install.ps1 이 관리자 아니면 스스로 UAC 승격합니다
+    (UIPI 때문에 승격된 마법사는 승격된 프로세스만 누를 수 있음). 성공은 find_tools() 로 판정."""
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wizard_script()),
+           "-Msi", str(msi), "-TimeoutSec", str(max(60, int(timeout)))]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout + 120, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.error("VeraCrypt 설치 마법사 자동화가 끝나지 않았습니다: %s", exc)
         return
-    quoted = ",".join(f"'{a}'" for a in args)
-    ps = (f"$p = Start-Process msiexec -ArgumentList {quoted} -Verb RunAs -Wait -PassThru; "
-          f"exit $p.ExitCode")
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                   capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   timeout=timeout, creationflags=_NO_WINDOW)
+    if r.returncode != 0:
+        log.error("VeraCrypt 설치 마법사 자동화 실패(code %s): %s", r.returncode,
+                  (r.stdout or r.stderr or "").strip()[-800:])
 
 
 def local_msi() -> Path | None:
@@ -304,7 +310,7 @@ def reassemble_parts(dest_dir: Path) -> Path | None:
 
 
 def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_download,
-                      verify=_verify_msi, run=_msiexec) -> bool:
+                      verify=_verify_msi, run=_run_wizard) -> bool:
     """VeraCrypt 를 설치합니다(doctor·setup 전용 — 녹화 경로에서는 부르지 않습니다).
 
     순서(사용자 결정 2026-12-12):
@@ -312,8 +318,9 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
       1) 이 프로세스에서 한 번만 시도(캐싱 가드).
       2) PC 에 미리 둔 MSI(tools/veracrypt/ 또는 SYNCNOTE_VERACRYPT_MSI_PATH)가 있으면 그것으로,
          없으면 공식 MSI 를 내려받아 — 둘 다 **SHA-256 핀 + Authenticode 서명(IDRIX) 확인** 후
-         msiexec /qn 무음 설치(마법사 창 없음). 관리자가 아니면 UAC(RunAs)로 승격. UAC 를 띄울 수
-         없는 세션이면 실패하고 넘어갑니다.
+         실제 설치 마법사 창을 띄워 UI Automation 으로 Next·동의·Install·Finish 를 누릅니다(/qn 무음
+         설치 안 씀 — 2026-12-13). 관리자가 아니면 UAC(RunAs)로 승격. UAC 를 띄울 수 없는 세션이면
+         실패하고 넘어갑니다.
     """
     global _install_tried
     if find_tools() is not None:          # 0) 최상단: 이미 있으면 설치 로직을 타지 않음
@@ -326,7 +333,7 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
 
     local = local_msi()
     if local is not None:
-        log.warning("VeraCrypt 가 없어 미리 둔 MSI 로 설치합니다(서명 확인 후 무음): %s", local)
+        log.warning("VeraCrypt 가 없어 미리 둔 MSI 로 설치합니다(서명 확인 후 설치 마법사 자동 진행): %s", local)
         if verify(local, MSI_SIGNER):
             run(local, timeout)
         return find_tools() is not None
@@ -337,13 +344,13 @@ def install_veracrypt(*, timeout: int = 180, url: str | None = None, download=_d
     try:
         parts_msi = reassemble_parts(work)
         if parts_msi is not None:
-            log.warning("VeraCrypt 가 없어 저장소 조각을 합쳐 설치합니다(서명 확인 후 무음): %s", parts_msi.name)
+            log.warning("VeraCrypt 가 없어 저장소 조각을 합쳐 설치합니다(서명 확인 후 설치 마법사 자동 진행): %s", parts_msi.name)
             if verify(parts_msi, MSI_SIGNER):
                 run(parts_msi, timeout)
             return find_tools() is not None
         msi_url = url or os.environ.get("SYNCNOTE_VERACRYPT_MSI_URL") or MSI_URL
         tmp = work / Path(msi_url).name.split("?")[0]
-        log.warning("VeraCrypt 가 없어 공식 MSI 로 설치합니다(서명 확인 후 무음): %s", msi_url)
+        log.warning("VeraCrypt 가 없어 공식 MSI 로 설치합니다(서명 확인 후 설치 마법사 자동 진행): %s", msi_url)
         if not download(msi_url, tmp, timeout):
             return False
         if not verify(tmp, MSI_SIGNER):
@@ -562,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     t = find_tools()
     if "--install" in args and t is None:
-        print("VeraCrypt 가 없어 설치합니다(공식 MSI, 서명 확인 후 무음)…")
+        print("VeraCrypt 가 없어 설치합니다(공식 MSI, 서명 확인 후 설치 마법사를 띄워 자동 진행)…")
         reset_install_attempt()
         install_veracrypt(timeout=int(os.environ.get("SYNCNOTE_VERACRYPT_TIMEOUT") or 300))
         t = find_tools()

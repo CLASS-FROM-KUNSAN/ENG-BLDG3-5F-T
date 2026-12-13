@@ -386,18 +386,27 @@ def test_install_is_attempted_only_once_per_process(monkeypatch):
     V.reset_install_attempt()
 
 
-def test_msiexec_uses_qn_and_elevates_only_when_not_admin(monkeypatch):
+def test_install_runs_the_wizard_driver_not_qn(monkeypatch):
+    """/qn 무음 설치 대신 실제 마법사 창을 띄워 UIA 로 누르는 스크립트를 부른다(2026-12-13)."""
     import types as _t
     cmds = []
     monkeypatch.setattr(V.subprocess, "run",
                         lambda cmd, **kw: cmds.append(cmd) or _t.SimpleNamespace(returncode=0, stdout="", stderr=""))
-    monkeypatch.setattr(V, "is_admin", lambda: True)
-    V._msiexec(Path("x.msi"), 60)
-    assert cmds[-1][0] == "msiexec" and "/qn" in cmds[-1] and "/norestart" in cmds[-1]
-    monkeypatch.setattr(V, "is_admin", lambda: False)
-    V._msiexec(Path("x.msi"), 60)
-    joined = " ".join(cmds[-1])
-    assert "powershell" in joined and "-Verb RunAs" in joined and "/qn" in joined
+    V._run_wizard(Path("x.msi"), 60)
+    cmd = cmds[-1]
+    assert cmd[0] == "powershell" and str(V.wizard_script()) in cmd and "x.msi" in cmd
+    assert "/qn" not in " ".join(cmd) and "msiexec" not in cmd
+    assert V.install_veracrypt.__kwdefaults__["run"] is V._run_wizard
+
+
+def test_wizard_script_drives_the_real_wizard():
+    """마법사 드라이버에 핵심 단계(승격·UIA·실제 MSI 버튼 이름)가 있고 /qn 이 없는지 고정."""
+    ps = V.wizard_script().read_text(encoding="utf-8")
+    for needed in ("-Verb RunAs", "UIAutomationClient", "InvokePattern", "TogglePattern",
+                   "I accept the terms in the License Agreement", '"Next"', '"Install"', '"Finish"'):
+        assert needed in ps, f"마법사 드라이버에서 빠지면 안 되는 부분: {needed}"
+    code = chr(10).join(l for l in ps.splitlines() if not l.lstrip().startswith("#"))
+    assert "/qn" not in code and "Cancel" not in code
 
 
 @windows_only
@@ -475,14 +484,16 @@ def test_real_pinned_hash_matches_the_official_msi_if_present():
     assert V._sha256(msi).lower() == V.MSI_SHA256.lower()
 
 
-def test_packer_script_keeps_the_verification_and_silent_install():
+def test_packer_script_keeps_the_verification_and_wizard_install():
     """오프라인 단일 설치기 패커(scripts/pack_vault_installer.ps1)에서 안전장치가 빠지지 않게 고정.
     실행은 Windows 전용이라 CI 에서 돌리지 않고, 핵심 단계가 들어 있는지만 본다."""
     root = Path(__file__).resolve().parents[1]
     ps = (root / "scripts" / "pack_vault_installer.ps1").read_text(encoding="utf-8")
     for needed in ("Get-FileHash", "Get-AuthenticodeSignature", "-Verb RunAs",
-                   "/qn", "FromBase64String", "IDRIX", "UIAutomation"):
+                   "FromBase64String", "IDRIX", "vault_wizard_install.ps1"):
         assert needed in ps, f"패커에서 빠지면 안 되는 부분: {needed}"
+    code = chr(10).join(l for l in ps.splitlines() if not l.lstrip().startswith("#"))
+    assert '"/qn"' not in code, "무음 설치(/qn)로 되돌아가지 않음"
 
 
 def test_reassemble_parts_rebuilds_the_exact_msi():
