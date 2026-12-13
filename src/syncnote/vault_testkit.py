@@ -9,8 +9,10 @@ make: 실제 운영에서 남을 수 있는 '잠금 저장소' 상황을 일부�
   컨테이너를 건드릴 일이 없습니다. 만든 것은 <state>\\vault_test\\manifest.json 에 적습니다.
     normal     내용이 든 정상 컨테이너(해제됨)
     stale      마운트한 채 주인 프로세스가 죽은 것(죽은 PID 로 기록) — release_stale 대상
-    lonec      암호가 없는 컨테이너(1시간 전으로) — prune_orphans 대상
-    lonek      컨테이너가 없는 암호(1시간 전으로) — prune_orphans 대상
+    lonec      내 것인데 암호 파일·키링 백업이 모두 없는 컨테이너(1시간 전으로) — 격리 대상(지우지 않음)
+    other      다른 PC 의 컨테이너(주인 기록만 다름, 이 PC 에 암호 없음) — 절대 건드리면 안 됨
+    krlost     암호 파일만 없고 키링 백업은 있는 컨테이너 — 키링으로 되살릴 대상
+    lonek      컨테이너가 없는 암호(1시간 전으로) — 지우지 않음(빠진 드라이브에 있을 수 있음)
     dialog     (--dialog, 드라이브가 2GB 보다 덜 비어 있을 때만) 오류 대화상자에 멈춘 고아
                VeraCrypt — 같은 사용자는 못 죽임, SYSTEM 작업(VaultReaper) 대상
 
@@ -96,8 +98,23 @@ def make(drive: str | None, dialog: str | None) -> int:
 
     c = V.create(base, st, PREFIX + "lonec")
     c.key_file.unlink()
+    V.keyring_forget(c.name)
     os.utime(c.container, (old, old))
     made["items"]["lonec"] = c.name
+
+    o = V.create(base, st, PREFIX + "other")
+    o.key_file.unlink()
+    V.keyring_forget(o.name)
+    ow = json.loads(V.owner_path(o.container).read_text(encoding="utf-8"))
+    ow["machine"] = "OTHER-PC-" + ow.get("machine", "")[:8]
+    V.write_hidden_text(V.owner_path(o.container), json.dumps(ow))
+    os.utime(o.container, (old, old))
+    made["items"]["other"] = f"{o.name} (주인=다른 PC)"
+
+    r = V.create(base, st, PREFIX + "krlost")
+    r.key_file.unlink()
+    os.utime(r.container, (old, old))
+    made["items"]["krlost"] = f"{r.name} (암호 파일 없음, 키링 있음)"
 
     k = V.key_path(st, PREFIX + "lonek")
     k.parent.mkdir(parents=True, exist_ok=True)
@@ -202,7 +219,10 @@ def clean(yes: bool) -> int:
         time.sleep(8)
     print(f"   주인 없는 마운트 내림: {V.release_stale(st)}")
     if base is not None:
-        print(f"   짝 잃은 컨테이너·암호 지움: {V.prune_orphans([base], st)}")
+        print(f"   짝 잃은 것 처리(되살림·격리, 지우지 않음): {V.prune_orphans([base], st)}")
+        vdir = base / V.VAULT_DIR
+        print(f"   격리된 것: {[q.name for q in (vdir / V.QUARANTINE_DIR).glob('*.hc')] if (vdir / V.QUARANTINE_DIR).exists() else []}")
+        print(f"   제자리: {sorted(c.name for c in vdir.glob('*.hc'))}")
 
     # 2) 남은 테스트 흔적
     paths, labels = _targets(layout)

@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import os
 import secrets
@@ -111,6 +112,22 @@ def hide(path: Path) -> None:
             k.SetFileAttributesW(str(path), attrs | FILE_ATTRIBUTE_HIDDEN)
     except Exception as exc:  # noqa: BLE001
         log.debug("숨기지 못함(%s): %s", path, exc)
+
+
+def write_hidden_text(path: Path, text: str) -> None:
+    """숨김 파일에 쓰기. Windows 는 이미 있는 숨김 파일을 쓰기로 열면 거부합니다(실측 Permission
+    denied) — 숨김을 잠시 풀고 쓰고 다시 숨김."""
+    path = Path(path)
+    if os.name == "nt" and path.exists():
+        try:
+            k = ctypes.windll.kernel32
+            attrs = k.GetFileAttributesW(str(path))
+            if attrs != 0xFFFFFFFF and attrs & FILE_ATTRIBUTE_HIDDEN:
+                k.SetFileAttributesW(str(path), attrs & ~FILE_ATTRIBUTE_HIDDEN)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("숨김을 풀지 못함(%s): %s", path, exc)
+    path.write_text(text, encoding="utf-8")
+    hide(path)
 
 
 def is_hidden(path: Path) -> bool:
@@ -540,6 +557,7 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
     hide(container)
     if dynamic and not owner_only(container):
         log.warning("컨테이너 접근 목록을 좁히지 못했습니다(암호화는 그대로): %s", container.name)
+    write_owner(container)                          # 주인(이 PC·사용자)·지문 — 남의 것을 안 건드리게
     v = Vault(container, kp)
     keyring_backup(v, password)                     # 예기치 않은 종료 대비 — GitHub 확인 뒤 지움
     return v
@@ -639,51 +657,224 @@ def release_stale(state_dir: Path, *, tools: Tools | None = None, run=None) -> i
     return n
 
 
+# ---------------------------------------------------------------------------
+#  세 가지 상태(사용자 결정 2026-12-14): 있음 / 확실히 없음 / 모름
+# ---------------------------------------------------------------------------
+# '모름'(예외·드라이브 준비 안 됨·키링 백엔드 오류)을 '없음'으로 다루면 멀쩡한 컨테이너를 지웁니다.
+# 그래서 지우거나 덮어쓰는 결정은 ABSENT(확인된 없음)일 때만 — UNKNOWN 이면 아무것도 하지 않습니다.
+FOUND, ABSENT, UNKNOWN = "found", "absent", "unknown"
+OWNER_SUFFIX = ".owner"                    # <name>.hc.owner — 비밀 아님: 지문·PC·사용자
+
+
+@dataclass(frozen=True)
+class Probe:
+    state: str
+    value: object = None
+    error: str = ""
+
+    @property
+    def found(self) -> bool:
+        return self.state == FOUND
+
+    @property
+    def absent(self) -> bool:
+        return self.state == ABSENT
+
+
+def probe_keyring(name: str) -> Probe:
+    """키링 항목. 꺼졌거나 모듈이 없으면 '없다고 확인할 수 없음' = UNKNOWN."""
+    k = _kr()
+    if k is None:
+        return Probe(UNKNOWN, error="키링을 쓸 수 없음")
+    try:
+        raw = k.get_password(_svc(name), _KR_USER)
+    except Exception as exc:  # noqa: BLE001 — 백엔드 오류: 없다고 단정하지 않음
+        return Probe(UNKNOWN, error=f"키링 오류: {exc}")
+    if raw is None:
+        return Probe(ABSENT)
+    try:
+        e = json.loads(raw)
+    except ValueError:
+        return Probe(UNKNOWN, error="키링 항목이 깨짐")
+    if not isinstance(e, dict) or not e.get("pw"):
+        return Probe(UNKNOWN, error="키링 항목에 암호가 없음")
+    return Probe(FOUND, e)
+
+
+def probe_file(path: Path) -> Probe:
+    """파일이 있나. 폴더를 읽을 수 있고 파일이 없을 때만 ABSENT."""
+    path = Path(path)
+    try:
+        path.stat()
+        return Probe(FOUND, path)
+    except FileNotFoundError:
+        # 가장 가까운 '있는' 상위 폴더를 실제로 읽을 수 있으면 확실히 없음. 드라이브째 없거나
+        # 못 읽으면 모름(빠진 USB 를 '없음'으로 보면 안 됨).
+        anc = path.parent
+        try:
+            while not anc.exists():
+                if anc.parent == anc:
+                    return Probe(UNKNOWN, error=f"드라이브 없음: {anc}")
+                anc = anc.parent
+            with os.scandir(anc) as it:
+                next(it, None)
+            return Probe(ABSENT)
+        except OSError as exc:
+            return Probe(UNKNOWN, error=f"폴더를 읽을 수 없음: {exc}")
+    except OSError as exc:
+        return Probe(UNKNOWN, error=str(exc))
+
+
+def probe_listing(base: Path) -> Probe:
+    """<base>/.v 의 컨테이너 목록. 드라이브가 없거나 못 읽으면 UNKNOWN, 폴더만 없으면 ABSENT(빈 목록)."""
+    vdir = Path(base) / VAULT_DIR
+    root = Path(Path(base).anchor or base)
+    try:
+        if not root.exists():
+            return Probe(UNKNOWN, error=f"드라이브 없음: {root}")
+        with os.scandir(vdir) as it:
+            return Probe(FOUND, sorted(Path(e.path) for e in it
+                                       if e.name.lower().endswith(SUFFIX) and e.is_file()))
+    except FileNotFoundError:
+        return Probe(ABSENT, [])
+    except OSError as exc:
+        return Probe(UNKNOWN, error=f"목록을 읽을 수 없음({vdir}): {exc}")
+
+
+@functools.lru_cache(maxsize=1)
+def _machine_id() -> str:
+    if not _is_windows():
+        return os.uname().nodename if hasattr(os, "uname") else ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            return str(winreg.QueryValueEx(k, "MachineGuid")[0])
+    except OSError:
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def _user_sid() -> str:
+    if not _is_windows():
+        return f"uid:{os.getuid()}" if hasattr(os, "getuid") else ""
+    try:
+        # 이름 칸은 cp949 일 수 있으나 쓰는 것은 마지막 칸(SID, ASCII)뿐
+        r = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=15, creationflags=_NO_WINDOW)
+        return r.stdout.strip().split(",")[-1].strip().strip('"')
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def fingerprint(container: Path) -> str:
+    """VeraCrypt 헤더 앞 64바이트(암호화 안 된 무작위 salt)의 SHA-256. 컨테이너마다 다르고
+    마운트·쓰기·복사·이름 바꾸기에도 그대로(실측) — 이름·경로가 아닌 정체."""
+    import hashlib
+
+    with Path(container).open("rb") as f:
+        return hashlib.sha256(f.read(64)).hexdigest()
+
+
+def owner_path(container: Path) -> Path:
+    return Path(str(container) + OWNER_SUFFIX)
+
+
+def write_owner(container: Path) -> None:
+    """이 컨테이너의 주인(이 PC·이 사용자)과 지문. 다른 PC·사용자의 것을 건드리지 않으려고."""
+    try:
+        o = {"v": 1, "fp": fingerprint(container), "machine": _machine_id(), "user": _user_sid(),
+             "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        write_hidden_text(owner_path(container), json.dumps(o))
+    except OSError as exc:
+        log.warning("컨테이너 주인 기록을 남기지 못했습니다(%s): %s", Path(container).name, exc)
+
+
+def probe_owner(container: Path) -> Probe:
+    p = probe_file(owner_path(container))
+    if not p.found:
+        return p
+    try:
+        o = json.loads(owner_path(container).read_text(encoding="utf-8"))
+        return Probe(FOUND, o) if isinstance(o, dict) else Probe(UNKNOWN, error="주인 기록이 깨짐")
+    except (OSError, ValueError) as exc:
+        return Probe(UNKNOWN, error=f"주인 기록을 못 읽음: {exc}")
+
+
+def is_mine(owner: dict) -> bool:
+    m, u = _machine_id(), _user_sid()
+    return bool(m and u) and owner.get("machine") == m and owner.get("user") == u
+
+
+QUARANTINE_DIR = ".quarantine"
+
+
+def quarantine(container: Path, why: str) -> Path | None:
+    """지우지 않고 .v/.quarantine/ 로 옮기고 이슈. 사람이 보고 판단하게(사용자 결정: 지우는 건
+    GitHub 확인 게이트만)."""
+    c = Path(container)
+    qdir = c.parent / QUARANTINE_DIR
+    try:
+        qdir.mkdir(exist_ok=True)
+        hide(qdir)
+        dest = qdir / f"{c.stem}.{time.strftime('%Y%m%d%H%M%S')}{SUFFIX}"
+        c.replace(dest)
+        op = owner_path(c)
+        if op.exists():
+            op.replace(owner_path(dest))
+    except OSError as exc:
+        log.warning("격리하지 못했습니다(그대로 둠, %s): %s", c.name, exc)
+        return None
+    log.error("암호 컨테이너를 격리했습니다(지우지 않음) — %s: %s", why, dest,
+              extra={"incident": "SYS.DISK.VAULT_QUARANTINED"})
+    return dest
+
+
 def prune_orphans(overflow_bases: list[Path], state_dir: Path, *, min_age_s: float = 3600) -> int:
-    """짝 잃은 것 정리. 지운 수.
-      - 암호가 없는 컨테이너: 누구도 열 수 없음 → 지움.
-      - 컨테이너가 없는 암호: 모든 넘김 드라이브가 꽂혀 있는데도 없을 때만(빠진 USB 에 있을 수 있음).
-    만드는 중(암호 먼저, 컨테이너 나중)을 건드리지 않게 min_age_s 보다 오래된 것만."""
+    """짝 잃은 컨테이너 정리 — **지우지 않습니다.** 되살리거나(키링) 격리만. 처리한 수.
+
+    컨테이너마다 세 가지 상태로(Probe) 판단합니다. 하나라도 UNKNOWN 이면 아무것도 안 함:
+      암호 파일 있음                         → 그대로
+      암호 파일 확실히 없음 + 키링 있음       → 암호 파일 되살림
+      둘 다 확실히 없음 + 주인이 나(이 PC·사용자) → 격리(.v/.quarantine) + 이슈
+      주인이 다른 PC·사용자이거나 주인 기록 없음 → 건드리지 않음(공유 USB 의 남의 녹화)
+    컨테이너가 없는 암호 파일은 지우지 않습니다(빠진 드라이브·기록 안 된 드라이브에 있을 수 있음).
+    만드는 중을 건드리지 않게 min_age_s 보다 오래된 것만."""
     now = time.time()
     kd = Path(state_dir) / KEY_DIR
     mounted = set(_read_mounts(kd))
-    gone = 0
-    names: set[str] = set()
-    all_present = True
+    done = 0
     for base in overflow_bases:
-        vdir = Path(base) / VAULT_DIR
-        if not Path(Path(base).anchor or base).exists():
-            all_present = False
+        lst = probe_listing(base)
+        if not lst.found:
+            if lst.state == UNKNOWN:
+                log.debug("넘김 폴더 확인 보류(%s): %s", base, lst.error)
             continue
-        for c in vdir.glob(f"*{SUFFIX}"):
-            names.add(c.stem)
+        for c in lst.value:
             try:
-                old = now - c.stat().st_mtime > min_age_s
-            except OSError:
-                continue
-            if old and c.stem not in mounted and not key_path(state_dir, c.stem).exists():
-                e = keyring_get(c.stem)
-                if e and e.get("pw"):                   # 지우지 말고 키링 백업으로 되살림
-                    _restore_key_file(key_path(state_dir, c.stem), str(e["pw"]))
-                    log.warning("암호 파일이 없는 컨테이너를 키링 백업으로 되살렸습니다: %s", c.name)
+                if now - c.stat().st_mtime <= min_age_s or c.stem in mounted:
                     continue
-                try:
-                    c.unlink()
-                    gone += 1
-                    log.info("암호가 없어 열 수 없는 컨테이너를 지웠습니다: %s", c.name)
-                except OSError as exc:
-                    log.warning("짝 잃은 컨테이너를 지우지 못했습니다(%s): %s", c.name, exc)
-    if all_present:
-        for k in kd.glob("*.key"):
-            try:
-                old = now - k.stat().st_mtime > min_age_s
             except OSError:
                 continue
-            if old and k.stem not in names and k.stem not in mounted:
-                k.unlink(missing_ok=True)
-                gone += 1
-                log.info("컨테이너가 없는 암호를 지웠습니다: %s", k.name)
-    return gone
+            kf = probe_file(key_path(state_dir, c.stem))
+            if kf.state != ABSENT:
+                continue                          # 있음 또는 모름 — 손대지 않음
+            kr = probe_keyring(c.stem)
+            if kr.found:
+                _restore_key_file(key_path(state_dir, c.stem), str(kr.value["pw"]))
+                log.warning("암호 파일이 없는 컨테이너를 키링 백업으로 되살렸습니다: %s", c.name)
+                done += 1
+                continue
+            if kr.state != ABSENT:
+                log.info("키링을 확인할 수 없어 보류합니다(%s): %s", c.name, kr.error)
+                continue
+            ow = probe_owner(c)
+            if not ow.found or not is_mine(ow.value):
+                log.debug("내 것이 아니거나 주인 기록이 없어 건드리지 않습니다: %s (%s)", c.name, ow.state)
+                continue
+            if quarantine(c, "암호 파일·키링 백업이 모두 없어 열 수 없음") is not None:
+                done += 1
+    return done
 
 
 def reap_orphans(*, run=subprocess.run) -> bool:
@@ -793,7 +984,11 @@ def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
         rel = str(c.relative_to(Path(vol["root"])))
     except ValueError:
         rel = str(c)
-    entry = {"v": 1, "pw": password, "container": str(c), "rel": rel, "drive": vol,
+    try:
+        fp = fingerprint(c)
+    except OSError:
+        fp = ""
+    entry = {"v": 1, "pw": password, "fp": fp, "container": str(c), "rel": rel, "drive": vol,
              "letter": letter, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
     with _kr_lock:
         if not _kr_write(v.name, entry):
@@ -915,12 +1110,25 @@ def destroy(v: Vault, *, forget_key: bool = False, **kw) -> bool:
     try:
         v.container.unlink(missing_ok=True)
         v.key_file.unlink(missing_ok=True)
+        owner_path(v.container).unlink(missing_ok=True)
     except OSError as exc:
         log.error("암호 컨테이너를 지우지 못했습니다(%s): %s", v.name, exc)
         return False
     if forget_key:
         keyring_forget(v.name)
     return True
+
+
+def _backfill(v: Vault) -> None:
+    """이 기능 전에 만든 컨테이너: 암호를 쥐고 있으니 내 것 — 키링·주인 기록을 채움.
+    키링은 '확실히 없음'일 때만 씀(모름인데 덮으면 맞는 백업을 틀린 값으로 바꿀 수 있음)."""
+    try:
+        if probe_keyring(v.name).absent:
+            keyring_backup(v, v.password())
+        if probe_file(owner_path(v.container)).absent:
+            write_owner(v.container)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("백필 생략(%s): %s", v.name, exc)
 
 
 def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
@@ -942,11 +1150,7 @@ def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
             if kp.exists():
                 seen.add(c.stem)
                 v = Vault(c, kp)
-                if _kr() is not None and keyring_get(c.stem) is None:
-                    try:                                # 이 기능 전에 만든 것도 백업(한 번)
-                        keyring_backup(v, v.password())
-                    except Exception as exc:  # noqa: BLE001
-                        log.debug("키링 백필 생략(%s): %s", c.stem, exc)
+                _backfill(v)
                 out.append(v)
     return out
 
