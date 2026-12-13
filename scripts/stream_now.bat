@@ -9,8 +9,9 @@ REM    stream_now.bat --no-issue          no issue
 REM  Ctrl+C here stops it, turns tailscale serve off and closes the issue.
 REM =====================================================================
 call "%~dp0_common.bat"
-REM VeraCrypt install step for scripts a person runs (no-op once installed).
-call "%~dp0_vault_step.bat"
 "%PY%" -m syncnote stream start %*
+REM VeraCrypt install step AFTER the session ends: never delays the start
+REM or overlaps a live capture (stream-only has no lock file to gate on).
+call "%~dp0_vault_step.bat"
 echo.
 pause

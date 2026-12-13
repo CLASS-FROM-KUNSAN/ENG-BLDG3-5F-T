@@ -91,6 +91,16 @@ class SessionResult:
                 f"총 {mins:.1f}분, 폴더 {self.directory}")
 
 
+def _join_vault_threads(threads, wait_s: float = 300.0) -> None:
+    """프로세스가 끝날 때(녹화는 이미 멈춤): 암호 컨테이너 만들기·해제 뒷정리를 잠시 기다림."""
+    deadline = time.time() + wait_s
+    for t in threads:
+        if t.is_alive():
+            t.join(max(0.0, deadline - time.time()))
+    if any(t.is_alive() for t in threads):
+        log.warning("암호 컨테이너 뒷정리가 %.0f초 안에 안 끝났습니다(지킴이가 다시)", wait_s)
+
+
 class RecordingSession:
     def __init__(
         self,
@@ -618,6 +628,7 @@ class RecordingSession:
                         log.exception("세그먼트 후처리 콜백 실패")
             self._close_vault()                # 다음 세그먼트는 다시 고름(남은 공간이 돌아왔을 수도)
 
+        self._close_spare()                    # 미리 만들어 둔 빈 컨테이너 정리(기다리지 않음)
         result.ended_at = datetime.now()
         log.info("=" * 58)
         log.info("녹화 종료: %s", result.summary())
@@ -669,15 +680,28 @@ class RecordingSession:
             return out_dir
         if Path(root) == Path(self.layout.recordings):
             return out_dir
+        # 컨테이너 만들기는 녹화 루프에서 하지 않습니다(실측: NTFS 2.8초, FAT32 USB 2GB 111초 —
+        # 그만큼 세그먼트 사이 소리가 빔). 뒤에서 미리 만들어 마운트해 두고(_spare), 여기서는 준비된
+        # 것만 씁니다. 아직 없으면 기다리지 않고 이번 세그먼트는 원래 자리(비상 공간)에.
+        base = Path(root).parent
+        v, err = self._take_spare(base)
+        self._start_spare(base)                    # 다음 세그먼트용을 곧바로 준비
+        if v is None:
+            if err is not None and getattr(self, "_vault_failed_noted", False) is False:
+                # 암호 없이 다른 드라이브에 두지 않음(사용자 결정)
+                self._vault_failed_noted = True
+                log.error("다른 드라이브의 암호 컨테이너를 쓸 수 없어 원래 자리에 계속 씁니다: %s", err,
+                          extra={"incident": "SYS.DISK.VAULT_UNAVAILABLE"})
+            elif err is None:
+                log.info("다른 드라이브의 암호 컨테이너를 뒤에서 준비 중 — 이번 세그먼트는 원래 자리에 씁니다")
+            return out_dir
         try:
             rel = Path(out_dir).relative_to(self.layout.recordings)
-            name = f"{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
-            v = vault.create(Path(root).parent, self.layout.state, name)
-            vault.mount(v)
             storage.remember_root(self.layout.state, Path(root))     # 남은 컨테이너를 다시 찾게
             target = v.mounted_root / "recordings" / rel
             target.mkdir(parents=True, exist_ok=True)
         except Exception as exc:  # noqa: BLE001 — 암호 없이 다른 드라이브에 두지 않음(사용자 결정)
+            self._discard(v)
             if getattr(self, "_vault_failed_noted", False) is False:
                 self._vault_failed_noted = True
                 log.error("다른 드라이브의 암호 컨테이너를 쓸 수 없어 원래 자리에 계속 씁니다: %s", exc,
@@ -690,18 +714,106 @@ class RecordingSession:
                         "씁니다: %s", root, extra={"incident": "SYS.DISK.OVERFLOW"})
         return target
 
+    # -- 다음 세그먼트용 컨테이너를 녹화와 나란히 준비 --------------------------
+    def _spare_lock(self):
+        lk = getattr(self, "_spare_lk", None)
+        if lk is None:
+            lk = self._spare_lk = threading.Lock()
+        return lk
+
+    def _start_spare(self, base: Path) -> None:
+        """base(<드라이브>/sync-note-overflow) 에 컨테이너를 뒤에서 만들고 마운트해 둡니다.
+        이미 준비 중이거나 준비돼 있으면 아무것도 안 함. 녹화 루프는 절대 기다리지 않습니다."""
+        with self._spare_lock():
+            if getattr(self, "_spare_closed", False):
+                return
+            t = getattr(self, "_spare_thread", None)
+            if (t is not None and t.is_alive()) or getattr(self, "_spare", None) is not None:
+                return
+            self._spare_err = None
+            self._spare_thread = threading.Thread(target=self._make_spare, args=(Path(base),),
+                                                  name="vault-spare", daemon=True)
+            self._spare_thread.start()
+
+    def _make_spare(self, base: Path) -> None:
+        from .. import vault
+
+        v = None
+        try:
+            name = f"{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+            v = vault.create(base, self.layout.state, name)
+            vault.mount(v)
+        except Exception as exc:  # noqa: BLE001 — 다음 세그먼트에서 원래 자리로 + 이슈
+            if v is not None:
+                self._discard(v)
+            with self._spare_lock():
+                self._spare_err = exc
+            return
+        with self._spare_lock():
+            if not getattr(self, "_spare_closed", False):
+                self._spare, self._spare_base = v, base
+                return
+        self._discard(v)                            # 세션이 이미 끝남 — 쓰지 않은 빈 컨테이너
+
+    def _take_spare(self, base: Path):
+        """(준비된 컨테이너 | None, 준비 실패 예외 | None). 준비 중이면 (None, None) — 기다리지 않음."""
+        with self._spare_lock():
+            v, b = getattr(self, "_spare", None), getattr(self, "_spare_base", None)
+            err = getattr(self, "_spare_err", None)
+            self._spare_err = None
+            if v is not None and Path(b) == Path(base):
+                self._spare = None
+                return v, None
+        return None, err
+
+    def _discard(self, v) -> None:
+        try:
+            from .. import vault
+            vault.destroy(v)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("쓰지 않은 암호 컨테이너를 지우지 못했습니다(지킴이가 다시): %s", exc)
+
+    def _close_spare(self) -> None:
+        """세션 끝: 쓰지 않은 준비분을 지움. 아직 만드는 중이면 끝나는 쪽(_make_spare)이 지웁니다.
+
+        여기서는 기다리지 않습니다 — 연달아 있는 수업이면 다음 녹화 시작이 늦어집니다. 대신
+        프로세스가 끝날 때(atexit, 녹화는 이미 멈춘 뒤) 뒤에서 돌던 만들기·해제를 잠시 기다립니다.
+        안 기다리면 VeraCrypt Format 이 고아로 남고 반쯤 만든 컨테이너가 남습니다(실측)."""
+        with self._spare_lock():
+            self._spare_closed = True
+            v, self._spare = getattr(self, "_spare", None), None
+        if v is not None:
+            self._discard(v)
+        pending = [t for t in [getattr(self, "_spare_thread", None), *getattr(self, "_bg_dismounts", [])]
+                   if t is not None and t.is_alive()]
+        if pending:
+            import atexit
+            atexit.register(_join_vault_threads, pending)
+
     def _close_vault(self) -> None:
-        """세그먼트가 끝나면 해제만 합니다. 지우는 것은 업로드·전사가 다 끝난 뒤(지킴이)."""
+        """세그먼트가 끝나면 해제만 합니다. 지우는 것은 업로드·전사가 다 끝난 뒤(지킴이).
+
+        해제는 뒤에서 합니다 — 녹화 루프는 곧바로 다음 세그먼트를 시작해야 합니다. 실측: USB 에서
+        다음 컨테이너를 만드는 중이면 해제가 45초 걸렸고, 그 시간이 통째로 세그먼트 사이 공백이 됨."""
         v = getattr(self, "_vault", None)
         if v is None:
             return
-        try:
-            from .. import vault
-            vault.dismount(v)
-        except Exception as exc:  # noqa: BLE001
-            log.error("암호 컨테이너 해제 실패(다음 확인 때 다시): %s", exc)
         self._vault = None
         self._vault_tags = None
+
+        def _dismount() -> None:
+            try:
+                from .. import vault
+                vault.dismount(v)
+            except Exception as exc:  # noqa: BLE001
+                log.error("암호 컨테이너 해제 실패(다음 확인 때 다시): %s", exc)
+
+        t = threading.Thread(target=_dismount, name="vault-dismount", daemon=True)
+        t.start()
+        bg = getattr(self, "_bg_dismounts", None)
+        if bg is None:
+            bg = self._bg_dismounts = []
+        bg[:] = [x for x in bg if x.is_alive()] + [t]
 
     # -- 합친 파일 안 점검(이상하면 GitHub 이슈로만) ----------------------
     def _check_final(self, final: Path, video_path, video_started: float, mux_inputs,
