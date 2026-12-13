@@ -526,3 +526,71 @@ def test_installer_self_elevates(name):
 def test_recording_and_gui_scripts_do_not_force_uac(name):
     text = (SCRIPTS / name).read_text(encoding="utf-8-sig")
     assert "-Verb RunAs" not in text, f"{name}: 여기서 UAC 를 띄우면 녹화·편집기가 막힌다"
+
+
+# ---------------------------------------------------------------------------
+# VeraCrypt 설치 단계: 사람이 직접 실행하는 모든 .bat 에(2026-12-13 사용자 결정)
+# ---------------------------------------------------------------------------
+# 사람이 더블클릭·실행하는 스크립트. 작업 스케줄러가 부르는 것(record_schedule 등)은 UAC 에
+# 답할 사람이 없으므로 넣지 않는다.
+HAND_RUN = ("setup", "doctor", "timetable_edit", "set_password", "devices", "record_now",
+            "stream_now", "transcribe_queue", "eclass_probe", "open_data_folder", "install_ffmpeg",
+            "audio_check", "release", "alfred_admin", "install_vault", "show_timetable",
+            "vault_test_make", "vault_test_clean")
+SCHEDULED = ("record_schedule", "record_watch", "record_guard", "eclass_sync", "transcribe_run",
+             "remote_ops", "update", "home_backup", "home_prune", "record_audio", "stream_schedule",
+             "activity_host")
+
+
+@pytest.mark.parametrize("name", HAND_RUN)
+def test_hand_run_scripts_have_the_veracrypt_step(name: str):
+    text = (SCRIPTS / f"{name}.bat").read_bytes().decode("ascii")
+    assert 'call "%~dp0_vault_step.bat"' in text, f"{name}.bat: VeraCrypt 설치 단계가 없습니다"
+    if name != "setup":   # setup 은 가상환경을 만든 뒤(끝부분)에 부른다
+        assert text.index("_vault_step.bat") > text.index('call "%~dp0_common.bat"')
+
+
+@pytest.mark.parametrize("name", SCHEDULED)
+def test_scheduled_scripts_do_not_install_veracrypt(name: str):
+    p = SCRIPTS / f"{name}.bat"
+    if not p.exists():
+        pytest.skip("없는 스크립트")
+    text = p.read_bytes().decode("ascii")
+    assert "_vault_step.bat" not in text and "vault --install" not in text
+
+
+def test_every_bat_is_classified_hand_run_or_scheduled():
+    """새 .bat 을 추가하면 어느 쪽인지 정해 VeraCrypt 단계 여부를 결정하게 한다."""
+    names = {p.stem for p in SCRIPTS.glob("*.bat") if not p.name.startswith("_")}
+    unknown = names - set(HAND_RUN) - set(SCHEDULED)
+    assert not unknown, f"HAND_RUN/SCHEDULED 에 분류되지 않은 스크립트: {sorted(unknown)}"
+
+
+def test_vault_step_is_a_safe_no_op_when_installed():
+    t = (SCRIPTS / "_vault_step.bat").read_bytes().decode("ascii")
+    first_install = t.index('"%PY%" -m syncnote.vault --install')
+    assert t.index(r"VeraCrypt\VeraCrypt.exe") < first_install, "설치돼 있으면 파이썬도 안 띄우고 끝"
+    assert "SN_VAULT_TRIED" in t and "SN_VAULT_SKIP" in t
+    assert "exit /b 0" in t.splitlines()[-1] or t.rstrip().endswith("exit /b 0"), "호출한 스크립트를 실패시키지 않음"
+
+
+@pytest.mark.parametrize("name", ["record_now", "stream_now"])
+def test_live_capture_scripts_install_veracrypt_only_after_the_session(name: str):
+    """녹화·송출 시작을 UAC·설치(최대 수 분)로 늦추지 않고, 라이브 캡처와 겹치지 않게."""
+    text = (SCRIPTS / f"{name}.bat").read_bytes().decode("ascii")
+    run = max(i for i, ln in enumerate(text.splitlines()) if '"%PY%" -m syncnote' in ln)
+    step = next(i for i, ln in enumerate(text.splitlines()) if "_vault_step.bat" in ln)
+    assert step > run, f"{name}.bat: VeraCrypt 단계는 세션이 끝난 뒤"
+
+
+def test_vault_step_tells_deferred_from_failed():
+    t = (SCRIPTS / "_vault_step.bat").read_bytes().decode("ascii")
+    assert t.index("errorlevel 3") < t.index("errorlevel 1"), "errorlevel N 은 N 이상 — 3 을 먼저"
+    assert "vault_install_deferred" in t
+
+
+def test_vault_step_registers_the_reaper_when_veracrypt_is_present():
+    t = (SCRIPTS / "_vault_step.bat").read_bytes().decode("ascii")
+    i = t.index(":sn_reaper")
+    assert 'goto :sn_reaper' in t and "vault_reaper_task.ps1" in t[i:]
+    assert "SN_REAPER_TRIED" in t[i:], "한 콘솔에서 한 번만 묻기"

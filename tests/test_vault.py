@@ -140,7 +140,8 @@ def _sweep(layout, monkeypatch, *, upload_ok=True, confirm_ok=True):
 
     monkeypatch.setattr(cli, "_upload_recording_file", upload)
     monkeypatch.setattr(cli, "_uploader", lambda *a, **k: object())
-    monkeypatch.setattr(cli, "_confirm_remote", lambda up, rec, path: confirm_ok)
+    monkeypatch.setattr(cli, "_verify_on_github",
+                        lambda up, rec, path: (confirm_ok, "ok" if confirm_ok else "태그 없음"))
     return cli._sweep_vaults(_Cfg(), layout, mux=lambda *a, **k: None), sent
 
 
@@ -279,9 +280,13 @@ def test_real_veracrypt_create_mount_write_hide_destroy(tmp_path):
         f.parent.mkdir(parents=True)
         f.write_text("lecture", encoding="utf-8")
         assert f.read_text(encoding="utf-8") == "lecture"
+        # 마운트 중에는 VeraCrypt 가 컨테이너 파일을 독점하므로(실기: PermissionError) 내린 뒤에 본다.
+        assert V.dismount(v)
         assert b"lecture" not in v.container.read_bytes(), "컨테이너 안은 암호화돼 있어야"
+        V.mount(v)       # 다시 열어도 내용이 그대로인지
+        assert f.read_text(encoding="utf-8") == "lecture"
     finally:
-        assert V.destroy(v)
+        assert V.destroy(v, forget_key=True)
     assert not v.container.exists() and not v.key_file.exists()
 
 
@@ -386,18 +391,27 @@ def test_install_is_attempted_only_once_per_process(monkeypatch):
     V.reset_install_attempt()
 
 
-def test_msiexec_uses_qn_and_elevates_only_when_not_admin(monkeypatch):
+def test_install_runs_the_wizard_driver_not_qn(monkeypatch):
+    """/qn 무음 설치 대신 실제 마법사 창을 띄워 UIA 로 누르는 스크립트를 부른다(2026-12-13)."""
     import types as _t
     cmds = []
     monkeypatch.setattr(V.subprocess, "run",
                         lambda cmd, **kw: cmds.append(cmd) or _t.SimpleNamespace(returncode=0, stdout="", stderr=""))
-    monkeypatch.setattr(V, "is_admin", lambda: True)
-    V._msiexec(Path("x.msi"), 60)
-    assert cmds[-1][0] == "msiexec" and "/qn" in cmds[-1] and "/norestart" in cmds[-1]
-    monkeypatch.setattr(V, "is_admin", lambda: False)
-    V._msiexec(Path("x.msi"), 60)
-    joined = " ".join(cmds[-1])
-    assert "powershell" in joined and "-Verb RunAs" in joined and "/qn" in joined
+    V._run_wizard(Path("x.msi"), 60)
+    cmd = cmds[-1]
+    assert cmd[0] == "powershell" and str(V.wizard_script()) in cmd and "x.msi" in cmd
+    assert "/qn" not in " ".join(cmd) and "msiexec" not in cmd
+    assert V.install_veracrypt.__kwdefaults__["run"] is V._run_wizard
+
+
+def test_wizard_script_drives_the_real_wizard():
+    """마법사 드라이버에 핵심 단계(승격·UIA·실제 MSI 버튼 이름)가 있고 /qn 이 없는지 고정."""
+    ps = V.wizard_script().read_text(encoding="utf-8")
+    for needed in ("-Verb RunAs", "UIAutomationClient", "InvokePattern", "TogglePattern",
+                   "I accept the terms in the License Agreement", '"Next"', '"Install"', '"Finish"'):
+        assert needed in ps, f"마법사 드라이버에서 빠지면 안 되는 부분: {needed}"
+    code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
+    assert "/qn" not in code and "Cancel" not in code
 
 
 @windows_only
@@ -475,14 +489,16 @@ def test_real_pinned_hash_matches_the_official_msi_if_present():
     assert V._sha256(msi).lower() == V.MSI_SHA256.lower()
 
 
-def test_packer_script_keeps_the_verification_and_silent_install():
+def test_packer_script_keeps_the_verification_and_wizard_install():
     """오프라인 단일 설치기 패커(scripts/pack_vault_installer.ps1)에서 안전장치가 빠지지 않게 고정.
     실행은 Windows 전용이라 CI 에서 돌리지 않고, 핵심 단계가 들어 있는지만 본다."""
     root = Path(__file__).resolve().parents[1]
     ps = (root / "scripts" / "pack_vault_installer.ps1").read_text(encoding="utf-8")
     for needed in ("Get-FileHash", "Get-AuthenticodeSignature", "-Verb RunAs",
-                   "/qn", "FromBase64String", "IDRIX", "UIAutomation"):
+                   "FromBase64String", "IDRIX", "vault_wizard_install.ps1"):
         assert needed in ps, f"패커에서 빠지면 안 되는 부분: {needed}"
+    code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
+    assert '"/qn"' not in code, "무음 설치(/qn)로 되돌아가지 않음"
 
 
 def test_reassemble_parts_rebuilds_the_exact_msi():
@@ -517,3 +533,770 @@ def test_install_uses_repo_parts_when_no_whole_msi(monkeypatch, tmp_path):
                         verify=lambda p, s: True, run=lambda m, t: ran.append(Path(m).name))
     assert downloaded == [], "조각이 있으면 내려받지 않음"
     assert ran == ["VeraCrypt_Setup_x64_1.26.31.msi"]
+
+
+# ---------------------------------------------------------------------------
+#  녹화를 멈추게 하지 않기(교차검증 2026-12-14): VeraCrypt 대화상자·자리 부족
+# ---------------------------------------------------------------------------
+
+def test_size_bytes():
+    assert V._size_bytes("2G") == 2 << 30 and V._size_bytes("8G") == 8 << 30
+    assert V._size_bytes("64M") == 64 << 20 and V._size_bytes("123") == 123
+
+
+def test_run_kills_veracrypt_when_it_shows_a_dialog(monkeypatch):
+    """실측: /silent 여도 '빈 공간 부족' 모달 대화상자를 띄우고 OK 를 기다리며 멈춤."""
+    import sys
+    import time as _time
+    monkeypatch.setattr(V, "_visible_windows", lambda pid: ["VeraCrypt Volume Creation Wizard | OK | not enough"])
+    t0 = _time.time()
+    r = V._run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=900)
+    assert _time.time() - t0 < 10, "대화상자가 보이면 기다리지 않고 끝냄"
+    assert r.returncode != 0 and "대화상자" in r.stderr
+
+
+def test_run_returns_normally_without_a_dialog(monkeypatch):
+    import sys
+    monkeypatch.setattr(V, "_visible_windows", lambda pid: [])
+    r = V._run([sys.executable, "-c", "print('ok')"], timeout=60)
+    assert r.returncode == 0 and "ok" in r.stdout
+
+
+def test_create_refuses_early_when_the_drive_is_too_full(monkeypatch, tmp_path):
+    """자리가 모자라면 VeraCrypt 를 띄우지도 않고(대화상자 방지) 바로 물러섬, 암호도 안 남김."""
+    import collections
+    monkeypatch.setattr(V, "filesystem_of", lambda p: "FAT32")
+    monkeypatch.setattr(V.shutil, "disk_usage",
+                        lambda p: collections.namedtuple("U", "total used free")(1, 1, 600 << 20))
+    ran = []
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    with pytest.raises(V.VaultUnavailable):
+        V.create(tmp_path / "D" / "sync-note-overflow", tmp_path / "state", "x", tools=t,
+                 run=lambda *a, **k: ran.append(1))
+    assert ran == [] and not list((tmp_path / "state").rglob("*.key"))
+
+
+def test_create_leaves_no_key_when_veracrypt_fails(monkeypatch, tmp_path):
+    import collections
+    import types as _t
+    monkeypatch.setattr(V, "filesystem_of", lambda p: "NTFS")
+    monkeypatch.setattr(V.shutil, "disk_usage",
+                        lambda p: collections.namedtuple("U", "total used free")(1, 1, 100 << 30))
+    monkeypatch.setattr(V, "protect", lambda b: b)
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    with pytest.raises(V.VaultUnavailable):
+        V.create(tmp_path / "D" / "sync-note-overflow", tmp_path / "state", "x", tools=t,
+                 run=lambda *a, **k: _t.SimpleNamespace(returncode=-1, stdout="", stderr="dialog"))
+    assert not list((tmp_path / "state").rglob("*.key")), "실패하면 봉인한 암호도 지움"
+
+
+def test_install_is_deferred_during_a_live_capture(monkeypatch, capsys):
+    """VB-CABLE 과 같은 게이트: 라이브 녹화·중계 중엔 드라이버 설치를 미룸(종료 코드 3)."""
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "live_capture", lambda: "운동과건강")
+    called = []
+    monkeypatch.setattr(V, "install_veracrypt", lambda **k: called.append(1))
+    assert V.main(["--install"]) == 3
+    assert called == [] and "미룹니다" in capsys.readouterr().out
+
+
+def test_install_proceeds_when_nothing_is_live(monkeypatch):
+    monkeypatch.setattr(V, "find_tools", lambda: None)
+    monkeypatch.setattr(V, "live_capture", lambda: "")
+    called = []
+    monkeypatch.setattr(V, "install_veracrypt", lambda **k: called.append(1))
+    assert V.main(["--install"]) == 1 and called == [1]
+
+
+# ---------------------------------------------------------------------------
+#  뒷정리: SYSTEM 고아 정리 작업, 주인 없는 마운트, 짝 잃은 컨테이너·암호 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_reaper_task_is_narrow_and_tamper_proof():
+    """SYSTEM 으로 도는 것: 파일이 아닌 내장 명령, 일반 사용자는 실행만, /silent 고아만, 암호 안 남김."""
+    root = Path(__file__).resolve().parents[1]
+    ps = (root / "scripts" / "vault_reaper_task.ps1").read_text(encoding="utf-8")
+    assert "-EncodedCommand" in ps, "SYSTEM 이 사용자 쓰기 가능 폴더의 파일을 실행하지 않음"
+    assert "(A;;GRGX;;;AU)" in ps and "(A;;FA;;;SY)" in ps, "일반 사용자는 읽기·실행만"
+    assert "S-1-5-18" in ps
+    assert "/silent" in ps and "parentAlive" in ps and "-lt 20" in ps, "우리 무인 실행의 고아만"
+    reaper = ps[ps.index("$reaper = @'"):ps.index("'@", ps.index("$reaper = @'"))]
+    assert "$cl" in reaper and "$cl\"" not in reaper and "{6}" not in reaper
+    log_line = next(ln for ln in reaper.splitlines() if "killed={1}" in ln)
+    assert "CommandLine" not in log_line and "$cl" not in log_line, "명령줄(암호)을 로그에 안 남김"
+
+
+def test_reap_orphans_only_wakes_the_task_when_veracrypt_runs(monkeypatch):
+    import types as _t
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd[0])
+        out = "VeraCrypt Format.exe  11724 Console" if cmd[0] == "tasklist" and has else ""
+        return _t.SimpleNamespace(returncode=0, stdout=out)
+
+    has = False
+    assert V.reap_orphans(run=run) is False and calls == ["tasklist"]
+    has = True
+    calls.clear()
+    assert V.reap_orphans(run=run) is True and calls == ["tasklist", "schtasks"]
+
+
+def test_mounts_are_recorded_and_stale_ones_released(monkeypatch, tmp_path):
+    """실측: 마운트한 채 프로세스가 죽으면 다시 마운트가 안 됨 → 지킴이가 먼저 내림."""
+    import types as _t
+    state = tmp_path / "state"
+    v = V.Vault(tmp_path / "x.hc", V.key_path(state, "x"))
+    V._note_mount(v, "Z")
+    m = V._read_mounts(state / V.KEY_DIR)
+    assert m["x"]["letter"] == "Z" and m["x"]["pid"] == os.getpid()
+    ran = []
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    monkeypatch.setattr(V, "_is_veracrypt_letter", lambda letter: True)
+    assert V.release_stale(state, tools=t, run=lambda c, **k: ran.append(c)) == 0, "주인 살아 있으면 안 건드림"
+    monkeypatch.setattr(V, "_owner_alive", lambda rec: False)
+    n = V.release_stale(state, tools=t,
+                        run=lambda c, **k: ran.append(c) or _t.SimpleNamespace(returncode=0))
+    assert n == 1 and ran[-1][1:3] == ["/dismount", "Z"]
+    assert V._read_mounts(state / V.KEY_DIR) == {}
+    V._note_mount(v, "Y")
+    V._note_mount(v, None)
+    assert V._read_mounts(state / V.KEY_DIR) == {}, "해제하면 기록도 지움"
+
+
+def test_prune_never_deletes_lone_keys_or_unopenable_containers(tmp_path, monkeypatch):
+    """정규화(2026-12-14): 정리는 지우지 않음 — 되살리기·격리만. 키링을 못 쓰면(UNKNOWN) 아무것도 안 함."""
+    import time as _time
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    kd = state / V.KEY_DIR
+    kd.mkdir(parents=True)
+    old = _time.time() - 7200
+    lone_c = base / V.VAULT_DIR / "lonec.hc"
+    lone_c.write_bytes(b"x")
+    lone_k = kd / "lonek.key"
+    lone_k.write_bytes(b"k")
+    for f in (lone_c, lone_k):
+        os.utime(f, (old, old))
+    assert V.prune_orphans([base], state) == 0           # 키링 꺼짐(테스트 기본) = UNKNOWN
+    assert lone_c.exists() and lone_k.exists()
+
+
+def test_orphan_keys_kept_while_an_overflow_drive_is_unplugged(tmp_path):
+    import time as _time
+    state = tmp_path / "state"
+    kd = state / V.KEY_DIR
+    kd.mkdir(parents=True)
+    k = kd / "onusb.key"
+    k.write_bytes(b"k")
+    os.utime(k, (_time.time() - 7200,) * 2)
+    missing = Path("Q:/no-such-drive/sync-note-overflow") if os.name == "nt" else tmp_path / "gone" / "x"
+    if os.name != "nt":
+        import pytest
+        pytest.skip("드라이브 글자 개념은 Windows")
+    assert V.prune_orphans([missing], state) == 0 and k.exists(), "빠진 USB 에 짝이 있을 수 있음"
+
+
+
+# ---------------------------------------------------------------------------
+#  <2> 정규화 삭제 안전장치: GitHub 릴리스·태그·SHA-256 교차확인 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+class _FakeUp:
+    def __init__(self, *, release=True, draft=False, tag=True, digest=True, size=7):
+        self.release, self.draft, self.tag, self.digest, self.size = release, draft, tag, digest, size
+        self.forgot = []
+
+    def forget(self, tag):
+        self.forgot.append(tag)
+
+    def get_release(self, tag):
+        return {"id": 1, "tag_name": tag, "draft": self.draft} if self.release else None
+
+    def tag_exists(self, tag):
+        return self.tag
+
+    def find_asset(self, tag, name):
+        import hashlib
+        a = {"name": name, "size": self.size}
+        if self.digest:
+            a["digest"] = "sha256:" + hashlib.sha256(b"lecture").hexdigest()
+        return a
+
+
+@pytest.mark.parametrize("up,ok", [
+    ({}, True),
+    ({"release": False}, False),
+    ({"draft": True}, False),
+    ({"tag": False}, False),           # 초안처럼 태그 없이 에셋만
+    ({"digest": False}, False),        # 해시 없으면 크기만으로 통과시키지 않음(엄격)
+    ({"size": 8}, False),
+])
+def test_verify_on_github_needs_release_tag_and_sha(tmp_path, up, ok):
+    import hashlib
+
+    from syncnote import cli
+    f = tmp_path / "a.mkv"
+    f.write_bytes(b"lecture")
+    u = _FakeUp(**up)
+    rec = {"tag": "lecture-recordings-2026-12-14", "asset": "PC-1_a.mkv",
+           "sha256": hashlib.sha256(b"lecture").hexdigest()}
+    got, why = cli._verify_on_github(u, rec, f)
+    assert got is ok, why
+    assert u.forgot == ["lecture-recordings-2026-12-14"], "캐시가 아니라 GitHub 에 새로 물어봄"
+
+
+def test_verify_on_github_fails_closed_on_errors(tmp_path):
+    from syncnote import cli
+    f = tmp_path / "a.mkv"
+    f.write_bytes(b"x")
+
+    class Boom(_FakeUp):
+        def get_release(self, tag):
+            raise RuntimeError("401")
+
+    assert cli._verify_on_github(Boom(), {"tag": "t", "asset": "a"}, f)[0] is False
+    assert cli._verify_on_github(_FakeUp(), {}, f)[0] is False, "업로드 기록 없으면 지우지 않음"
+
+
+# ---------------------------------------------------------------------------
+#  <1> 키링 백업: 예기치 않은 종료 복구, GitHub 확인 뒤에만 지움 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+class _FakeKeyring:
+    def __init__(self):
+        self.d = {}
+
+    def get_password(self, svc, user):
+        return self.d.get((svc, user))
+
+    def set_password(self, svc, user, pw):
+        self.d[(svc, user)] = pw
+
+    def delete_password(self, svc, user):
+        self.d.pop((svc, user))
+
+
+@pytest.fixture
+def kr(monkeypatch):
+    k = _FakeKeyring()
+    monkeypatch.setattr(V, "_kr", lambda: k)
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    monkeypatch.setattr(V, "unprotect", lambda b: b[1:] if b[:1] == b"P" else (_ for _ in ()).throw(OSError("bad")))
+    return k
+
+
+def test_keyring_backup_holds_key_and_drive_and_letter(kr, tmp_path):
+    v = V.Vault(tmp_path / "D" / "sync-note-overflow" / ".v" / "n1.hc", tmp_path / "k" / "n1.key")
+    assert V.keyring_backup(v, "pw1")
+    e = V.keyring_get("n1")
+    assert e["pw"] == "pw1" and e["container"].endswith("n1.hc") and "drive" in e and "root" in e["drive"]
+    assert V.keyring_names() == ["n1"]
+    V.keyring_set_letter("n1", "Z")
+    assert V.keyring_get("n1")["letter"] == "Z"
+    V.keyring_forget("n1")
+    assert V.keyring_get("n1") is None and V.keyring_names() == []
+
+
+def test_password_falls_back_to_keyring_and_restores_the_key_file(kr, tmp_path):
+    """예기치 않은 종료로 봉인 암호 파일이 없거나 깨져도 키링 백업으로 연다."""
+    kp = tmp_path / "state" / V.KEY_DIR / "n2.key"
+    v = V.Vault(tmp_path / "n2.hc", kp)
+    V.keyring_backup(v, "pw2")
+    assert v.password() == "pw2" and kp.exists(), "없던 파일을 되살림"
+    kp.write_bytes(b"garbage")
+    assert v.password() == "pw2", "깨진 파일이어도"
+
+
+def test_pending_finds_vault_whose_key_file_was_lost(kr, tmp_path):
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n3.hc"
+    c.write_bytes(b"x")
+    state = tmp_path / "state"
+    V.keyring_backup(V.Vault(c, V.key_path(state, "n3")), "pw3")
+    got = V.pending([], state)                       # overflow_roots.json 을 잃었어도 키링으로
+    assert [p.name for p in got] == ["n3"] and V.key_path(state, "n3").exists()
+
+
+def test_prune_restores_from_keyring_instead_of_deleting(kr, tmp_path):
+    import time as _time
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n4.hc"
+    c.write_bytes(b"x")
+    os.utime(c, (_time.time() - 7200,) * 2)
+    state = tmp_path / "state"
+    V.keyring_backup(V.Vault(c, V.key_path(state, "n4")), "pw4")
+    assert V.prune_orphans([base], state) == 1, "처리 1건(되살림)"
+    assert c.exists() and V.key_path(state, "n4").exists(), "암호 파일만 없으면 지우지 말고 되살림"
+
+
+def test_destroy_keeps_keyring_unless_told(kr, tmp_path):
+    c = tmp_path / "n5.hc"
+    c.write_bytes(b"x")
+    v = V.Vault(c, tmp_path / "n5.key")
+    V.keyring_backup(v, "pw5")
+    assert V.destroy(v)
+    assert V.keyring_get("n5") is not None, "GitHub 확인 없이 지운 경우엔 백업을 남김"
+    c.write_bytes(b"x")
+    assert V.destroy(v, forget_key=True) and V.keyring_get("n5") is None
+
+
+def test_sweep_forgets_keyring_only_after_github_verification(fake, monkeypatch, kr):
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    V.keyring_backup(v, "pw")
+    (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=False)
+    assert (gone, kept) == (0, 1) and V.keyring_get(v.name) is not None, "확인 실패: 컨테이너·키링 모두 남김"
+    (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=True)
+    assert (gone, kept) == (1, 0) and V.keyring_get(v.name) is None, "확인되면 키링도 지움"
+
+
+
+# ---------------------------------------------------------------------------
+#  1단계 정규화: 세 가지 상태(있음/없음/모름), 주인 기록, 지우지 않고 격리 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_probe_keyring_tells_absent_from_unknown(monkeypatch):
+    k = _FakeKeyring()
+    monkeypatch.setattr(V, "_kr", lambda: k)
+    assert V.probe_keyring("n").state == V.ABSENT
+    k.d[(V._svc("n"), V._KR_USER)] = "{not json"
+    assert V.probe_keyring("n").state == V.UNKNOWN, "깨진 항목은 '없음'이 아님"
+    k.d[(V._svc("n"), V._KR_USER)] = json.dumps({"pw": "p"})
+    assert V.probe_keyring("n").found
+
+    class Broken(_FakeKeyring):
+        def get_password(self, svc, user):
+            raise RuntimeError("backend down")
+
+    monkeypatch.setattr(V, "_kr", lambda: Broken())
+    assert V.probe_keyring("n").state == V.UNKNOWN
+    monkeypatch.setattr(V, "_kr", lambda: None)
+    assert V.probe_keyring("n").state == V.UNKNOWN, "키링을 못 쓰면 없다고 단정하지 않음"
+
+
+def test_probe_file_and_listing(tmp_path):
+    f = tmp_path / "a.key"
+    assert V.probe_file(f).state == V.ABSENT
+    f.write_bytes(b"x")
+    assert V.probe_file(f).found
+    assert V.probe_file(tmp_path / "nodir" / "a.key").state == V.ABSENT, "드라이브가 읽히면 폴더째 없어도 확실히 없음"
+    if os.name == "nt":
+        assert V.probe_file(Path("Q:/x/a.key")).state == V.UNKNOWN, "드라이브가 없으면 모름"
+    base = tmp_path / "sync-note-overflow"
+    assert V.probe_listing(base).state == V.ABSENT
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    (base / V.VAULT_DIR / "x.hc").write_bytes(b"x")
+    assert [p.name for p in V.probe_listing(base).value] == ["x.hc"]
+    if os.name == "nt":
+        assert V.probe_listing(Path("Q:/no-drive/sync-note-overflow")).state == V.UNKNOWN
+
+
+def test_owner_file_and_is_mine(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "_machine_id", lambda: "M1")
+    monkeypatch.setattr(V, "_user_sid", lambda: "S-1")
+    c = tmp_path / "x.hc"
+    c.write_bytes(os.urandom(64) + b"rest")
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    V.write_owner(c)
+    o = V.probe_owner(c)
+    assert o.found and V.is_mine(o.value) and o.value["fp"] == V.fingerprint(c)
+    assert not V.is_mine({**o.value, "machine": "M2"}) and not V.is_mine({**o.value, "user": "S-2"})
+
+
+# 모든 조합: 암호 파일 × 키링 × 주인 — 불변식: 지우지 않음, 모름이면 손대지 않음, 남의 것은 안 건드림
+@pytest.mark.parametrize("keyfile", ["found", "absent"])
+@pytest.mark.parametrize("keyring", ["found", "absent", "unknown", "corrupt", "off"])
+@pytest.mark.parametrize("owner", ["mine", "other_pc", "other_user", "none", "corrupt"])
+def test_prune_decision_table(tmp_path, monkeypatch, keyfile, keyring, owner):
+    import time as _time
+    monkeypatch.setattr(V, "_machine_id", lambda: "M1")
+    monkeypatch.setattr(V, "_user_sid", lambda: "S-1")
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    (state / V.KEY_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n.hc"
+    c.write_bytes(os.urandom(64) + b"data")
+    kp = V.key_path(state, "n")
+    if keyfile == "found":
+        kp.write_bytes(b"Pk")
+    k = _FakeKeyring()
+    if keyring == "found":
+        k.d[(V._svc("n"), V._KR_USER)] = json.dumps({"pw": "pw"})
+    elif keyring == "corrupt":
+        k.d[(V._svc("n"), V._KR_USER)] = "{bad"
+    if keyring == "unknown":
+        class Broken(_FakeKeyring):
+            def get_password(self, svc, user):
+                raise RuntimeError("down")
+        k = Broken()
+    monkeypatch.setattr(V, "_kr", (lambda: None) if keyring == "off" else (lambda: k))
+    op = V.owner_path(c)
+    if owner == "corrupt":
+        op.write_text("{bad", encoding="utf-8")
+    elif owner != "none":
+        op.write_text(json.dumps({"machine": "M2" if owner == "other_pc" else "M1",
+                                  "user": "S-2" if owner == "other_user" else "S-1"}), encoding="utf-8")
+    old = _time.time() - 7200
+    os.utime(c, (old, old))
+    before = c.read_bytes()
+
+    V.prune_orphans([base], state)
+
+    moved = list((base / V.VAULT_DIR / V.QUARANTINE_DIR).glob("*.hc")) if (base / V.VAULT_DIR / V.QUARANTINE_DIR).exists() else []
+    alive = c if c.exists() else (moved[0] if moved else None)
+    assert alive is not None and alive.read_bytes() == before, "어떤 경우에도 컨테이너 내용은 지워지지 않음"
+    should_quarantine = keyfile == "absent" and keyring == "absent" and owner == "mine"
+    assert bool(moved) == should_quarantine
+    if keyfile == "absent" and keyring == "found":
+        assert kp.exists(), "키링으로 되살림"
+    if keyring in ("unknown", "corrupt", "off") or owner in ("other_pc", "other_user", "none", "corrupt"):
+        assert c.exists(), "모름이거나 남의 것이면 제자리"
+
+
+def test_quarantine_is_reported_as_an_incident(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from syncnote import incidents
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    c = tmp_path / ".v" / "n.hc"
+    c.parent.mkdir()
+    c.write_bytes(b"x")
+    V.owner_path(c).write_text("{}", encoding="utf-8")
+    with caplog.at_level(logging.ERROR, logger="syncnote.vault"):
+        dest = V.quarantine(c, "테스트")
+    assert dest is not None and dest.exists() and not c.exists() and V.owner_path(dest).exists()
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_QUARANTINED"]
+
+
+@windows_only
+def test_owner_file_can_be_rewritten_while_hidden(tmp_path):
+    """실측: 이미 있는 숨김 파일은 그냥 쓰기로 열면 Permission denied."""
+    c = tmp_path / "x.hc"
+    c.write_bytes(os.urandom(80))
+    V.write_owner(c)
+    assert V.is_hidden(V.owner_path(c))
+    V.write_owner(c)                                  # 두 번째(숨김 상태에서 다시 씀)
+    assert V.probe_owner(c).found and V.is_hidden(V.owner_path(c))
+
+
+# ---------------------------------------------------------------------------
+#  2단계 정규화: 이름이 아니라 지문으로 — 이름 충돌·복사본 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def _mine(monkeypatch):
+    monkeypatch.setattr(V, "_machine_id", lambda: "M1")
+    monkeypatch.setattr(V, "_user_sid", lambda: "S-1")
+    monkeypatch.setattr(V, "hide", lambda p: None)
+
+
+def test_identity_uses_owner_and_fingerprint(tmp_path, monkeypatch, kr):
+    _mine(monkeypatch)
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    assert V.identity(c) == (V.MINE, ""), "주인 기록·키링 없음(옛 것) → 열어 봄"
+    V.write_owner(c)
+    assert V.identity(c)[0] == V.MINE
+    V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
+    assert V.identity(c)[0] == V.MINE, "키링 지문과 같음"
+    other = tmp_path / "o" / "n.hc"                    # 같은 이름, 다른 내용(지문)
+    other.parent.mkdir()
+    other.write_bytes(os.urandom(64) + b"x")
+    who, why = V.identity(other)
+    assert who == V.LOOKALIKE
+    V.owner_path(other).write_text(json.dumps({"machine": "M2", "user": "S-1"}), encoding="utf-8")
+    who, why = V.identity(other)
+    assert who == V.NOT_MINE
+
+
+def test_pending_lists_every_copy_and_skips_lookalikes(tmp_path, monkeypatch, kr):
+    _mine(monkeypatch)
+    state = tmp_path / "state"
+    b1, b2, b3 = (tmp_path / d / "sync-note-overflow" for d in ("D", "E", "F"))
+    for b in (b1, b2, b3):
+        (b / V.VAULT_DIR).mkdir(parents=True)
+    body = os.urandom(64) + b"x"
+    for b in (b1, b2):                                 # 같은 컨테이너의 복사본 두 개
+        (b / V.VAULT_DIR / "n.hc").write_bytes(body)
+    (b3 / V.VAULT_DIR / "n.hc").write_bytes(os.urandom(64) + b"x")   # 이름만 같은 남
+    v = V.Vault(b1 / V.VAULT_DIR / "n.hc", V.key_path(state, "n"))
+    V.keyring_backup(v, "pw")
+    got = V.pending([b1, b2, b3], state)
+    assert sorted(str(g.container.parent.parent.parent.name) for g in got) == ["D", "E"]
+    assert V.siblings(got[0], got) == [got[1]]
+
+
+def test_keyring_locate_rejects_a_different_container_at_the_recorded_path(tmp_path, kr):
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
+    e = V.keyring_get("n")
+    assert V.keyring_locate(e) == c
+    c.write_bytes(os.urandom(64) + b"x")               # 같은 경로에 다른 컨테이너
+    assert V.keyring_locate(e) is None
+
+
+def test_sweep_keeps_the_secret_until_the_last_copy_is_verified(fake, monkeypatch, kr):
+    """복사본 둘: 첫 번째를 지워도 암호 파일·키링은 남고, 마지막을 지울 때 함께 지움."""
+    import shutil as _sh
+
+    from syncnote import storage
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    V.keyring_backup(v, "pw")
+    over2 = over.parent.parent.parent / "E" / "sync-note-overflow" / "recordings"
+    (over2.parent / V.VAULT_DIR).mkdir(parents=True)
+    copy = over2.parent / V.VAULT_DIR / v.container.name
+    _sh.copyfile(v.container, copy)
+    storage.remember_root(layout.state, over2)
+    (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=True)
+    assert (gone, kept) == (2, 0)
+    assert not v.container.exists() and not copy.exists()
+    assert not v.key_file.exists() and V.keyring_get(v.name) is None, "마지막에 함께 지움"
+
+
+def test_destroy_can_keep_the_key_file_for_a_copy(tmp_path, kr):
+    c = tmp_path / "n.hc"
+    c.write_bytes(b"x")
+    k = tmp_path / "n.key"
+    k.write_bytes(b"P")
+    V.keyring_backup(V.Vault(c, k), "pw")
+    assert V.destroy(V.Vault(c, k), keep_key_file=True)
+    assert k.exists() and V.keyring_get("n") is not None
+
+
+# ---------------------------------------------------------------------------
+#  3단계 정규화: 목록 항목 대신 자격 증명 나열, 모든 드라이브 직접 보기 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_keyring_names_enumerates_credentials_without_the_index(monkeypatch, kr):
+    monkeypatch.setattr(V, "_kr_enumerable", lambda: True)
+    monkeypatch.setattr(V, "_cred_targets", lambda prefix: [
+        "sync-note-vault/a", "sync-note-vault/b", "sync-note-vault/_index", "vault@sync-note-vault/a"])
+    assert V.keyring_names() == ["a", "b"], "사용자@서비스 사본·옛 목록 항목은 빼고"
+    kr.d[(V._svc(V._KR_INDEX), V._KR_USER)] = json.dumps(["zzz"])
+    V.keyring_backup(V.Vault(Path("x/c.hc"), Path("x/c.key")), "pw")
+    assert (V._svc(V._KR_INDEX), V._KR_USER) not in kr.d, "나열할 수 있으면 옛 목록은 지움"
+
+
+def test_keyring_names_falls_back_to_the_index_when_enumeration_fails(monkeypatch, kr):
+    V.keyring_backup(V.Vault(Path("x/c.hc"), Path("x/c.key")), "pw")
+    monkeypatch.setattr(V, "_kr_enumerable", lambda: True)
+    monkeypatch.setattr(V, "_cred_targets", lambda prefix: None)
+    assert V.keyring_names() == ["c"]
+
+
+def test_bases_include_overflow_folders_found_on_any_drive(monkeypatch, tmp_path):
+    from syncnote.paths import Layout
+    lay = Layout(tmp_path / "data")
+    found = tmp_path / "E" / "sync-note-overflow"
+    monkeypatch.setattr(V, "scan_drives", lambda names: [found] if "sync-note-overflow" in names else [])
+    assert found in V.bases(lay), "overflow_roots.json 에 없어도"
+
+
+@windows_only
+def test_scan_drives_finds_vault_folders(monkeypatch, tmp_path):
+    from syncnote import storage
+    (tmp_path / "sync-note-overflow" / V.VAULT_DIR).mkdir(parents=True)
+    (tmp_path / "other" ).mkdir()
+    monkeypatch.setattr(storage, "list_drives", lambda: [(tmp_path, 3)])
+    assert V.scan_drives({"sync-note-overflow", "other"}) == [tmp_path / "sync-note-overflow"]
+
+
+# ---------------------------------------------------------------------------
+#  4단계 정규화: TRY_BOTH, 영구/일시 실패, 연속 실패 이슈, 사라진 것 유예 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def mnt(monkeypatch, tmp_path, kr):
+    """마운트 흉내: 맞는 암호면 코드 0 + 드라이브 뿌리 폴더 생김, 아니면 코드 1(실측과 같음)."""
+    import types as _t
+    good = {"pw": "good"}
+    roots = tmp_path / "roots"
+    monkeypatch.setattr(V, "free_letter", lambda: "Z")
+    monkeypatch.setattr(V, "_mount_root", lambda letter: roots / letter)
+    monkeypatch.setattr(V, "_note_mount", lambda v, letter: None)
+
+    def run(cmd, **kw):
+        pw = cmd[cmd.index("/password") + 1]
+        if pw == good["pw"]:
+            (roots / "Z").mkdir(parents=True, exist_ok=True)
+            return _t.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return _t.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    v = V.Vault(c, tmp_path / "state" / V.KEY_DIR / "n.key")
+    tools = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    return v, run, tools, good, kr
+
+
+def test_try_both_opens_with_keyring_and_repairs_the_key_file(mnt):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "stale-wrong")
+    V.keyring_backup(v, "good")
+    V.mount(v, tools=tools, run=run)
+    assert v.letter == "Z" and v.password() == "good", "키링 쪽으로 열고 암호 파일을 고침"
+
+
+def test_try_both_repairs_a_wrong_keyring_backup(mnt):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "good")
+    V.keyring_backup(v, "old-wrong")
+    V.mount(v, tools=tools, run=run)
+    assert V.keyring_get("n")["pw"] == "good", "열린 암호 파일 쪽으로 키링을 맞춤"
+
+
+def test_all_passwords_rejected_is_permanent_only_if_the_file_is_there(mnt):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "a")
+    V.keyring_backup(v, "b")
+    with pytest.raises(V.VaultRejected):
+        V.mount(v, tools=tools, run=run)
+    v.container.unlink()
+    with pytest.raises(V.VaultUnavailable) as e:
+        V.mount(v, tools=tools, run=run)
+    assert not isinstance(e.value, V.VaultRejected), "파일이 없으면 영구 거부가 아님(코드 1 은 같음)"
+
+
+def test_failures_are_counted_and_reported_once(tmp_path, caplog):
+    import logging
+
+    from syncnote import incidents
+    with caplog.at_level(logging.ERROR, logger="syncnote.vault"):
+        for _ in range(V.STUCK_AFTER + 3):
+            V.note_failure(tmp_path, "n", "드라이브 준비 안 됨")
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_STUCK"], "한 번만"
+    V.note_success(tmp_path, "n")
+    assert "n" not in V._rstate(tmp_path).get("fail", {})
+
+
+def test_sweep_quarantines_rejected_and_counts_transient(fake, monkeypatch):
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    q = []
+    monkeypatch.setattr(V, "quarantine", lambda c, why: q.append(c) or c)
+    monkeypatch.setattr(V, "mount", lambda v, **k: (_ for _ in ()).throw(V.VaultUnavailable("잠시")))
+    _sweep(layout, monkeypatch)
+    assert q == [] and V._rstate(layout.state)["fail"][v.name]["n"] == 1
+    monkeypatch.setattr(V, "mount", lambda v, **k: (_ for _ in ()).throw(V.VaultRejected("거부")))
+    _sweep(layout, monkeypatch)
+    assert q == [v.container]
+
+
+def test_gone_container_reported_then_forgotten_after_grace(tmp_path, kr, caplog):
+    import logging
+
+    from syncnote import incidents
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "g.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    state = tmp_path / "state"
+    v = V.Vault(c, V.key_path(state, "g"))
+    V._restore_key_file(v.key_file, "pw")
+    V.keyring_backup(v, "pw")
+    assert V.reconcile_gone(state, [base]) == 0 and "g" not in V._rstate(state).get("gone", {})
+    c.unlink()                                       # 드라이브는 그대로, 컨테이너만 사라짐
+    with caplog.at_level(logging.WARNING, logger="syncnote.vault"):
+        assert V.reconcile_gone(state, [base]) == 0
+        V.reconcile_gone(state, [base])
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_GONE"] and V.keyring_get("g") is not None, "바로 지우지 않음"
+    assert V.reconcile_gone(state, [base], now=_now() + V.GONE_GRACE_S + 1) == 1
+    assert V.keyring_get("g") is None and not v.key_file.exists()
+
+
+def test_quarantined_container_is_not_gone(tmp_path, kr, monkeypatch):
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "q.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.keyring_backup(V.Vault(c, tmp_path / "q.key"), "pw")
+    V.quarantine(c, "테스트")
+    state = tmp_path / "state"
+    V.reconcile_gone(state, [base], now=_now() + V.GONE_GRACE_S * 2)
+    assert V.keyring_get("q") is not None, "격리된 것의 키링 백업은 지키기(사람이 열어 볼 수 있게)"
+
+
+def _now():
+    import time as _time
+    return _time.time()
+
+
+# ---------------------------------------------------------------------------
+#  5단계 정규화: 읽기만 하는 정리 보고서(doctor·--report) (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_report_classifies_without_side_effects(tmp_path, monkeypatch, kr):
+    import time as _time
+    from types import SimpleNamespace
+    _mine(monkeypatch)
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    vdir = base / V.VAULT_DIR
+    vdir.mkdir(parents=True)
+    (state / V.KEY_DIR).mkdir(parents=True)
+
+    def mk(name, *, key=False, keyring=False, owner="mine"):
+        c = vdir / f"{name}.hc"
+        c.write_bytes(os.urandom(64) + b"x")
+        if owner == "mine":
+            V.write_owner(c)
+        elif owner == "other":
+            V.owner_path(c).write_text(json.dumps({"machine": "M2", "user": "S-1"}), encoding="utf-8")
+        if key:
+            V._restore_key_file(V.key_path(state, name), "pw")
+        if keyring:
+            V.keyring_backup(V.Vault(c, V.key_path(state, name)), "pw")
+        return c
+
+    mk("ok", key=True, keyring=True)
+    mk("rest", keyring=True)
+    mk("lost")
+    mk("other", owner="other")
+    snapshot = sorted(p.name for p in tmp_path.rglob("*"))
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    r = V.report(SimpleNamespace(state=state))
+    verdicts = {row["name"]: row["verdict"] for row in r["rows"]}
+    assert verdicts == {"ok": "ok", "rest": "restorable", "lost": "unopenable", "other": "not_mine"}
+    assert sorted(p.name for p in tmp_path.rglob("*")) == snapshot, "보고서는 아무것도 바꾸지 않음"
+    line = V.status_line(SimpleNamespace(state=state))
+    assert "정상 1" in line and "되살릴 것 1" in line and "격리 대상" in line and "남의 것 1" in line
+    _time.sleep(0)
+
+
+def test_report_marks_unreadable_drive_unknown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    gone_drive = Path("Q:/sync-note-overflow") if os.name == "nt" else None
+    if gone_drive is None:
+        pytest.skip("드라이브 글자는 Windows")
+    monkeypatch.setattr(V, "bases", lambda layout: [gone_drive])
+    r = V.report(SimpleNamespace(state=tmp_path))
+    assert r["rows"][0]["verdict"] == V.UNKNOWN
+
+
+
+def test_unreadable_fingerprint_is_unknown_not_lookalike(tmp_path, monkeypatch, kr):
+    """실측: 마운트 중이면 VeraCrypt 가 파일을 잠가 지문을 못 읽음 — '이름만 같음'으로 보면 안 됨."""
+    _mine(monkeypatch)
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.write_owner(c)
+    V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
+
+    def locked(_c):
+        raise PermissionError(13, "locked by VeraCrypt")
+
+    monkeypatch.setattr(V, "fingerprint", locked)
+    assert V.identity(c)[0] == V.UNKNOWN

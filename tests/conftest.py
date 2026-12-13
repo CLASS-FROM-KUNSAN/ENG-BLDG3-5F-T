@@ -157,3 +157,10 @@ def _no_real_incident_reports(monkeypatch):
     """테스트의 오류 로그가 실제 GitHub 이슈로 올라가지 않게(incidents.install 을 끔).
     이슈 보고를 시험하는 테스트(test_incidents.py)는 이 변수를 지우고 가짜 전송을 씁니다."""
     monkeypatch.setenv("SYNCNOTE_NO_INCIDENTS", "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_vault_keyring(monkeypatch):
+    """암호 컨테이너 키링 백업(vault.py)이 테스트에서 실제 Windows 자격 증명 관리자에 쓰지 않게.
+    키링 동작을 시험하는 테스트는 vault._kr 를 가짜 키링으로 바꿉니다."""
+    monkeypatch.setenv("SYNCNOTE_VAULT_KEYRING", "0")
