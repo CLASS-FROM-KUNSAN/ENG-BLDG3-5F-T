@@ -67,6 +67,8 @@ RULES: tuple[Rule, ...] = (
     Rule("SYS.DISK.OVERFLOW", "warning", r"(?!)", title="C: 부족 — 녹화를 다른 드라이브(암호 컨테이너)에 씀"),
     Rule("SYS.DISK.VAULT_UNAVAILABLE", "error", r"(?!)",
          title="C: 부족인데 암호 컨테이너(VeraCrypt)를 못 써 원래 자리에 씀"),
+    Rule("SYS.DISK.VAULT_QUARANTINED", "error", r"(?!)",
+         title="암호 컨테이너를 열 방법이 없어 격리함(지우지 않음 — 사람이 확인)"),
     Rule("SYS.UNCAUGHT", "critical", r"예기치 못한 오류|처리되지 않은 예외|Unhandled exception",
          title="처리되지 않은 오류"),
     # 녹화 — 잠금·넘겨받기

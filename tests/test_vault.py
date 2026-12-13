@@ -665,7 +665,8 @@ def test_mounts_are_recorded_and_stale_ones_released(monkeypatch, tmp_path):
     assert V._read_mounts(state / V.KEY_DIR) == {}, "해제하면 기록도 지움"
 
 
-def test_prune_orphans_removes_only_old_unmatched_pairs(tmp_path):
+def test_prune_never_deletes_lone_keys_or_unopenable_containers(tmp_path, monkeypatch):
+    """정규화(2026-12-14): 정리는 지우지 않음 — 되살리기·격리만. 키링을 못 쓰면(UNKNOWN) 아무것도 안 함."""
     import time as _time
     state = tmp_path / "state"
     base = tmp_path / "D" / "sync-note-overflow"
@@ -677,17 +678,10 @@ def test_prune_orphans_removes_only_old_unmatched_pairs(tmp_path):
     lone_c.write_bytes(b"x")
     lone_k = kd / "lonek.key"
     lone_k.write_bytes(b"k")
-    pair_c = base / V.VAULT_DIR / "pair.hc"
-    pair_c.write_bytes(b"x")
-    pair_k = kd / "pair.key"
-    pair_k.write_bytes(b"k")
-    fresh_k = kd / "fresh.key"
-    fresh_k.write_bytes(b"k")                  # 만드는 중(암호 먼저) — 건드리면 안 됨
-    for f in (lone_c, lone_k, pair_c, pair_k):
+    for f in (lone_c, lone_k):
         os.utime(f, (old, old))
-    assert V.prune_orphans([base], state) == 2
-    assert not lone_c.exists() and not lone_k.exists()
-    assert pair_c.exists() and pair_k.exists() and fresh_k.exists()
+    assert V.prune_orphans([base], state) == 0           # 키링 꺼짐(테스트 기본) = UNKNOWN
+    assert lone_c.exists() and lone_k.exists()
 
 
 def test_orphan_keys_kept_while_an_overflow_drive_is_unplugged(tmp_path):
@@ -836,7 +830,7 @@ def test_prune_restores_from_keyring_instead_of_deleting(kr, tmp_path):
     os.utime(c, (_time.time() - 7200,) * 2)
     state = tmp_path / "state"
     V.keyring_backup(V.Vault(c, V.key_path(state, "n4")), "pw4")
-    assert V.prune_orphans([base], state) == 0
+    assert V.prune_orphans([base], state) == 1, "처리 1건(되살림)"
     assert c.exists() and V.key_path(state, "n4").exists(), "암호 파일만 없으면 지우지 말고 되살림"
 
 
@@ -859,3 +853,136 @@ def test_sweep_forgets_keyring_only_after_github_verification(fake, monkeypatch,
     assert (gone, kept) == (0, 1) and V.keyring_get(v.name) is not None, "확인 실패: 컨테이너·키링 모두 남김"
     (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=True)
     assert (gone, kept) == (1, 0) and V.keyring_get(v.name) is None, "확인되면 키링도 지움"
+
+
+
+# ---------------------------------------------------------------------------
+#  1단계 정규화: 세 가지 상태(있음/없음/모름), 주인 기록, 지우지 않고 격리 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_probe_keyring_tells_absent_from_unknown(monkeypatch):
+    k = _FakeKeyring()
+    monkeypatch.setattr(V, "_kr", lambda: k)
+    assert V.probe_keyring("n").state == V.ABSENT
+    k.d[(V._svc("n"), V._KR_USER)] = "{not json"
+    assert V.probe_keyring("n").state == V.UNKNOWN, "깨진 항목은 '없음'이 아님"
+    k.d[(V._svc("n"), V._KR_USER)] = json.dumps({"pw": "p"})
+    assert V.probe_keyring("n").found
+
+    class Broken(_FakeKeyring):
+        def get_password(self, svc, user):
+            raise RuntimeError("backend down")
+
+    monkeypatch.setattr(V, "_kr", lambda: Broken())
+    assert V.probe_keyring("n").state == V.UNKNOWN
+    monkeypatch.setattr(V, "_kr", lambda: None)
+    assert V.probe_keyring("n").state == V.UNKNOWN, "키링을 못 쓰면 없다고 단정하지 않음"
+
+
+def test_probe_file_and_listing(tmp_path):
+    f = tmp_path / "a.key"
+    assert V.probe_file(f).state == V.ABSENT
+    f.write_bytes(b"x")
+    assert V.probe_file(f).found
+    assert V.probe_file(tmp_path / "nodir" / "a.key").state == V.ABSENT, "드라이브가 읽히면 폴더째 없어도 확실히 없음"
+    if os.name == "nt":
+        assert V.probe_file(Path("Q:/x/a.key")).state == V.UNKNOWN, "드라이브가 없으면 모름"
+    base = tmp_path / "sync-note-overflow"
+    assert V.probe_listing(base).state == V.ABSENT
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    (base / V.VAULT_DIR / "x.hc").write_bytes(b"x")
+    assert [p.name for p in V.probe_listing(base).value] == ["x.hc"]
+    if os.name == "nt":
+        assert V.probe_listing(Path("Q:/no-drive/sync-note-overflow")).state == V.UNKNOWN
+
+
+def test_owner_file_and_is_mine(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "_machine_id", lambda: "M1")
+    monkeypatch.setattr(V, "_user_sid", lambda: "S-1")
+    c = tmp_path / "x.hc"
+    c.write_bytes(os.urandom(64) + b"rest")
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    V.write_owner(c)
+    o = V.probe_owner(c)
+    assert o.found and V.is_mine(o.value) and o.value["fp"] == V.fingerprint(c)
+    assert not V.is_mine({**o.value, "machine": "M2"}) and not V.is_mine({**o.value, "user": "S-2"})
+
+
+# 모든 조합: 암호 파일 × 키링 × 주인 — 불변식: 지우지 않음, 모름이면 손대지 않음, 남의 것은 안 건드림
+@pytest.mark.parametrize("keyfile", ["found", "absent"])
+@pytest.mark.parametrize("keyring", ["found", "absent", "unknown", "corrupt", "off"])
+@pytest.mark.parametrize("owner", ["mine", "other_pc", "other_user", "none", "corrupt"])
+def test_prune_decision_table(tmp_path, monkeypatch, keyfile, keyring, owner):
+    import time as _time
+    monkeypatch.setattr(V, "_machine_id", lambda: "M1")
+    monkeypatch.setattr(V, "_user_sid", lambda: "S-1")
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    (state / V.KEY_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n.hc"
+    c.write_bytes(os.urandom(64) + b"data")
+    kp = V.key_path(state, "n")
+    if keyfile == "found":
+        kp.write_bytes(b"Pk")
+    k = _FakeKeyring()
+    if keyring == "found":
+        k.d[(V._svc("n"), V._KR_USER)] = json.dumps({"pw": "pw"})
+    elif keyring == "corrupt":
+        k.d[(V._svc("n"), V._KR_USER)] = "{bad"
+    if keyring == "unknown":
+        class Broken(_FakeKeyring):
+            def get_password(self, svc, user):
+                raise RuntimeError("down")
+        k = Broken()
+    monkeypatch.setattr(V, "_kr", (lambda: None) if keyring == "off" else (lambda: k))
+    op = V.owner_path(c)
+    if owner == "corrupt":
+        op.write_text("{bad", encoding="utf-8")
+    elif owner != "none":
+        op.write_text(json.dumps({"machine": "M2" if owner == "other_pc" else "M1",
+                                  "user": "S-2" if owner == "other_user" else "S-1"}), encoding="utf-8")
+    old = _time.time() - 7200
+    os.utime(c, (old, old))
+    before = c.read_bytes()
+
+    V.prune_orphans([base], state)
+
+    moved = list((base / V.VAULT_DIR / V.QUARANTINE_DIR).glob("*.hc")) if (base / V.VAULT_DIR / V.QUARANTINE_DIR).exists() else []
+    alive = c if c.exists() else (moved[0] if moved else None)
+    assert alive is not None and alive.read_bytes() == before, "어떤 경우에도 컨테이너 내용은 지워지지 않음"
+    should_quarantine = keyfile == "absent" and keyring == "absent" and owner == "mine"
+    assert bool(moved) == should_quarantine
+    if keyfile == "absent" and keyring == "found":
+        assert kp.exists(), "키링으로 되살림"
+    if keyring in ("unknown", "corrupt", "off") or owner in ("other_pc", "other_user", "none", "corrupt"):
+        assert c.exists(), "모름이거나 남의 것이면 제자리"
+
+
+def test_quarantine_is_reported_as_an_incident(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from syncnote import incidents
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    c = tmp_path / ".v" / "n.hc"
+    c.parent.mkdir()
+    c.write_bytes(b"x")
+    V.owner_path(c).write_text("{}", encoding="utf-8")
+    with caplog.at_level(logging.ERROR, logger="syncnote.vault"):
+        dest = V.quarantine(c, "테스트")
+    assert dest is not None and dest.exists() and not c.exists() and V.owner_path(dest).exists()
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_QUARANTINED"]
+
+
+@windows_only
+def test_owner_file_can_be_rewritten_while_hidden(tmp_path):
+    """실측: 이미 있는 숨김 파일은 그냥 쓰기로 열면 Permission denied."""
+    c = tmp_path / "x.hc"
+    c.write_bytes(os.urandom(80))
+    V.write_owner(c)
+    assert V.is_hidden(V.owner_path(c))
+    V.write_owner(c)                                  # 두 번째(숨김 상태에서 다시 씀)
+    assert V.probe_owner(c).found and V.is_hidden(V.owner_path(c))
