@@ -1030,20 +1030,36 @@ def keyring_forget(name: str) -> None:
 
 
 def keyring_locate(e: dict) -> Path | None:
-    """키링 항목의 컨테이너가 지금 어디 있나: 적힌 경로 → 같은 일련번호 드라이브 → 아무 드라이브."""
+    """키링 항목의 컨테이너가 지금 어디 있나: 적힌 경로 → 같은 일련번호 드라이브 → 다른 드라이브.
+    적힌 경로가 아닌 후보는 지문이 키링과 같을 때만(같은 상대 경로의 남의 컨테이너를 잡지 않게).
+    지문이 없는 옛 항목은 적힌 경로·같은 일련번호 드라이브까지만."""
+    want = str(e.get("fp") or "")
+
+    def same(cand: Path) -> bool:
+        try:
+            return bool(want) and fingerprint(cand) == want
+        except OSError:
+            return False
+
     c = Path(str(e.get("container") or ""))
-    if str(c) and c.exists():
-        return c
+    try:
+        if str(c) and c.exists() and (not want or same(c)):
+            return c
+    except OSError:
+        pass
     rel = str(e.get("rel") or "")
     if not rel or not _is_windows():
         return None
     serial = int((e.get("drive") or {}).get("serial") or 0)
     roots = [Path(f"{d}:\\") for d in "DEFGHIJKLMNOPQRSTUVWXYZC" if Path(f"{d}:\\").exists()]
-    if serial:
-        roots.sort(key=lambda r: _volume_info(r).get("serial") != serial)
     for r in roots:
         cand = r / rel
-        if cand.exists():
+        try:
+            if not cand.exists():
+                continue
+        except OSError:
+            continue
+        if same(cand) or (not want and serial and _volume_info(r).get("serial") == serial):
             return cand
     return None
 
@@ -1099,7 +1115,7 @@ def dismount(v: Vault, *, tools: Tools | None = None, run=_run) -> bool:
     return False
 
 
-def destroy(v: Vault, *, forget_key: bool = False, **kw) -> bool:
+def destroy(v: Vault, *, forget_key: bool = False, keep_key_file: bool = False, **kw) -> bool:
     """해제하고 컨테이너와 봉인한 암호 파일을 지웁니다(사용자 결정: 업로드·전사가 끝나면).
 
     forget_key: 키링 백업도 지움. 부르는 쪽이 'GitHub 릴리스·태그에 올라간 것을 확인했다'
@@ -1109,7 +1125,8 @@ def destroy(v: Vault, *, forget_key: bool = False, **kw) -> bool:
         return False
     try:
         v.container.unlink(missing_ok=True)
-        v.key_file.unlink(missing_ok=True)
+        if not keep_key_file:                         # 복사본이 남았으면 암호를 남김(siblings)
+            v.key_file.unlink(missing_ok=True)
         owner_path(v.container).unlink(missing_ok=True)
     except OSError as exc:
         log.error("암호 컨테이너를 지우지 못했습니다(%s): %s", v.name, exc)
@@ -1131,28 +1148,67 @@ def _backfill(v: Vault) -> None:
         log.debug("백필 생략(%s): %s", v.name, exc)
 
 
-def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
-    """아직 지워지지 않은 컨테이너(올릴 것이 남았을 수 있음).
+def identity(c: Path) -> tuple[bool, str]:
+    """이 컨테이너가 '내 그 이름의 것'인가(2단계 정규화: 이름이 아니라 지문으로).
 
-    암호 파일이 없어도 키링 백업이 있으면 포함하고 파일을 되살립니다(예기치 않은 종료 복구)."""
-    out = []
-    seen: set[str] = set()
+    이름이 같아도 다른 PC·사용자의 것, 또는 키링에 적힌 지문과 다른 것이면 내 암호를 시도하지
+    않습니다(틀린 암호로 영원히 실패하며 막힘 방지). 주인 기록이 없으면(이 기능 전) 암호를 쥐고
+    있을 때만 내 것. 확인할 수 없으면(UNKNOWN) 일단 시도 — 열기는 파괴적이지 않음."""
+    ow = probe_owner(c)
+    if ow.found and not is_mine(ow.value):
+        return False, "다른 PC·사용자의 컨테이너(주인 기록)"
+    kr = probe_keyring(c.stem)
+    want = str(kr.value.get("fp") or "") if kr.found else ""
+    if not want and ow.found:
+        want = str(ow.value.get("fp") or "")
+    if want:
+        try:
+            if fingerprint(c) != want:
+                return False, "이름은 같지만 지문이 다른 컨테이너"
+        except OSError as exc:
+            return False, f"지문을 읽을 수 없음: {exc}"
+    return True, ""
+
+
+def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
+    """아직 지워지지 않은 내 컨테이너들 — 위치마다 하나씩(같은 것의 복사본도 각각).
+
+    암호 파일이 없어도 키링 백업이 있으면 포함하고 파일을 되살립니다(예기치 않은 종료 복구).
+    이름이 같아도 지문·주인이 다르면 빼고 알림(identity)."""
+    out: list[Vault] = []
+    seen_paths: set[str] = set()
     for base in list(overflow_bases) + keyring_bases():
-        for c in sorted((Path(base) / VAULT_DIR).glob(f"*{SUFFIX}")):
-            if c.stem in seen:
+        lst = probe_listing(base)
+        if not lst.found:
+            continue
+        for c in lst.value:
+            key = os.path.normcase(str(c))
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            ok, why = identity(c)
+            if not ok:
+                log.info("암호 컨테이너를 건너뜁니다(%s): %s", why, c)
                 continue
             kp = key_path(state_dir, c.stem)
-            if not kp.exists():
-                e = keyring_get(c.stem)
-                if e and e.get("pw"):
-                    _restore_key_file(kp, str(e["pw"]))
+            if probe_file(kp).absent:
+                kr = probe_keyring(c.stem)
+                if kr.found:
+                    _restore_key_file(kp, str(kr.value["pw"]))
                     log.warning("암호 파일이 없어 키링 백업으로 되살렸습니다: %s", c.stem)
             if kp.exists():
-                seen.add(c.stem)
                 v = Vault(c, kp)
                 _backfill(v)
                 out.append(v)
     return out
+
+
+def siblings(v: Vault, vaults: list[Vault]) -> list[Vault]:
+    """같은 이름(=같은 암호)을 쓰는 다른 위치의 컨테이너(복사본). 마지막 하나를 지울 때까지
+    암호 파일·키링 백업을 남겨야 합니다 — 먼저 지우면 남은 복사본이 열 방법을 잃음."""
+    me = os.path.normcase(str(v.container))
+    return [o for o in vaults if o.name == v.name and os.path.normcase(str(o.container)) != me
+            and o.container.exists()]
 
 
 def metadata(v: Vault) -> dict:
