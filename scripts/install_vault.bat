@@ -11,9 +11,12 @@ if not errorlevel 1 exit /b
 REM Install VeraCrypt, used for encrypted containers when recordings overflow to
 REM another drive (src/syncnote/vault.py). Separate from recording on purpose, so
 REM recording never triggers an install. Downloads the official signed MSI and
-REM installs it silently; elevates via UAC if this window is not admin. Does nothing
+REM opens its real setup wizard and clicks through it via UI Automation; elevates via UAC if this window is not admin. Does nothing
 REM if VeraCrypt is already present. Run this once per classroom PC during setup.
 call "%~dp0_common.bat"
-"%PY%" -m syncnote.vault --install
+REM VeraCrypt install step for scripts a person runs (no-op once installed).
+call "%~dp0_vault_step.bat"
+REM The step above did the install; this only prints the result.
+"%PY%" -m syncnote.vault
 echo.
 pause

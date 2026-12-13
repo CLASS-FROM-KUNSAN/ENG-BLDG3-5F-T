@@ -79,6 +79,8 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `_find_python.sh` | macOS·Linux 판. `SYNCNOTE_PYTHON` → `python3` → `python` → `py`. |
 | `_no_python.bat` | 파이썬을 어디서도 못 찾았을 때 `%PY%` 가 가리키는 안내. |
 | `_say.bat` | `msg\<이름>.txt` 를 화면에 보여 줌(규칙 1). |
+| `_vault_step.bat` | **VeraCrypt 설치 단계.** 사람이 실행하는 모든 `.bat` 이 `_common.bat` 바로 뒤에 `call` 합니다(`setup.bat` 은 가상환경을 만든 뒤, `doctor.bat --json` 은 제외). 이미 설치돼 있으면 즉시 끝. 없으면 `python -m syncnote.vault --install` → 실제 설치 마법사 창을 띄워 `vault_wizard_install.ps1` 이 UI Automation 으로 진행(`/qn` 안 씀, UAC 승인 1회). 실패해도 부른 스크립트는 계속. 한 콘솔에서 한 번만(`SN_VAULT_TRIED`), `SN_VAULT_SKIP=1` 이면 끔. 작업 스케줄러 스크립트에는 넣지 않습니다(UAC 에 답할 사람이 없음) — `tests/test_scripts.py` 가 지킴. |
+| `vault_reaper_task.ps1` | VeraCrypt 가 `/silent` 여도 오류 대화상자를 띄우고 멈추는데, 부모가 죽으면 VeraCrypt 메모리 보호 때문에 같은 사용자도 못 죽임(실측 Access is denied). 그래서 **SYSTEM** 작업 `\Sync Note\VaultReaper` 를 등록(관리자, VeraCrypt 설치 직후 또는 `_vault_step.bat`). 실행 내용은 파일이 아닌 작업 안 내장 명령(사용자가 레포를 고쳐 SYSTEM 으로 실행 못 하게), 일반 사용자는 **실행만**(지킴이가 필요할 때 깨움), 10분마다·부팅 때도. `/silent` 로 우리가 띄웠고 부모가 죽었거나 20분 넘은 `VeraCrypt*.exe` 만 죽임. 기록 `%ProgramData%\sync-noteault_reaper.log`(명령줄=암호는 안 남김). |
 | `hidden.vbs` | 작업 스케줄러가 `.bat` 을 창 없이 띄울 때 씀. |
 
 ## 사람이 실행하는 것
@@ -98,6 +100,8 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `install_ffmpeg.bat` | ffmpeg 설치(setup 이 부름). 찾기 → 가져온 zip → pip → winget → 릴리스 목록(롤백) → 다운로드 폴더 zip, 파이썬이 없으면 winget → PowerShell zip. |
 | `audio_check.bat` | 소리 입출력 단계별 점검: 무음 → 마이크에 말하기 → 증폭해서 들어 보기 → 톤 → 잡음 → 요약. 마이크 소리가 실제로 들어오는 장치를 찾습니다(docs/TROUBLESHOOTING.md). |
 | `release.bat` | `vX.Y.Z` 태그를 만들어 푸시(GitHub Actions 가 릴리스). 이미 있는 태그·형식이 틀린 태그는 거부. |
+| `vault_test_make.bat` | **테스트 전용.** 남을 수 있는 암호 컨테이너(잠금 저장소) 상황을 일부러 만듦: 정상·주인 없는 마운트·암호 없는 컨테이너·컨테이너 없는 암호, `--dialog D:` 면 오류 대화상자에 멈춘 고아 VeraCrypt(그 드라이브가 2GB 덜 비었을 때). 운영과 분리(`<드라이브>\sync-note-vtest`, `<state>ault_test`). |
+| `vault_test_clean.bat` | **테스트 전용.** 먼저 운영과 같은 정리 함수(고아 VeraCrypt → SYSTEM 작업, 주인 없는 마운트 해제, 짝 잃은 컨테이너·암호)를 돌려 보고(이것이 테스트), 남은 테스트 흔적 목록을 보여 준 뒤 Y 면 지움. 운영 컨테이너(`sync-note-overflow`)·운영 암호는 건드리지 않음. |
 
 ## 작업 스케줄러가 실행하는 것 (`register_tasks.ps1` 이 등록)
 
