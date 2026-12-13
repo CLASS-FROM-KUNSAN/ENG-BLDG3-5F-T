@@ -12,6 +12,7 @@ make: 실제 운영에서 남을 수 있는 '잠금 저장소' 상황을 일부�
     lonec      내 것인데 암호 파일·키링 백업이 모두 없는 컨테이너(1시간 전으로) — 격리 대상(지우지 않음)
     other      다른 PC 의 컨테이너(주인 기록만 다름, 이 PC 에 암호 없음) — 절대 건드리면 안 됨
     krlost     암호 파일만 없고 키링 백업은 있는 컨테이너 — 키링으로 되살릴 대상
+    hdrbad     주 헤더가 깨진 컨테이너(암호는 그대로) — 보통 마운트가 백업 헤더로 열어야 함
     lonek      컨테이너가 없는 암호(1시간 전으로) — 지우지 않음(빠진 드라이브에 있을 수 있음)
     dialog     (--dialog, 드라이브가 2GB 보다 덜 비어 있을 때만) 오류 대화상자에 멈춘 고아
                VeraCrypt — 같은 사용자는 못 죽임, SYSTEM 작업(VaultReaper) 대상
@@ -115,6 +116,12 @@ def make(drive: str | None, dialog: str | None) -> int:
     r.key_file.unlink()
     os.utime(r.container, (old, old))
     made["items"]["krlost"] = f"{r.name} (암호 파일 없음, 키링 있음)"
+
+    h = V.create(base, st, PREFIX + "hdrbad")
+    with h.container.open("r+b") as f:             # salt(앞 64바이트) 뒤 암호화된 주 헤더 일부를 망가뜨림
+        f.seek(100)
+        f.write(bytes(200))
+    made["items"]["hdrbad"] = f"{h.name} (주 헤더 손상 — 백업 헤더로 열려야 함)"
 
     k = V.key_path(st, PREFIX + "lonek")
     k.parent.mkdir(parents=True, exist_ok=True)
