@@ -8,5 +8,8 @@ call "%~dp0_common.bat"
 call "%~dp0_say.bat" rn_start
 echo.
 "%PY%" -m syncnote record start %*
+REM VeraCrypt install step AFTER the session ends: never delays the start
+REM or overlaps a live capture (stream-only has no lock file to gate on).
+call "%~dp0_vault_step.bat"
 echo.
 pause

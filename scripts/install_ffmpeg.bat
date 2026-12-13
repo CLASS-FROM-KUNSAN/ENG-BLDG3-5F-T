@@ -18,6 +18,8 @@ REM  winget changes PATH, but not in this window, so the result is checked by
 REM  the file winget created (syncnote looks there too; no new window needed).
 REM =====================================================================
 call "%~dp0_common.bat"
+REM VeraCrypt install step for scripts a person runs (no-op once installed).
+call "%~dp0_vault_step.bat"
 set "URL=https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 set "ZIP=%TEMP%\ffmpeg-syncnote.zip"
 set "DEST=%REPO%\tools"
