@@ -279,7 +279,11 @@ def test_real_veracrypt_create_mount_write_hide_destroy(tmp_path):
         f.parent.mkdir(parents=True)
         f.write_text("lecture", encoding="utf-8")
         assert f.read_text(encoding="utf-8") == "lecture"
+        # 마운트 중에는 VeraCrypt 가 컨테이너 파일을 독점하므로(실기: PermissionError) 내린 뒤에 본다.
+        assert V.dismount(v)
         assert b"lecture" not in v.container.read_bytes(), "컨테이너 안은 암호화돼 있어야"
+        V.mount(v)       # 다시 열어도 내용이 그대로인지
+        assert f.read_text(encoding="utf-8") == "lecture"
     finally:
         assert V.destroy(v)
     assert not v.container.exists() and not v.key_file.exists()

@@ -79,6 +79,7 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `_find_python.sh` | macOS·Linux 판. `SYNCNOTE_PYTHON` → `python3` → `python` → `py`. |
 | `_no_python.bat` | 파이썬을 어디서도 못 찾았을 때 `%PY%` 가 가리키는 안내. |
 | `_say.bat` | `msg\<이름>.txt` 를 화면에 보여 줌(규칙 1). |
+| `_vault_step.bat` | **VeraCrypt 설치 단계.** 사람이 실행하는 모든 `.bat` 이 `_common.bat` 바로 뒤에 `call` 합니다(`setup.bat` 은 가상환경을 만든 뒤, `doctor.bat --json` 은 제외). 이미 설치돼 있으면 즉시 끝. 없으면 `python -m syncnote.vault --install` → 실제 설치 마법사 창을 띄워 `vault_wizard_install.ps1` 이 UI Automation 으로 진행(`/qn` 안 씀, UAC 승인 1회). 실패해도 부른 스크립트는 계속. 한 콘솔에서 한 번만(`SN_VAULT_TRIED`), `SN_VAULT_SKIP=1` 이면 끔. 작업 스케줄러 스크립트에는 넣지 않습니다(UAC 에 답할 사람이 없음) — `tests/test_scripts.py` 가 지킴. |
 | `hidden.vbs` | 작업 스케줄러가 `.bat` 을 창 없이 띄울 때 씀. |
 
 ## 사람이 실행하는 것
