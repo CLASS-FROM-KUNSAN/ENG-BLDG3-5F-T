@@ -69,6 +69,12 @@ RULES: tuple[Rule, ...] = (
          title="C: 부족인데 암호 컨테이너(VeraCrypt)를 못 써 원래 자리에 씀"),
     Rule("SYS.DISK.VAULT_QUARANTINED", "error", r"(?!)",
          title="암호 컨테이너를 열 방법이 없어 격리함(지우지 않음 — 사람이 확인)"),
+    Rule("SYS.DISK.VAULT_STUCK", "error", r"(?!)",
+         title="암호 컨테이너를 오래 연속으로 못 엶(지우지 않음 — 사람이 확인)"),
+    Rule("SYS.DISK.VAULT_GONE", "warning", r"(?!)",
+         title="키링 백업은 있는데 암호 컨테이너가 사라짐(유예 뒤 백업 정리)"),
+    Rule("SYS.DISK.VAULT_LOOKALIKE", "warning", r"(?!)",
+         title="이름은 같지만 지문이 다른 암호 컨테이너를 건너뜀"),
     Rule("SYS.UNCAUGHT", "critical", r"예기치 못한 오류|처리되지 않은 예외|Unhandled exception",
          title="처리되지 않은 오류"),
     # 녹화 — 잠금·넘겨받기
