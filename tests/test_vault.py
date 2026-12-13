@@ -1071,3 +1071,41 @@ def test_destroy_can_keep_the_key_file_for_a_copy(tmp_path, kr):
     V.keyring_backup(V.Vault(c, k), "pw")
     assert V.destroy(V.Vault(c, k), keep_key_file=True)
     assert k.exists() and V.keyring_get("n") is not None
+
+
+# ---------------------------------------------------------------------------
+#  3단계 정규화: 목록 항목 대신 자격 증명 나열, 모든 드라이브 직접 보기 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_keyring_names_enumerates_credentials_without_the_index(monkeypatch, kr):
+    monkeypatch.setattr(V, "_kr_enumerable", lambda: True)
+    monkeypatch.setattr(V, "_cred_targets", lambda prefix: [
+        "sync-note-vault/a", "sync-note-vault/b", "sync-note-vault/_index", "vault@sync-note-vault/a"])
+    assert V.keyring_names() == ["a", "b"], "사용자@서비스 사본·옛 목록 항목은 빼고"
+    kr.d[(V._svc(V._KR_INDEX), V._KR_USER)] = json.dumps(["zzz"])
+    V.keyring_backup(V.Vault(Path("x/c.hc"), Path("x/c.key")), "pw")
+    assert (V._svc(V._KR_INDEX), V._KR_USER) not in kr.d, "나열할 수 있으면 옛 목록은 지움"
+
+
+def test_keyring_names_falls_back_to_the_index_when_enumeration_fails(monkeypatch, kr):
+    V.keyring_backup(V.Vault(Path("x/c.hc"), Path("x/c.key")), "pw")
+    monkeypatch.setattr(V, "_kr_enumerable", lambda: True)
+    monkeypatch.setattr(V, "_cred_targets", lambda prefix: None)
+    assert V.keyring_names() == ["c"]
+
+
+def test_bases_include_overflow_folders_found_on_any_drive(monkeypatch, tmp_path):
+    from syncnote.paths import Layout
+    lay = Layout(tmp_path / "data")
+    found = tmp_path / "E" / "sync-note-overflow"
+    monkeypatch.setattr(V, "scan_drives", lambda names: [found] if "sync-note-overflow" in names else [])
+    assert found in V.bases(lay), "overflow_roots.json 에 없어도"
+
+
+@windows_only
+def test_scan_drives_finds_vault_folders(monkeypatch, tmp_path):
+    from syncnote import storage
+    (tmp_path / "sync-note-overflow" / V.VAULT_DIR).mkdir(parents=True)
+    (tmp_path / "other" ).mkdir()
+    monkeypatch.setattr(storage, "list_drives", lambda: [(tmp_path, 3)])
+    assert V.scan_drives({"sync-note-overflow", "other"}) == [tmp_path / "sync-note-overflow"]
