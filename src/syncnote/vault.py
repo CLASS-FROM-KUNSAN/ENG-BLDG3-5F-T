@@ -1381,15 +1381,19 @@ def _backfill(v: Vault) -> None:
         log.debug("백필 생략(%s): %s", v.name, exc)
 
 
-def identity(c: Path) -> tuple[bool, str]:
-    """이 컨테이너가 '내 그 이름의 것'인가(2단계 정규화: 이름이 아니라 지문으로).
+MINE, NOT_MINE, LOOKALIKE = "mine", "not_mine", "lookalike"
 
-    이름이 같아도 다른 PC·사용자의 것, 또는 키링에 적힌 지문과 다른 것이면 내 암호를 시도하지
-    않습니다(틀린 암호로 영원히 실패하며 막힘 방지). 주인 기록이 없으면(이 기능 전) 암호를 쥐고
-    있을 때만 내 것. 확인할 수 없으면(UNKNOWN) 일단 시도 — 열기는 파괴적이지 않음."""
+
+def identity(c: Path) -> tuple[str, str]:
+    """이 컨테이너가 '내 그 이름의 것'인가(2단계 정규화: 이름이 아니라 지문으로). (판정, 이유).
+
+      MINE       내 것(또는 주인 기록·지문 기록이 없는 옛 것 — 열어 봄, 열기는 파괴적이지 않음)
+      NOT_MINE   주인 기록이 다른 PC·사용자
+      LOOKALIKE  이름은 같지만 키링·주인 기록의 지문과 내용이 다름
+      UNKNOWN    지문을 읽을 수 없음 — 예: 마운트돼 있어 VeraCrypt 가 파일을 잠금(실측). '다름'이 아님."""
     ow = probe_owner(c)
     if ow.found and not is_mine(ow.value):
-        return False, "다른 PC·사용자의 컨테이너(주인 기록)"
+        return NOT_MINE, "다른 PC·사용자의 컨테이너(주인 기록)"
     kr = probe_keyring(c.stem)
     want = str(kr.value.get("fp") or "") if kr.found else ""
     if not want and ow.found:
@@ -1397,10 +1401,10 @@ def identity(c: Path) -> tuple[bool, str]:
     if want:
         try:
             if fingerprint(c) != want:
-                return False, "이름은 같지만 지문이 다른 컨테이너"
+                return LOOKALIKE, "이름은 같지만 지문이 다른 컨테이너"
         except OSError as exc:
-            return False, f"지문을 읽을 수 없음: {exc}"
-    return True, ""
+            return UNKNOWN, f"지문을 읽을 수 없음(마운트 중?): {exc}"
+    return MINE, ""
 
 
 def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
@@ -1419,14 +1423,14 @@ def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
             if key in seen_paths:
                 continue
             seen_paths.add(key)
-            ok, why = identity(c)
-            if not ok:
-                if "지문" in why:                    # 이름은 내 것인데 내용이 다름 — 사람이 볼 일
-                    note_once(state_dir, f"lookalike:{os.path.normcase(str(c))}",
-                              "이름은 같지만 지문이 다른 컨테이너를 건너뜁니다: %s", c,
-                              incident="SYS.DISK.VAULT_LOOKALIKE")
-                else:
-                    log.debug("암호 컨테이너를 건너뜁니다(%s): %s", why, c)
+            who, why = identity(c)
+            if who == LOOKALIKE:                    # 이름은 내 것인데 내용이 다름 — 사람이 볼 일
+                note_once(state_dir, f"lookalike:{os.path.normcase(str(c))}",
+                          "이름은 같지만 지문이 다른 컨테이너를 건너뜁니다: %s", c,
+                          incident="SYS.DISK.VAULT_LOOKALIKE")
+                continue
+            if who != MINE:                         # 남의 것, 또는 지금은 확인 못 함(다음 정리 때)
+                log.debug("암호 컨테이너를 건너뜁니다(%s): %s", why, c)
                 continue
             kp = key_path(state_dir, c.stem)
             if probe_file(kp).absent:
@@ -1525,15 +1529,99 @@ def open_by_name(layout, name: str, **kw) -> Vault | None:
         return None
 
 
+def report(layout) -> dict:
+    """정리 상태 보고서(5단계 정규화) — **읽기만**(되살리기·백필·격리·이슈 없음). doctor·--report 용.
+
+    컨테이너마다 세 가지 상태로 본 증거와 지킴이가 내릴 판단(verdict):
+      ok          내 것, 암호 파일 있음
+      restorable  암호 파일 없음 + 키링 있음 → 다음 정리 때 되살림
+      unopenable  내 것인데 암호 파일·키링 모두 확실히 없음 → 격리 대상
+      not_mine    다른 PC·사용자의 것, 또는 주인 기록·암호 모두 없음 → 건드리지 않음
+      lookalike   이름은 같지만 지문이 다름 → 건드리지 않음
+      unknown     하나라도 확인 못 함 → 아무것도 안 함
+    stuck 은 연속 실패 수(4단계)."""
+    st = Path(layout.state)
+    kd = st / KEY_DIR
+    mounted = _read_mounts(kd)
+    fails = _rstate(st).get("fail", {})
+    gone_rec = _rstate(st).get("gone", {})
+    rows: list[dict] = []
+    quarantined = 0
+    seen: set[str] = set()
+    try:
+        bs = bases(layout)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"드라이브를 볼 수 없음: {exc}", "rows": [], "counts": {}}
+    for b in bs:
+        q = Path(b) / VAULT_DIR / QUARANTINE_DIR
+        try:
+            quarantined += len(list(q.glob(f"*{SUFFIX}"))) if q.is_dir() else 0
+        except OSError:
+            pass
+        lst = probe_listing(b)
+        if not lst.found:
+            if lst.state == UNKNOWN:
+                rows.append({"path": str(b), "verdict": UNKNOWN, "why": lst.error})
+            continue
+        for c in lst.value:
+            k = os.path.normcase(str(c))
+            if k in seen:
+                continue
+            seen.add(k)
+            ow, kf, kr = probe_owner(c), probe_file(key_path(st, c.stem)), probe_keyring(c.stem)
+            who, why = identity(c)
+            if ow.found:
+                owner = "mine" if is_mine(ow.value) else "other"
+            else:
+                owner = "none" if ow.absent else UNKNOWN
+            if who in (LOOKALIKE, NOT_MINE, UNKNOWN):
+                verdict = who
+            elif kf.found:
+                verdict = "ok"
+            elif kf.absent and kr.found:
+                verdict = "restorable"
+            elif kf.absent and kr.absent:
+                verdict = "unopenable" if owner == "mine" else "not_mine"
+            else:
+                verdict = UNKNOWN
+            try:
+                fp = fingerprint(c)[:12]
+            except OSError:
+                fp = "?"
+            rows.append({"name": c.stem, "path": str(c), "fp": fp, "owner": owner, "key_file": kf.state,
+                         "keyring": kr.state, "mounted": mounted.get(c.stem, {}).get("letter", ""),
+                         "stuck": int(fails.get(c.stem, {}).get("n", 0)), "verdict": verdict,
+                         "why": why or kf.error or kr.error})
+    on_disk = {r.get("name") for r in rows}
+    gone = [n for n in keyring_names() if n not in on_disk and n in gone_rec]
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
+    counts["stuck"] = sum(1 for r in rows if r.get("stuck", 0) >= STUCK_AFTER)
+    return {"rows": rows, "counts": counts, "quarantined": quarantined, "gone": gone}
+
+
+_VERDICT_KO = {"ok": "정상", "restorable": "되살릴 것", "unopenable": "열 방법 없음(격리 대상)",
+               "not_mine": "남의 것", "lookalike": "이름만 같음", UNKNOWN: "확인 못 함"}
+
+
 def status_line(layout) -> str:
-    """doctor 용 한 줄: 설치 여부와 쓰고 있는 암호 컨테이너 수."""
+    """doctor 용 한 줄: 설치 여부와 컨테이너 정리 상태(읽기만 — report)."""
     tools = find_tools()
     where = "설치됨" if tools else "없음(다른 드라이브로 넘길 때만 필요)"
     try:
-        n = len(pending(bases(layout), layout.state))
-    except Exception:  # noqa: BLE001
-        n = 0
-    extra = f" · 열려 있는 암호 컨테이너 {n}개" if n else ""
+        r = report(layout)
+    except Exception as exc:  # noqa: BLE001
+        return f"VeraCrypt {where} · 정리 상태 확인 실패: {exc}"
+    c = r.get("counts", {})
+    parts = [f"{_VERDICT_KO[k]} {c[k]}" for k in _VERDICT_KO if c.get(k)]
+    if c.get("stuck"):
+        parts.append(f"오래 못 엶 {c['stuck']}")
+    if r.get("quarantined"):
+        parts.append(f"격리됨 {r['quarantined']}")
+    if r.get("gone"):
+        parts.append(f"사라짐 {len(r['gone'])}")
+    extra = f" · 암호 컨테이너: {', '.join(parts)}" if parts else ""
     return f"VeraCrypt {where}{extra}"
 
 
@@ -1551,11 +1639,14 @@ def main(argv: list[str] | None = None) -> int:
 
         python -m syncnote.vault            설치 여부만
         python -m syncnote.vault --install  없으면 설치(관리자가 아니면 UAC 승격)
+        python -m syncnote.vault --report   암호 컨테이너 정리 상태(읽기만)
     종료 코드: 0 설치됨/있음, 1 설치 실패, 3 라이브 녹화·중계 중이라 미룸.
     """
     import sys
 
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--report" in args:
+        return _print_report()
     t = find_tools()
     if "--install" in args and t is None:
         live = live_capture()
@@ -1574,6 +1665,38 @@ def main(argv: list[str] | None = None) -> int:
               "winget install --id IDRIX.VeraCrypt -e  (또는 공식 MSI)", file=sys.stderr)
         return 1
     return 0
+
+
+def _print_report() -> int:
+    from .config import load
+    from .paths import Layout
+
+    r = report(Layout(load(lenient=True).data_dir))
+    if r.get("error"):
+        print(r["error"])
+        return 1
+    print(status_line_from(r))
+    for row in r["rows"]:
+        if "name" not in row:
+            print(f"  [확인 못 함] {row['path']} — {row['why']}")
+            continue
+        print(f"  [{_VERDICT_KO.get(row['verdict'], row['verdict'])}] {row['name']}  지문 {row['fp']}  "
+              f"주인 {row['owner']} · 암호 파일 {row['key_file']} · 키링 {row['keyring']}"
+              + (f" · 마운트 {row['mounted']}:" if row["mounted"] else "")
+              + (f" · 연속 실패 {row['stuck']}" if row["stuck"] else "")
+              + (f"  ({row['why']})" if row["why"] else ""))
+        print(f"      {row['path']}")
+    for n in r.get("gone", []):
+        print(f"  [사라짐] {n} — 키링에만 남음(유예 뒤 정리)")
+    return 0
+
+
+def status_line_from(r: dict) -> str:
+    c = r.get("counts", {})
+    parts = [f"{_VERDICT_KO[k]} {c[k]}" for k in _VERDICT_KO if c.get(k)]
+    if r.get("quarantined"):
+        parts.append(f"격리됨 {r['quarantined']}")
+    return "암호 컨테이너: " + (", ".join(parts) if parts else "없음")
 
 
 if __name__ == "__main__":

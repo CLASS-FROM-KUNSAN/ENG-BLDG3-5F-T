@@ -1002,19 +1002,19 @@ def test_identity_uses_owner_and_fingerprint(tmp_path, monkeypatch, kr):
     _mine(monkeypatch)
     c = tmp_path / "n.hc"
     c.write_bytes(os.urandom(64) + b"x")
-    assert V.identity(c) == (True, ""), "주인 기록·키링 없음(옛 것) → 열어 봄"
+    assert V.identity(c) == (V.MINE, ""), "주인 기록·키링 없음(옛 것) → 열어 봄"
     V.write_owner(c)
-    assert V.identity(c)[0]
+    assert V.identity(c)[0] == V.MINE
     V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
-    assert V.identity(c)[0], "키링 지문과 같음"
+    assert V.identity(c)[0] == V.MINE, "키링 지문과 같음"
     other = tmp_path / "o" / "n.hc"                    # 같은 이름, 다른 내용(지문)
     other.parent.mkdir()
     other.write_bytes(os.urandom(64) + b"x")
-    ok, why = V.identity(other)
-    assert not ok and "지문" in why
+    who, why = V.identity(other)
+    assert who == V.LOOKALIKE
     V.owner_path(other).write_text(json.dumps({"machine": "M2", "user": "S-1"}), encoding="utf-8")
-    ok, why = V.identity(other)
-    assert not ok and "다른 PC" in why
+    who, why = V.identity(other)
+    assert who == V.NOT_MINE
 
 
 def test_pending_lists_every_copy_and_skips_lookalikes(tmp_path, monkeypatch, kr):
@@ -1232,3 +1232,71 @@ def test_quarantined_container_is_not_gone(tmp_path, kr, monkeypatch):
 def _now():
     import time as _time
     return _time.time()
+
+
+# ---------------------------------------------------------------------------
+#  5단계 정규화: 읽기만 하는 정리 보고서(doctor·--report) (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_report_classifies_without_side_effects(tmp_path, monkeypatch, kr):
+    import time as _time
+    from types import SimpleNamespace
+    _mine(monkeypatch)
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    vdir = base / V.VAULT_DIR
+    vdir.mkdir(parents=True)
+    (state / V.KEY_DIR).mkdir(parents=True)
+
+    def mk(name, *, key=False, keyring=False, owner="mine"):
+        c = vdir / f"{name}.hc"
+        c.write_bytes(os.urandom(64) + b"x")
+        if owner == "mine":
+            V.write_owner(c)
+        elif owner == "other":
+            V.owner_path(c).write_text(json.dumps({"machine": "M2", "user": "S-1"}), encoding="utf-8")
+        if key:
+            V._restore_key_file(V.key_path(state, name), "pw")
+        if keyring:
+            V.keyring_backup(V.Vault(c, V.key_path(state, name)), "pw")
+        return c
+
+    mk("ok", key=True, keyring=True)
+    mk("rest", keyring=True)
+    mk("lost")
+    mk("other", owner="other")
+    snapshot = sorted(p.name for p in tmp_path.rglob("*"))
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    r = V.report(SimpleNamespace(state=state))
+    verdicts = {row["name"]: row["verdict"] for row in r["rows"]}
+    assert verdicts == {"ok": "ok", "rest": "restorable", "lost": "unopenable", "other": "not_mine"}
+    assert sorted(p.name for p in tmp_path.rglob("*")) == snapshot, "보고서는 아무것도 바꾸지 않음"
+    line = V.status_line(SimpleNamespace(state=state))
+    assert "정상 1" in line and "되살릴 것 1" in line and "격리 대상" in line and "남의 것 1" in line
+    _time.sleep(0)
+
+
+def test_report_marks_unreadable_drive_unknown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    gone_drive = Path("Q:/sync-note-overflow") if os.name == "nt" else None
+    if gone_drive is None:
+        pytest.skip("드라이브 글자는 Windows")
+    monkeypatch.setattr(V, "bases", lambda layout: [gone_drive])
+    r = V.report(SimpleNamespace(state=tmp_path))
+    assert r["rows"][0]["verdict"] == V.UNKNOWN
+
+
+
+def test_unreadable_fingerprint_is_unknown_not_lookalike(tmp_path, monkeypatch, kr):
+    """실측: 마운트 중이면 VeraCrypt 가 파일을 잠가 지문을 못 읽음 — '이름만 같음'으로 보면 안 됨."""
+    _mine(monkeypatch)
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.write_owner(c)
+    V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
+
+    def locked(_c):
+        raise PermissionError(13, "locked by VeraCrypt")
+
+    monkeypatch.setattr(V, "fingerprint", locked)
+    assert V.identity(c)[0] == V.UNKNOWN
