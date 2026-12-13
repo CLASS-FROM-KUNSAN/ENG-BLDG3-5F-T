@@ -1126,6 +1126,8 @@ def mnt(monkeypatch, tmp_path, kr):
     monkeypatch.setattr(V, "_note_mount", lambda v, letter: None)
 
     def run(cmd, **kw):
+        if "/dismount" in cmd:
+            return _t.SimpleNamespace(returncode=0, stdout="", stderr="")
         pw = cmd[cmd.index("/password") + 1]
         if pw == good["pw"]:
             (roots / "Z").mkdir(parents=True, exist_ok=True)
@@ -1300,3 +1302,92 @@ def test_unreadable_fingerprint_is_unknown_not_lookalike(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(V, "fingerprint", locked)
     assert V.identity(c)[0] == V.UNKNOWN
+
+
+# ---------------------------------------------------------------------------
+#  백업 헤더 + 격리된 것 살리기 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_mount_falls_back_to_the_backup_header(mnt, monkeypatch, caplog):
+    """실측: 주 헤더가 깨지면 보통은 코드 1, /m bk 로는 내용 그대로 열림."""
+    import logging
+    import types as _t
+
+    from syncnote import incidents
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "good")
+
+    def run_bk(cmd, **kw):
+        if "/m" in cmd and cmd[cmd.index("/m") + 1] == "bk":
+            return run(cmd, **kw)
+        return _t.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    with caplog.at_level(logging.WARNING, logger="syncnote.vault"):
+        V.mount(v, tools=tools, run=run_bk)
+    assert v.letter == "Z"
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_BACKUP_HEADER"]
+
+
+def test_mount_cmd_backup_header_flag():
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    c = V.mount_cmd(t, Path("x.hc"), "pw", "Z", backup_header=True)
+    assert c[c.index("/m") + 1] == "bk" and c.index("/m") < c.index("/quit")
+    assert "/m" not in V.mount_cmd(t, Path("x.hc"), "pw", "Z")
+
+
+def test_orig_name_strips_the_quarantine_timestamp():
+    assert V._orig_name(Path("a/20261214_090000_1.20261214014426.hc")) == "20261214_090000_1"
+    assert V._orig_name(Path("a/vtest_lonec.20261214014426.hc")) == "vtest_lonec"
+    assert V._orig_name(Path("a/plain.hc")) == "plain"
+
+
+def test_rescue_reports_then_restores_with_a_typed_password(mnt, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    v, run, tools, good, kr = mnt
+    _mine(monkeypatch)
+    state = v.key_file.parent.parent
+    base = tmp_path / "D" / "sync-note-overflow"
+    q = base / V.VAULT_DIR / V.QUARANTINE_DIR / "n.20261214014426.hc"
+    q.parent.mkdir(parents=True)
+    q.write_bytes(os.urandom(64) + b"x")
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    lay = SimpleNamespace(state=state)
+    rows = V.rescue(lay, tools=tools, run=run)
+    assert rows[0]["result"] == "no_password" and q.exists()
+    rows = V.rescue(lay, tools=tools, run=run, typed=["nope"])
+    assert rows[0]["result"] == "rejected"
+    rows = V.rescue(lay, tools=tools, run=run, typed=["good"])
+    assert rows[0]["result"] == "opened" and q.exists(), "보고만 — 옮기지 않음"
+    rows = V.rescue(lay, apply=True, tools=tools, run=run, typed=["good"])
+    dest = base / V.VAULT_DIR / "n.hc"
+    assert rows[0]["result"] == "restored" and dest.exists() and not q.exists()
+    assert V.key_path(state, "n").exists() and V.keyring_get("n")["pw"] == "good"
+    assert V.owner_path(dest).exists()
+
+
+def test_rescue_uses_a_keyring_entry_with_the_same_fingerprint(mnt, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    v, run, tools, good, kr = mnt
+    base = tmp_path / "D" / "sync-note-overflow"
+    q = base / V.VAULT_DIR / V.QUARANTINE_DIR / "renamed.20261214014426.hc"
+    q.parent.mkdir(parents=True)
+    q.write_bytes(v.container.read_bytes())            # 같은 지문, 다른 이름
+    V.keyring_backup(v, "good")
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    rows = V.rescue(SimpleNamespace(state=v.key_file.parent.parent), tools=tools, run=run)
+    assert rows[0]["result"] == "opened" and rows[0]["via"] == "keyring"
+
+
+def test_rescue_never_overwrites_an_existing_container(mnt, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    v, run, tools, good, kr = mnt
+    base = tmp_path / "D" / "sync-note-overflow"
+    q = base / V.VAULT_DIR / V.QUARANTINE_DIR / "n.20261214014426.hc"
+    q.parent.mkdir(parents=True)
+    q.write_bytes(os.urandom(64) + b"x")
+    (base / V.VAULT_DIR / "n.hc").write_bytes(b"other")
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    rows = V.rescue(SimpleNamespace(state=v.key_file.parent.parent), apply=True, tools=tools, run=run,
+                    typed=["good"])
+    assert rows[0]["result"] == "conflict" and q.exists() and (base / V.VAULT_DIR / "n.hc").read_bytes() == b"other"
