@@ -58,6 +58,12 @@ class VaultUnavailable(RuntimeError):
     """VeraCrypt 를 쓸 수 없음 — 다른 드라이브에 쓰지 않고 원래 자리에."""
 
 
+class VaultRejected(VaultUnavailable):
+    """컨테이너 파일은 확실히 있고 읽히는데, 가진 암호(암호 파일·키링)가 모두 거부됨 — 영구 실패.
+    (실측: 틀린 암호는 /silent 에서 대화상자 없이 코드 1. 파일 없음도 코드 1 이라, 파일이 있고
+    읽힌다는 것을 먼저 확인한 경우에만 이것으로 봄.)"""
+
+
 # ---------------------------------------------------------------------------
 #  DPAPI — 이 PC 의 이 Windows 사용자만 풀 수 있게 봉인
 # ---------------------------------------------------------------------------
@@ -877,6 +883,133 @@ def prune_orphans(overflow_bases: list[Path], state_dir: Path, *, min_age_s: flo
     return done
 
 
+# ---------------------------------------------------------------------------
+#  4단계 정규화: 실패를 세고(일시·모름), 영구 실패는 격리, 사라진 것은 유예 뒤 키링 정리
+# ---------------------------------------------------------------------------
+RECONCILE_FILE = "vault_reconcile.json"     # <state>/ 아래
+STUCK_AFTER = 12                            # 연속 실패 수(지킴이 5분 주기 ≈ 1시간) → 이슈
+GONE_GRACE_S = 30 * 24 * 3600               # 사라진 컨테이너의 키링 백업을 지우기까지
+
+
+def _rstate(state_dir: Path) -> dict:
+    try:
+        d = json.loads((Path(state_dir) / RECONCILE_FILE).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _rsave(state_dir: Path, d: dict) -> None:
+    try:
+        p = Path(state_dir) / RECONCILE_FILE
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+    except OSError as exc:
+        log.debug("정리 상태를 적지 못함: %s", exc)
+
+
+def note_failure(state_dir: Path, name: str, err: str) -> int:
+    """일시·모름 실패를 셈. STUCK_AFTER 번 연속이면 이슈 한 번(지우지는 않음). 지금까지 횟수."""
+    d = _rstate(state_dir)
+    f = d.setdefault("fail", {}).setdefault(name, {"n": 0, "first": time.time(), "reported": False})
+    f["n"] = int(f.get("n", 0)) + 1
+    f["last_err"] = str(err)[:300]
+    if f["n"] >= STUCK_AFTER and not f.get("reported"):
+        f["reported"] = True
+        log.error("암호 컨테이너를 %d번 연속 열지 못했습니다(지우지 않음, 사람 확인 필요): %s — %s",
+                  f["n"], name, err, extra={"incident": "SYS.DISK.VAULT_STUCK"})
+    _rsave(state_dir, d)
+    return int(f["n"])
+
+
+def note_success(state_dir: Path, name: str) -> None:
+    d = _rstate(state_dir)
+    if name in d.get("fail", {}):
+        d["fail"].pop(name, None)
+        _rsave(state_dir, d)
+
+
+def note_once(state_dir: Path, key: str, msg: str, *args, incident: str) -> None:
+    """같은 것에 대해 이슈를 한 번만(경고 수준)."""
+    d = _rstate(state_dir)
+    seen = d.setdefault("reported", [])
+    if key in seen:
+        return
+    seen.append(key)
+    _rsave(state_dir, d)
+    log.warning(msg, *args, extra={"incident": incident})
+
+
+def _locate_anywhere(e: dict, bases: list[Path]) -> Probe:
+    """키링 항목의 컨테이너가 있나(격리 폴더 포함, 지문으로). 기록된 드라이브가 꽂혀 있고 읽히는데
+    어디에도 없을 때만 ABSENT — 드라이브가 없거나 못 읽으면 UNKNOWN."""
+    try:
+        c = keyring_locate(e)
+    except OSError as exc:
+        return Probe(UNKNOWN, error=str(exc))
+    if c is not None:
+        return Probe(FOUND, c)
+    want = str(e.get("fp") or "")
+    for b in bases:                                # 격리된 것도 '있음'
+        q = Path(b) / VAULT_DIR / QUARANTINE_DIR
+        try:
+            for x in (q.glob(f"*{SUFFIX}") if q.is_dir() else []):
+                if want and fingerprint(x) == want:
+                    return Probe(FOUND, x)
+        except OSError as exc:
+            return Probe(UNKNOWN, error=str(exc))
+    recorded = Path(str(e.get("container") or ""))
+    drive = (e.get("drive") or {})
+    serial = int(drive.get("serial") or 0)
+    roots = [Path(str(drive.get("root") or recorded.anchor or ""))]
+    if _is_windows() and serial:
+        try:
+            from .storage import list_drives
+            roots = [r for r, _k in list_drives() if _volume_info(r).get("serial") == serial] or []
+        except Exception as exc:  # noqa: BLE001
+            return Probe(UNKNOWN, error=str(exc))
+    for r in roots:
+        rel = str(e.get("rel") or "")
+        vdir = (Path(r) / rel).parent if rel else recorded.parent
+        lst = probe_listing(vdir.parent)
+        if lst.found or lst.absent:
+            return Probe(ABSENT)                   # 그 드라이브를 읽었는데 없음
+    return Probe(UNKNOWN, error="기록된 드라이브가 꽂혀 있지 않음")
+
+
+def reconcile_gone(state_dir: Path, bases: list[Path], *, now: float | None = None) -> int:
+    """키링에는 있는데 컨테이너가 확실히 사라진 것: 바로 이슈 한 번, GONE_GRACE_S 뒤 키링·암호 파일 정리.
+    다시 나타나면 기록을 지움. 정리한 수."""
+    now = time.time() if now is None else now
+    d = _rstate(state_dir)
+    gone = d.setdefault("gone", {})
+    n = 0
+    for name in keyring_names():
+        kr = probe_keyring(name)
+        if not kr.found:
+            continue
+        where = _locate_anywhere(kr.value, bases)
+        if where.found or where.state == UNKNOWN:
+            if where.found and name in gone:
+                gone.pop(name, None)
+            continue
+        g = gone.setdefault(name, {"since": now})
+        if not g.get("reported"):
+            g["reported"] = True
+            log.warning("키링에는 있는데 컨테이너가 사라졌습니다(드라이브는 꽂혀 있음): %s — %d일 뒤 백업 정리",
+                        name, GONE_GRACE_S // 86400, extra={"incident": "SYS.DISK.VAULT_GONE"})
+        if now - float(g["since"]) >= GONE_GRACE_S:
+            keyring_forget(name)
+            key_path(state_dir, name).unlink(missing_ok=True)
+            gone.pop(name, None)
+            log.info("사라진 컨테이너의 키링 백업·암호 파일을 정리했습니다(유예 끝): %s", name)
+            n += 1
+    _rsave(state_dir, d)
+    return n
+
+
 def reap_orphans(*, run=subprocess.run) -> bool:
     """대화상자에 멈춘 고아 VeraCrypt 가 있을 수 있으면 SYSTEM 작업(VaultReaper)을 깨움.
     VeraCrypt 메모리 보호 때문에 같은 사용자도 못 죽입니다(실측 'Access is denied').
@@ -1144,20 +1277,61 @@ def _restore_key_file(kp: Path, password: str) -> None:
         log.warning("암호 파일을 되살리지 못했습니다(%s): %s", kp.name, exc)
 
 
+def _password_candidates(v: Vault) -> list[tuple[str, str]]:
+    """시도할 암호들: 암호 파일, 그리고 (다르면) 키링 백업. 4단계 정규화 TRY_BOTH."""
+    out: list[tuple[str, str]] = []
+    try:
+        out.append(("file", unprotect(v.key_file.read_bytes()).decode("utf-8")))
+    except Exception as exc:  # noqa: BLE001 — 없음·깨짐: 키링으로
+        log.debug("암호 파일을 못 읽음(%s): %s", v.name, exc)
+    kr = probe_keyring(v.name)
+    if kr.found and all(pw != kr.value["pw"] for _, pw in out):
+        out.append(("keyring", str(kr.value["pw"])))
+    return out
+
+
+def _repair_secrets(v: Vault, src: str, pw: str) -> None:
+    """열린 암호로 다른 쪽을 맞춤. 키링은 '확실히 없음'이거나 값이 다를 때만 덮음."""
+    if src == "keyring":
+        log.warning("암호 파일과 키링 백업이 달라 키링 쪽으로 열었습니다 — 암호 파일을 고칩니다: %s", v.name)
+        _restore_key_file(v.key_file, pw)
+        return
+    kr = probe_keyring(v.name)
+    if kr.absent or (kr.found and kr.value.get("pw") != pw):
+        if kr.found:
+            log.warning("키링 백업 암호가 달라 맞춥니다(암호 파일 쪽이 열림): %s", v.name)
+        keyring_backup(v, pw)
+
+
+def _mount_root(letter: str) -> Path:
+    return Path(f"{letter}:\\")
+
+
 def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.0) -> Vault:
+    """마운트. 암호 파일과 키링 백업을 차례로 시도(TRY_BOTH)하고 열린 쪽으로 다른 쪽을 고침.
+    모두 거부되고 파일이 확실히 있으면 VaultRejected(영구), 그 밖의 실패는 VaultUnavailable(일시)."""
     t = tools or ensure_tools()
-    letter = free_letter()
-    r = run(mount_cmd(t, v.container, v.password(), letter))
-    root = Path(f"{letter}:\\")
-    deadline = time.time() + wait_s
-    while r.returncode == 0 and not root.exists() and time.time() < deadline:
-        time.sleep(0.5)
-    if r.returncode != 0 or not root.exists():
-        raise VaultUnavailable(f"암호 컨테이너를 마운트하지 못했습니다(코드 {r.returncode}): {v.name}")
-    v.letter = letter
-    _note_mount(v, letter)
-    keyring_set_letter(v.name, letter)
-    return v
+    cands = _password_candidates(v)
+    if not cands:
+        raise VaultUnavailable(f"열 암호가 없습니다(암호 파일·키링 모두 없음/모름): {v.name}")
+    codes: list[int] = []
+    for src, pw in cands:
+        letter = free_letter()
+        r = run(mount_cmd(t, v.container, pw, letter))
+        root = _mount_root(letter)
+        deadline = time.time() + wait_s
+        while r.returncode == 0 and not root.exists() and time.time() < deadline:
+            time.sleep(0.5)
+        if r.returncode == 0 and root.exists():
+            v.letter = letter
+            _note_mount(v, letter)
+            keyring_set_letter(v.name, letter)
+            _repair_secrets(v, src, pw)
+            return v
+        codes.append(int(r.returncode))
+    if codes and all(c == 1 for c in codes) and probe_file(v.container).found:
+        raise VaultRejected(f"가진 암호가 모두 거부됐습니다({len(codes)}개 시도): {v.name}")
+    raise VaultUnavailable(f"암호 컨테이너를 마운트하지 못했습니다(코드 {codes}): {v.name}")
 
 
 def dismount(v: Vault, *, tools: Tools | None = None, run=_run) -> bool:
@@ -1247,7 +1421,12 @@ def pending(overflow_bases: list[Path], state_dir: Path) -> list[Vault]:
             seen_paths.add(key)
             ok, why = identity(c)
             if not ok:
-                log.info("암호 컨테이너를 건너뜁니다(%s): %s", why, c)
+                if "지문" in why:                    # 이름은 내 것인데 내용이 다름 — 사람이 볼 일
+                    note_once(state_dir, f"lookalike:{os.path.normcase(str(c))}",
+                              "이름은 같지만 지문이 다른 컨테이너를 건너뜁니다: %s", c,
+                              incident="SYS.DISK.VAULT_LOOKALIKE")
+                else:
+                    log.debug("암호 컨테이너를 건너뜁니다(%s): %s", why, c)
                 continue
             kp = key_path(state_dir, c.stem)
             if probe_file(kp).absent:

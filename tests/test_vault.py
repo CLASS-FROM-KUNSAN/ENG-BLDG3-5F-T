@@ -1109,3 +1109,126 @@ def test_scan_drives_finds_vault_folders(monkeypatch, tmp_path):
     (tmp_path / "other" ).mkdir()
     monkeypatch.setattr(storage, "list_drives", lambda: [(tmp_path, 3)])
     assert V.scan_drives({"sync-note-overflow", "other"}) == [tmp_path / "sync-note-overflow"]
+
+
+# ---------------------------------------------------------------------------
+#  4단계 정규화: TRY_BOTH, 영구/일시 실패, 연속 실패 이슈, 사라진 것 유예 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def mnt(monkeypatch, tmp_path, kr):
+    """마운트 흉내: 맞는 암호면 코드 0 + 드라이브 뿌리 폴더 생김, 아니면 코드 1(실측과 같음)."""
+    import types as _t
+    good = {"pw": "good"}
+    roots = tmp_path / "roots"
+    monkeypatch.setattr(V, "free_letter", lambda: "Z")
+    monkeypatch.setattr(V, "_mount_root", lambda letter: roots / letter)
+    monkeypatch.setattr(V, "_note_mount", lambda v, letter: None)
+
+    def run(cmd, **kw):
+        pw = cmd[cmd.index("/password") + 1]
+        if pw == good["pw"]:
+            (roots / "Z").mkdir(parents=True, exist_ok=True)
+            return _t.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return _t.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    v = V.Vault(c, tmp_path / "state" / V.KEY_DIR / "n.key")
+    tools = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    return v, run, tools, good, kr
+
+
+def test_try_both_opens_with_keyring_and_repairs_the_key_file(mnt):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "stale-wrong")
+    V.keyring_backup(v, "good")
+    V.mount(v, tools=tools, run=run)
+    assert v.letter == "Z" and v.password() == "good", "키링 쪽으로 열고 암호 파일을 고침"
+
+
+def test_try_both_repairs_a_wrong_keyring_backup(mnt):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "good")
+    V.keyring_backup(v, "old-wrong")
+    V.mount(v, tools=tools, run=run)
+    assert V.keyring_get("n")["pw"] == "good", "열린 암호 파일 쪽으로 키링을 맞춤"
+
+
+def test_all_passwords_rejected_is_permanent_only_if_the_file_is_there(mnt):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "a")
+    V.keyring_backup(v, "b")
+    with pytest.raises(V.VaultRejected):
+        V.mount(v, tools=tools, run=run)
+    v.container.unlink()
+    with pytest.raises(V.VaultUnavailable) as e:
+        V.mount(v, tools=tools, run=run)
+    assert not isinstance(e.value, V.VaultRejected), "파일이 없으면 영구 거부가 아님(코드 1 은 같음)"
+
+
+def test_failures_are_counted_and_reported_once(tmp_path, caplog):
+    import logging
+
+    from syncnote import incidents
+    with caplog.at_level(logging.ERROR, logger="syncnote.vault"):
+        for _ in range(V.STUCK_AFTER + 3):
+            V.note_failure(tmp_path, "n", "드라이브 준비 안 됨")
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_STUCK"], "한 번만"
+    V.note_success(tmp_path, "n")
+    assert "n" not in V._rstate(tmp_path).get("fail", {})
+
+
+def test_sweep_quarantines_rejected_and_counts_transient(fake, monkeypatch):
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    q = []
+    monkeypatch.setattr(V, "quarantine", lambda c, why: q.append(c) or c)
+    monkeypatch.setattr(V, "mount", lambda v, **k: (_ for _ in ()).throw(V.VaultUnavailable("잠시")))
+    _sweep(layout, monkeypatch)
+    assert q == [] and V._rstate(layout.state)["fail"][v.name]["n"] == 1
+    monkeypatch.setattr(V, "mount", lambda v, **k: (_ for _ in ()).throw(V.VaultRejected("거부")))
+    _sweep(layout, monkeypatch)
+    assert q == [v.container]
+
+
+def test_gone_container_reported_then_forgotten_after_grace(tmp_path, kr, caplog):
+    import logging
+
+    from syncnote import incidents
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "g.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    state = tmp_path / "state"
+    v = V.Vault(c, V.key_path(state, "g"))
+    V._restore_key_file(v.key_file, "pw")
+    V.keyring_backup(v, "pw")
+    assert V.reconcile_gone(state, [base]) == 0 and "g" not in V._rstate(state).get("gone", {})
+    c.unlink()                                       # 드라이브는 그대로, 컨테이너만 사라짐
+    with caplog.at_level(logging.WARNING, logger="syncnote.vault"):
+        assert V.reconcile_gone(state, [base]) == 0
+        V.reconcile_gone(state, [base])
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_GONE"] and V.keyring_get("g") is not None, "바로 지우지 않음"
+    assert V.reconcile_gone(state, [base], now=_now() + V.GONE_GRACE_S + 1) == 1
+    assert V.keyring_get("g") is None and not v.key_file.exists()
+
+
+def test_quarantined_container_is_not_gone(tmp_path, kr, monkeypatch):
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "q.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.keyring_backup(V.Vault(c, tmp_path / "q.key"), "pw")
+    V.quarantine(c, "테스트")
+    state = tmp_path / "state"
+    V.reconcile_gone(state, [base], now=_now() + V.GONE_GRACE_S * 2)
+    assert V.keyring_get("q") is not None, "격리된 것의 키링 백업은 지키기(사람이 열어 볼 수 있게)"
+
+
+def _now():
+    import time as _time
+    return _time.time()

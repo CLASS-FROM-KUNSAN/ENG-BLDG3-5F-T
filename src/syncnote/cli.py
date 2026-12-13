@@ -1981,8 +1981,10 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
     # 주인이 죽은 마운트(그대로 두면 다시 마운트가 안 돼 재부팅 때까지 못 지움), 짝 잃은 컨테이너·암호.
     V.reap_orphans()
     V.release_stale(layout.state)
-    V.prune_orphans(V.bases(layout), layout.state)
-    pend = V.pending(V.bases(layout), layout.state)
+    bases = V.bases(layout)
+    V.prune_orphans(bases, layout.state)
+    V.reconcile_gone(layout.state, bases)
+    pend = V.pending(bases, layout.state)
     if not pend:
         return 0, 0
     waiting = {i.get("vault") for i in Queue(layout.state / QUEUE_FILE).items if i.get("vault")}
@@ -1991,8 +1993,14 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
     for v in pend:
         try:
             V.mount(v)
-        except Exception as exc:  # noqa: BLE001 — 드라이브가 빠졌거나 열 수 없음: 다음에
+            V.note_success(layout.state, v.name)
+        except V.VaultRejected as exc:              # 영구: 가진 암호가 모두 거부 — 지우지 않고 격리
+            V.quarantine(v.container, str(exc))
+            kept += 1
+            continue
+        except Exception as exc:  # noqa: BLE001 — 일시·모름: 세고 다음에(12번 연속이면 이슈)
             log.info("암호 컨테이너를 지금 열 수 없습니다(%s): %s", v.name, exc)
+            V.note_failure(layout.state, v.name, str(exc))
             kept += 1
             continue
         all_up = False
