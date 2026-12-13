@@ -2027,7 +2027,10 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
             # 정규화 안전장치: 올린 뒤 따로 한 번 더, 컨테이너 안 '모든' 파일을 GitHub 에 새로 물어
             # 릴리스·태그·SHA-256 교차확인. 하나라도 안 되면 지우지 않음(키링 백업도 그대로).
             ok, why = _vault_verified_on_github(cfg, layout, store, v, origin)
-            if ok and V.destroy(v, forget_key=True):
+            # 같은 컨테이너의 복사본이 다른 곳에 남았으면 암호 파일·키링을 남김(그 복사본도 각자
+            # 확인 뒤 지워짐 — 마지막 하나에서 함께 지움).
+            last = not V.siblings(v, pend)
+            if ok and V.destroy(v, forget_key=last, keep_key_file=not last):
                 log.info("암호 컨테이너를 지웠습니다(GitHub 릴리스·태그 확인, 전사 끝): %s", v.name)
                 gone += 1
                 continue

@@ -986,3 +986,88 @@ def test_owner_file_can_be_rewritten_while_hidden(tmp_path):
     assert V.is_hidden(V.owner_path(c))
     V.write_owner(c)                                  # 두 번째(숨김 상태에서 다시 씀)
     assert V.probe_owner(c).found and V.is_hidden(V.owner_path(c))
+
+
+# ---------------------------------------------------------------------------
+#  2단계 정규화: 이름이 아니라 지문으로 — 이름 충돌·복사본 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def _mine(monkeypatch):
+    monkeypatch.setattr(V, "_machine_id", lambda: "M1")
+    monkeypatch.setattr(V, "_user_sid", lambda: "S-1")
+    monkeypatch.setattr(V, "hide", lambda p: None)
+
+
+def test_identity_uses_owner_and_fingerprint(tmp_path, monkeypatch, kr):
+    _mine(monkeypatch)
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    assert V.identity(c) == (True, ""), "주인 기록·키링 없음(옛 것) → 열어 봄"
+    V.write_owner(c)
+    assert V.identity(c)[0]
+    V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
+    assert V.identity(c)[0], "키링 지문과 같음"
+    other = tmp_path / "o" / "n.hc"                    # 같은 이름, 다른 내용(지문)
+    other.parent.mkdir()
+    other.write_bytes(os.urandom(64) + b"x")
+    ok, why = V.identity(other)
+    assert not ok and "지문" in why
+    V.owner_path(other).write_text(json.dumps({"machine": "M2", "user": "S-1"}), encoding="utf-8")
+    ok, why = V.identity(other)
+    assert not ok and "다른 PC" in why
+
+
+def test_pending_lists_every_copy_and_skips_lookalikes(tmp_path, monkeypatch, kr):
+    _mine(monkeypatch)
+    state = tmp_path / "state"
+    b1, b2, b3 = (tmp_path / d / "sync-note-overflow" for d in ("D", "E", "F"))
+    for b in (b1, b2, b3):
+        (b / V.VAULT_DIR).mkdir(parents=True)
+    body = os.urandom(64) + b"x"
+    for b in (b1, b2):                                 # 같은 컨테이너의 복사본 두 개
+        (b / V.VAULT_DIR / "n.hc").write_bytes(body)
+    (b3 / V.VAULT_DIR / "n.hc").write_bytes(os.urandom(64) + b"x")   # 이름만 같은 남
+    v = V.Vault(b1 / V.VAULT_DIR / "n.hc", V.key_path(state, "n"))
+    V.keyring_backup(v, "pw")
+    got = V.pending([b1, b2, b3], state)
+    assert sorted(str(g.container.parent.parent.parent.name) for g in got) == ["D", "E"]
+    assert V.siblings(got[0], got) == [got[1]]
+
+
+def test_keyring_locate_rejects_a_different_container_at_the_recorded_path(tmp_path, kr):
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.keyring_backup(V.Vault(c, tmp_path / "n.key"), "pw")
+    e = V.keyring_get("n")
+    assert V.keyring_locate(e) == c
+    c.write_bytes(os.urandom(64) + b"x")               # 같은 경로에 다른 컨테이너
+    assert V.keyring_locate(e) is None
+
+
+def test_sweep_keeps_the_secret_until_the_last_copy_is_verified(fake, monkeypatch, kr):
+    """복사본 둘: 첫 번째를 지워도 암호 파일·키링은 남고, 마지막을 지울 때 함께 지움."""
+    import shutil as _sh
+
+    from syncnote import storage
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    V.keyring_backup(v, "pw")
+    over2 = over.parent.parent.parent / "E" / "sync-note-overflow" / "recordings"
+    (over2.parent / V.VAULT_DIR).mkdir(parents=True)
+    copy = over2.parent / V.VAULT_DIR / v.container.name
+    _sh.copyfile(v.container, copy)
+    storage.remember_root(layout.state, over2)
+    (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=True)
+    assert (gone, kept) == (2, 0)
+    assert not v.container.exists() and not copy.exists()
+    assert not v.key_file.exists() and V.keyring_get(v.name) is None, "마지막에 함께 지움"
+
+
+def test_destroy_can_keep_the_key_file_for_a_copy(tmp_path, kr):
+    c = tmp_path / "n.hc"
+    c.write_bytes(b"x")
+    k = tmp_path / "n.key"
+    k.write_bytes(b"P")
+    V.keyring_backup(V.Vault(c, k), "pw")
+    assert V.destroy(V.Vault(c, k), keep_key_file=True)
+    assert k.exists() and V.keyring_get("n") is not None
