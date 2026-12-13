@@ -8,6 +8,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 
 if not errorlevel 1 exit /b
 :sn_go
 call "%~dp0_common.bat"
+REM VeraCrypt install step for scripts a person runs (no-op once installed).
+call "%~dp0_vault_step.bat"
 REM Alfred management window (PySide6). If no Python runs at all, show guidance.
 if "%PY%"=="%~dp0_no_python.bat" (call "%PY%" & goto :done)
 "%PY%" -m syncnote.alfred gui
