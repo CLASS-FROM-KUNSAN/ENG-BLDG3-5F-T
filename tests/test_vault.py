@@ -605,3 +605,100 @@ def test_install_proceeds_when_nothing_is_live(monkeypatch):
     called = []
     monkeypatch.setattr(V, "install_veracrypt", lambda **k: called.append(1))
     assert V.main(["--install"]) == 1 and called == [1]
+
+
+# ---------------------------------------------------------------------------
+#  뒷정리: SYSTEM 고아 정리 작업, 주인 없는 마운트, 짝 잃은 컨테이너·암호 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_reaper_task_is_narrow_and_tamper_proof():
+    """SYSTEM 으로 도는 것: 파일이 아닌 내장 명령, 일반 사용자는 실행만, /silent 고아만, 암호 안 남김."""
+    root = Path(__file__).resolve().parents[1]
+    ps = (root / "scripts" / "vault_reaper_task.ps1").read_text(encoding="utf-8")
+    assert "-EncodedCommand" in ps, "SYSTEM 이 사용자 쓰기 가능 폴더의 파일을 실행하지 않음"
+    assert "(A;;GRGX;;;AU)" in ps and "(A;;FA;;;SY)" in ps, "일반 사용자는 읽기·실행만"
+    assert "S-1-5-18" in ps
+    assert "/silent" in ps and "parentAlive" in ps and "-lt 20" in ps, "우리 무인 실행의 고아만"
+    reaper = ps[ps.index("$reaper = @'"):ps.index("'@", ps.index("$reaper = @'"))]
+    assert "$cl" in reaper and "$cl\"" not in reaper and "{6}" not in reaper
+    log_line = next(ln for ln in reaper.splitlines() if "killed={1}" in ln)
+    assert "CommandLine" not in log_line and "$cl" not in log_line, "명령줄(암호)을 로그에 안 남김"
+
+
+def test_reap_orphans_only_wakes_the_task_when_veracrypt_runs(monkeypatch):
+    import types as _t
+    monkeypatch.setattr(V, "_is_windows", lambda: True)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd[0])
+        out = "VeraCrypt Format.exe  11724 Console" if cmd[0] == "tasklist" and has else ""
+        return _t.SimpleNamespace(returncode=0, stdout=out)
+
+    has = False
+    assert V.reap_orphans(run=run) is False and calls == ["tasklist"]
+    has = True
+    calls.clear()
+    assert V.reap_orphans(run=run) is True and calls == ["tasklist", "schtasks"]
+
+
+def test_mounts_are_recorded_and_stale_ones_released(monkeypatch, tmp_path):
+    """실측: 마운트한 채 프로세스가 죽으면 다시 마운트가 안 됨 → 지킴이가 먼저 내림."""
+    import types as _t
+    state = tmp_path / "state"
+    v = V.Vault(tmp_path / "x.hc", V.key_path(state, "x"))
+    V._note_mount(v, "Z")
+    m = V._read_mounts(state / V.KEY_DIR)
+    assert m["x"]["letter"] == "Z" and m["x"]["pid"] == os.getpid()
+    ran = []
+    t = V.Tools(Path("vc.exe"), Path("fmt.exe"))
+    monkeypatch.setattr(V, "_is_veracrypt_letter", lambda letter: True)
+    assert V.release_stale(state, tools=t, run=lambda c, **k: ran.append(c)) == 0, "주인 살아 있으면 안 건드림"
+    monkeypatch.setattr(V, "_owner_alive", lambda rec: False)
+    n = V.release_stale(state, tools=t,
+                        run=lambda c, **k: ran.append(c) or _t.SimpleNamespace(returncode=0))
+    assert n == 1 and ran[-1][1:3] == ["/dismount", "Z"]
+    assert V._read_mounts(state / V.KEY_DIR) == {}
+    V._note_mount(v, "Y")
+    V._note_mount(v, None)
+    assert V._read_mounts(state / V.KEY_DIR) == {}, "해제하면 기록도 지움"
+
+
+def test_prune_orphans_removes_only_old_unmatched_pairs(tmp_path):
+    import time as _time
+    state = tmp_path / "state"
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    kd = state / V.KEY_DIR
+    kd.mkdir(parents=True)
+    old = _time.time() - 7200
+    lone_c = base / V.VAULT_DIR / "lonec.hc"
+    lone_c.write_bytes(b"x")
+    lone_k = kd / "lonek.key"
+    lone_k.write_bytes(b"k")
+    pair_c = base / V.VAULT_DIR / "pair.hc"
+    pair_c.write_bytes(b"x")
+    pair_k = kd / "pair.key"
+    pair_k.write_bytes(b"k")
+    fresh_k = kd / "fresh.key"
+    fresh_k.write_bytes(b"k")                  # 만드는 중(암호 먼저) — 건드리면 안 됨
+    for f in (lone_c, lone_k, pair_c, pair_k):
+        os.utime(f, (old, old))
+    assert V.prune_orphans([base], state) == 2
+    assert not lone_c.exists() and not lone_k.exists()
+    assert pair_c.exists() and pair_k.exists() and fresh_k.exists()
+
+
+def test_orphan_keys_kept_while_an_overflow_drive_is_unplugged(tmp_path):
+    import time as _time
+    state = tmp_path / "state"
+    kd = state / V.KEY_DIR
+    kd.mkdir(parents=True)
+    k = kd / "onusb.key"
+    k.write_bytes(b"k")
+    os.utime(k, (_time.time() - 7200,) * 2)
+    missing = Path("Q:/no-such-drive/sync-note-overflow") if os.name == "nt" else tmp_path / "gone" / "x"
+    if os.name != "nt":
+        import pytest
+        pytest.skip("드라이브 글자 개념은 Windows")
+    assert V.prune_orphans([missing], state) == 0 and k.exists(), "빠진 USB 에 짝이 있을 수 있음"

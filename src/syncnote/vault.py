@@ -30,6 +30,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -533,6 +534,161 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
     return Vault(container, kp)
 
 
+# ---------------------------------------------------------------------------
+#  뒷정리: 주인이 죽은 마운트, 짝 잃은 컨테이너·암호, 대화상자에 멈춘 고아 VeraCrypt
+# ---------------------------------------------------------------------------
+MOUNTS_FILE = "mounts.json"               # <state>/vault_keys/ 아래 — 이 PC 에서 우리가 연 마운트
+REAPER_TASK = r"\Sync Note\VaultReaper"   # scripts/vault_reaper_task.ps1 이 등록(SYSTEM)
+_mounts_lock = threading.Lock()
+
+
+def _mounts_path(key_dir: Path) -> Path:
+    return Path(key_dir) / MOUNTS_FILE
+
+
+def _read_mounts(key_dir: Path) -> dict:
+    try:
+        return json.loads(_mounts_path(key_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _note_mount(v: Vault, letter: str | None) -> None:
+    """마운트한 글자·PID 를 적어 둠(해제하면 지움). 프로세스가 마운트한 채 죽으면 다음 마운트가
+    실패합니다(실측: 코드 0 인데 글자가 안 생기고 15초 뒤 실패 → 지킴이가 재부팅 때까지 못 지움).
+    그래서 지킴이가 이 기록으로 주인 없는 마운트를 먼저 내립니다(release_stale)."""
+    kd = Path(v.key_file).parent
+    try:
+        with _mounts_lock:
+            m = _read_mounts(kd)
+            if letter:
+                m[v.name] = {"letter": letter, "pid": os.getpid(),
+                             "pid_started": _proc_started(os.getpid())}
+            else:
+                m.pop(v.name, None)
+            kd.mkdir(parents=True, exist_ok=True)
+            tmp = _mounts_path(kd).with_suffix(".tmp")
+            tmp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(_mounts_path(kd))
+    except OSError as exc:
+        log.debug("마운트 기록 실패(동작에는 영향 없음): %s", exc)
+
+
+def _proc_started(pid: int) -> float:
+    try:
+        import psutil
+        return float(psutil.Process(pid).create_time())
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _owner_alive(rec: dict) -> bool:
+    try:
+        from .recorder.lock import _alive
+        return _alive(int(rec.get("pid") or 0), float(rec.get("pid_started") or 0.0))
+    except Exception:  # noqa: BLE001 — 모르면 살아 있다고 봄(남의 마운트를 내리지 않게)
+        return True
+
+
+def _is_veracrypt_letter(letter: str) -> bool:
+    if not _is_windows():
+        return False
+    buf = ctypes.create_unicode_buffer(1024)
+    if not ctypes.windll.kernel32.QueryDosDeviceW(f"{letter}:", buf, 1024):
+        return False
+    return "veracrypt" in buf.value.lower()
+
+
+def release_stale(state_dir: Path, *, tools: Tools | None = None, run=None) -> int:
+    """주인 프로세스가 죽었는데 남은 우리 마운트를 내림. 내린 수."""
+    kd = Path(state_dir) / KEY_DIR
+    m = _read_mounts(kd)
+    if not m:
+        return 0
+    t = tools or find_tools()
+    n = 0
+    for name, rec in list(m.items()):
+        if _owner_alive(rec):
+            continue
+        letter = str(rec.get("letter") or "")
+        if t is not None and letter and _is_veracrypt_letter(letter):
+            r = (run or _run)(dismount_cmd(t, letter))
+            if r.returncode != 0:
+                log.warning("주인 없는 암호 컨테이너 마운트를 내리지 못했습니다(%s:): %s", letter, name)
+                continue
+            log.info("주인 없는 암호 컨테이너 마운트를 내렸습니다(%s:): %s", letter, name)
+            n += 1
+        with _mounts_lock:
+            cur = _read_mounts(kd)
+            cur.pop(name, None)
+            try:
+                _mounts_path(kd).write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+    return n
+
+
+def prune_orphans(overflow_bases: list[Path], state_dir: Path, *, min_age_s: float = 3600) -> int:
+    """짝 잃은 것 정리. 지운 수.
+      - 암호가 없는 컨테이너: 누구도 열 수 없음 → 지움.
+      - 컨테이너가 없는 암호: 모든 넘김 드라이브가 꽂혀 있는데도 없을 때만(빠진 USB 에 있을 수 있음).
+    만드는 중(암호 먼저, 컨테이너 나중)을 건드리지 않게 min_age_s 보다 오래된 것만."""
+    now = time.time()
+    kd = Path(state_dir) / KEY_DIR
+    mounted = set(_read_mounts(kd))
+    gone = 0
+    names: set[str] = set()
+    all_present = True
+    for base in overflow_bases:
+        vdir = Path(base) / VAULT_DIR
+        if not Path(Path(base).anchor or base).exists():
+            all_present = False
+            continue
+        for c in vdir.glob(f"*{SUFFIX}"):
+            names.add(c.stem)
+            try:
+                old = now - c.stat().st_mtime > min_age_s
+            except OSError:
+                continue
+            if old and c.stem not in mounted and not key_path(state_dir, c.stem).exists():
+                try:
+                    c.unlink()
+                    gone += 1
+                    log.info("암호가 없어 열 수 없는 컨테이너를 지웠습니다: %s", c.name)
+                except OSError as exc:
+                    log.warning("짝 잃은 컨테이너를 지우지 못했습니다(%s): %s", c.name, exc)
+    if all_present:
+        for k in kd.glob("*.key"):
+            try:
+                old = now - k.stat().st_mtime > min_age_s
+            except OSError:
+                continue
+            if old and k.stem not in names and k.stem not in mounted:
+                k.unlink(missing_ok=True)
+                gone += 1
+                log.info("컨테이너가 없는 암호를 지웠습니다: %s", k.name)
+    return gone
+
+
+def reap_orphans(*, run=subprocess.run) -> bool:
+    """대화상자에 멈춘 고아 VeraCrypt 가 있을 수 있으면 SYSTEM 작업(VaultReaper)을 깨움.
+    VeraCrypt 메모리 보호 때문에 같은 사용자도 못 죽입니다(실측 'Access is denied').
+    작업은 /silent 로 우리가 띄웠고 부모가 죽었거나 20분 넘은 것만 죽입니다."""
+    if not _is_windows():
+        return False
+    try:
+        r = run(["tasklist", "/FI", "IMAGENAME eq VeraCrypt*", "/NH"], capture_output=True, text=True,
+                errors="replace", timeout=30, creationflags=_NO_WINDOW)
+        if "veracrypt" not in (r.stdout or "").lower():
+            return False
+        r = run(["schtasks", "/run", "/tn", REAPER_TASK], capture_output=True, text=True,
+                errors="replace", timeout=30, creationflags=_NO_WINDOW)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("VaultReaper 를 깨우지 못했습니다: %s", exc)
+        return False
+
+
 def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.0) -> Vault:
     t = tools or ensure_tools()
     letter = free_letter()
@@ -544,6 +700,7 @@ def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.
     if r.returncode != 0 or not root.exists():
         raise VaultUnavailable(f"암호 컨테이너를 마운트하지 못했습니다(코드 {r.returncode}): {v.name}")
     v.letter = letter
+    _note_mount(v, letter)
     return v
 
 
@@ -553,6 +710,7 @@ def dismount(v: Vault, *, tools: Tools | None = None, run=_run) -> bool:
     t = tools or ensure_tools()
     r = run(dismount_cmd(t, v.letter))
     if r.returncode == 0:
+        _note_mount(v, None)
         v.letter = ""
         return True
     log.error("암호 컨테이너 해제 실패(코드 %s): %s", r.returncode, v.name)

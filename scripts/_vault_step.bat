@@ -12,8 +12,8 @@ REM    (setup.bat -> install_ffmpeg.bat) do not ask twice.
 REM  - SN_VAULT_SKIP=1 turns it off.
 REM  NOT for Task Scheduler scripts: nobody is there to approve UAC.
 REM =====================================================================
-if exist "%ProgramFiles%\VeraCrypt\VeraCrypt.exe" exit /b 0
-if defined ProgramW6432 if exist "%ProgramW6432%\VeraCrypt\VeraCrypt.exe" exit /b 0
+if exist "%ProgramFiles%\VeraCrypt\VeraCrypt.exe" goto :sn_reaper
+if defined ProgramW6432 if exist "%ProgramW6432%\VeraCrypt\VeraCrypt.exe" goto :sn_reaper
 if "%SN_VAULT_SKIP%"=="1" exit /b 0
 if defined SN_VAULT_TRIED exit /b 0
 set "SN_VAULT_TRIED=1"
@@ -29,4 +29,19 @@ if errorlevel 3 (
     call "%~dp0_say.bat" vault_install_failed
 )
 echo.
+exit /b 0
+
+:sn_reaper
+REM VeraCrypt is installed. Make sure the SYSTEM task that kills orphaned
+REM VeraCrypt error dialogs exists (scriptsault_reaper_task.ps1). VeraCrypt
+REM memory protection stops normal users from killing them. One query when
+REM present; registers once (UAC) when missing. Never fails the caller.
+schtasks /query /tn "\Sync Note\VaultReaper" >nul 2>&1
+if not errorlevel 1 exit /b 0
+if "%SN_VAULT_SKIP%"=="1" exit /b 0
+if defined SN_REAPER_TRIED exit /b 0
+set "SN_REAPER_TRIED=1"
+if not defined SN_PS set "SN_PS=powershell"
+call "%~dp0_say.bat" vault_reaper
+"%SN_PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0vault_reaper_task.ps1"
 exit /b 0
