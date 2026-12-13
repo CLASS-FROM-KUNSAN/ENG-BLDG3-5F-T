@@ -774,7 +774,7 @@ class RecordingSession:
     def _discard(self, v) -> None:
         try:
             from .. import vault
-            vault.destroy(v)
+            vault.destroy(v, forget_key=True)         # 아무것도 안 담김 — 키링 백업도 필요 없음
         except Exception as exc:  # noqa: BLE001
             log.warning("쓰지 않은 암호 컨테이너를 지우지 못했습니다(지킴이가 다시): %s", exc)
 

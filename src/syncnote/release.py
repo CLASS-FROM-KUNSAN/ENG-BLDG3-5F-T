@@ -654,6 +654,24 @@ class ReleaseUploader:
         self._release_cache[tag] = found
         return found
 
+    def forget(self, tag: str) -> None:
+        """tag 의 릴리스·에셋 캐시를 버림 — 다음 조회는 GitHub 에 새로 물어봄.
+
+        올릴 때 캐시에 '올렸다'고 적어 두므로(_remember_asset), 지우기 전 확인을 캐시로 하면
+        GitHub 가 아니라 자기 기억을 믿게 됩니다. 확인(삭제 안전장치)은 이걸 먼저 부릅니다."""
+        rel = self._release_cache.pop(tag, None)
+        if isinstance(rel, dict) and rel.get("id") is not None:
+            self._asset_cache.pop(int(rel["id"]), None)
+
+    def tag_exists(self, tag: str) -> bool:
+        """GitHub 저장소에 git 태그 refs/tags/<tag> 가 실제로 있나(캐시 없이). dry-run 은 False.
+
+        초안(draft) 릴리스는 에셋을 가져도 태그가 없을 수 있습니다 — 릴리스만 보고는 모릅니다."""
+        if self.dry_run:
+            return False
+        found = self._request("GET", f"{API}/repos/{self.owner}/{self.repo}/git/ref/tags/{tag}")
+        return isinstance(found, dict) and found.get("ref") == f"refs/tags/{tag}"
+
     def find_asset(self, tag: str, name: str) -> dict[str, Any] | None:
         """tag 릴리스에서 이름이 name 인 에셋. 릴리스나 에셋이 없으면 None.
 

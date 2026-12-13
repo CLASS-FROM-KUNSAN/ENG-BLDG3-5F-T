@@ -210,11 +210,15 @@ def clean(yes: bool) -> int:
     q = Queue(Path(layout.state) / QUEUE_FILE)
     qdrop = [i for i in q.items if any(str(i.get("label", "")) == lb or str(i.get("label", "")).startswith(lb)
                                        for lb in labels)]
-    print("2) 지울 테스트 흔적:" if paths or qdrop else "2) 남은 테스트 흔적 없음")
+    kr_left = [n for n in V.keyring_names() if n.startswith(PREFIX)]
+    print("2) 지울 테스트 흔적:" if paths or qdrop or kr_left else "2) 남은 테스트 흔적 없음")
     for p in paths:
         print(f"   {p}")
     for i in qdrop:
         print(f"   전사 대기 항목: {i.get('label')}")
+    for n in V.keyring_names():
+        if n.startswith(PREFIX):
+            print(f"   키링 백업: {V._svc(n)}")
     if not yes:
         print("   (목록만 — 지우려면 --yes)")
         return 0
@@ -228,6 +232,9 @@ def clean(yes: bool) -> int:
     if qdrop:
         q.items = [i for i in q.items if i not in qdrop]
         q.save()
+    for n in V.keyring_names():                    # 테스트 컨테이너의 키링 백업
+        if n.startswith(PREFIX):
+            V.keyring_forget(n)
     left = [Path(r) for r in _drive_roots() for n in LEFTOVER_DRIVE_DIRS if (Path(r) / n).exists()]
     print(f"   지웠습니다. 못 지운 것 {failed}개{', 남은 드라이브 흔적: ' + str(left) if left else ''}")
     return 1 if failed else 0

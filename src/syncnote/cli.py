@@ -1549,12 +1549,40 @@ def _split_manifest_name(asset_name: str) -> str | None:
     return None
 
 
-def _confirm_remote(up, rec: dict, path: Path) -> bool:
+def _verify_on_github(up, rec: dict, path: Path) -> tuple[bool, str]:
+    """정규화 삭제 안전장치 — 로컬 원본(암호 컨테이너 등)을 지우기 전에 반드시 통과해야 함.
+
+    캐시를 버리고(up.forget) GitHub 에 새로 물어 세 가지를 교차확인합니다(사용자 결정 2026-12-14):
+      1) 릴리스: tag 의 릴리스가 있고, 게시됨(초안 아님), tag_name 이 같음
+      2) 태그:   git refs/tags/<tag> 가 실제로 있음(초안 릴리스는 태그 없이 에셋만 있을 수 있음)
+      3) 에셋:   이름·크기 + GitHub SHA-256 이 로컬 sha256 과 같음 — 해시가 없으면 실패(엄격)
+    (확인됨, 이유)."""
+    tag = str(rec.get("tag") or "")
+    if not tag or not rec.get("asset"):
+        return False, "업로드 기록(태그·에셋 이름)이 없음"
+    try:
+        up.forget(tag)
+        rel = up.get_release(tag)
+        if not rel:
+            return False, f"GitHub 릴리스 없음: {tag}"
+        if rel.get("draft") or str(rel.get("tag_name") or "") != tag:
+            return False, f"릴리스가 초안이거나 태그 이름이 다름: {tag}"
+        if not up.tag_exists(tag):
+            return False, f"GitHub 태그 없음: refs/tags/{tag}"
+        if not _confirm_remote(up, rec, path, strict=True):
+            return False, f"릴리스 에셋이 없거나 SHA-256 이 다름: {tag}/{rec.get('asset')}"
+    except Exception as exc:  # noqa: BLE001 — 확인 못 하면 '안 됨'(지우지 않음)
+        return False, f"GitHub 확인 실패: {exc}"
+    return True, "릴리스·태그·SHA-256 확인"
+
+
+def _confirm_remote(up, rec: dict, path: Path, *, strict: bool = False) -> bool:
     """릴리스에 이 파일이 '정말' 있나 — 이름·크기에 더해 GitHub 의 SHA-256(digest)까지.
 
     크기만 보면 크기가 같은 다른 내용을 못 잡습니다. GitHub 는 에셋마다 sha256 을 주고(실측:
     로컬 sha256 과 정확히 일치), 주지 않는 옛 에셋은 크기로만 봅니다. 나눠 올린 큰 파일은
     매니페스트를 받아 원본 해시와 조각마다의 해시·크기를 맞춥니다.
+    strict: GitHub 해시가 없으면(옛 에셋) 크기만으로 통과시키지 않음 — 삭제 안전장치용.
     """
     from .release import digest_of
 
@@ -1567,6 +1595,8 @@ def _confirm_remote(up, rec: dict, path: Path) -> bool:
         if int(asset.get("size", -1)) != path.stat().st_size:
             return False
         got = digest_of(asset)
+        if strict and not (got and local_sha):
+            return False
         return not (got and local_sha) or got == local_sha
     # 나눠 올린 큰 파일: 매니페스트(마지막 업로드)까지 있어야 완료
     man_asset = up.find_asset(rec["tag"], manifest_name)
@@ -1582,9 +1612,9 @@ def _confirm_remote(up, rec: dict, path: Path) -> bool:
         if pa is None or int(pa.get("size", -1)) != int(part["size"]):
             return False
         got = digest_of(pa)
-        if got and got != part["sha256"]:
+        if (strict and not got) or (got and got != part["sha256"]):
             return False
-    return True
+    return bool(local_sha) or not strict
 
 
 def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
@@ -1945,7 +1975,6 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
     from . import vault as V
     from .recorder import guard as G
     from .recorder import recover
-    from .state import sha256_file
     from .transcribe.batch import QUEUE_FILE, Queue
 
     # 먼저 뒷정리(교차검증 2026-12-14): 대화상자에 멈춘 고아 VeraCrypt(SYSTEM 작업으로만 죽음),
@@ -1991,21 +2020,54 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
                     all_up = False
                     break
                 _upload_recording_file(cfg, store, up, path, day, bool(origin.get("in_class")))
-                digest = sha256_file(path)
-                rec = store.data.get("uploaded", {}).get(digest) or {}
-                if not rec or not _confirm_remote(up, {**rec, "sha256": digest}, path):
-                    all_up = False
-                    break
         except Exception as exc:  # noqa: BLE001 — 하나가 실패해도 지우지 않고 다음에
             log.warning("암호 컨테이너 정리 중 실패(지우지 않음): %s — %s", v.name, exc)
             all_up = False
-        if all_up and v.name not in waiting and V.destroy(v):
-            log.info("암호 컨테이너를 지웠습니다(업로드·전사 끝): %s", v.name)
-            gone += 1
-            continue
+        if all_up and v.name not in waiting:
+            # 정규화 안전장치: 올린 뒤 따로 한 번 더, 컨테이너 안 '모든' 파일을 GitHub 에 새로 물어
+            # 릴리스·태그·SHA-256 교차확인. 하나라도 안 되면 지우지 않음(키링 백업도 그대로).
+            ok, why = _vault_verified_on_github(cfg, layout, store, v, origin)
+            if ok and V.destroy(v, forget_key=True):
+                log.info("암호 컨테이너를 지웠습니다(GitHub 릴리스·태그 확인, 전사 끝): %s", v.name)
+                gone += 1
+                continue
+            if not ok:
+                log.warning("암호 컨테이너를 지우지 않습니다 — GitHub 교차확인 실패: %s — %s", v.name, why)
         V.dismount(v)
         kept += 1
     return gone, kept
+
+
+def _vault_verified_on_github(cfg, layout: Layout, store, v, origin: dict) -> tuple[bool, str]:
+    """마운트된 컨테이너 안 모든 올릴 파일이 GitHub 에 있는지(_verify_on_github). (확인됨, 이유)."""
+    from datetime import datetime as _dt
+
+    from .recorder import guard as G
+    from .state import sha256_file
+
+    root = v.mounted_root / "recordings"
+    n = 0
+    for t in G.tracked_files(root):
+        path = t.path
+        course_id, label, day = _file_origin(layout, path)
+        course_id = str(origin.get("course_id") or course_id)
+        label = str(origin.get("label") or label)
+        try:
+            day = _dt.strptime(str(origin.get("day")), "%Y-%m-%d").date()
+        except ValueError:
+            pass
+        course = _resolve_course(cfg, course_id=course_id, label=label,
+                                 when=_dt.combine(day, _dt.min.time()))
+        up = _uploader(cfg, course=course, what=path.name)
+        if up is None:
+            return False, f"올릴 곳을 정할 수 없음: {path.name}"
+        digest = sha256_file(path)
+        rec = store.data.get("uploaded", {}).get(digest) or {}
+        ok, why = _verify_on_github(up, {**rec, "sha256": digest}, path)
+        if not ok:
+            return False, f"{path.name}: {why}"
+        n += 1
+    return True, f"{n}개 파일 확인"
 
 
 def _rel_to_any(path: Path, roots) -> Path:

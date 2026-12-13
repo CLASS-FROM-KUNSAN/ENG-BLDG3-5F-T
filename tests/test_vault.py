@@ -140,7 +140,8 @@ def _sweep(layout, monkeypatch, *, upload_ok=True, confirm_ok=True):
 
     monkeypatch.setattr(cli, "_upload_recording_file", upload)
     monkeypatch.setattr(cli, "_uploader", lambda *a, **k: object())
-    monkeypatch.setattr(cli, "_confirm_remote", lambda up, rec, path: confirm_ok)
+    monkeypatch.setattr(cli, "_verify_on_github",
+                        lambda up, rec, path: (confirm_ok, "ok" if confirm_ok else "태그 없음"))
     return cli._sweep_vaults(_Cfg(), layout, mux=lambda *a, **k: None), sent
 
 
@@ -285,7 +286,7 @@ def test_real_veracrypt_create_mount_write_hide_destroy(tmp_path):
         V.mount(v)       # 다시 열어도 내용이 그대로인지
         assert f.read_text(encoding="utf-8") == "lecture"
     finally:
-        assert V.destroy(v)
+        assert V.destroy(v, forget_key=True)
     assert not v.container.exists() and not v.key_file.exists()
 
 
@@ -702,3 +703,159 @@ def test_orphan_keys_kept_while_an_overflow_drive_is_unplugged(tmp_path):
         import pytest
         pytest.skip("드라이브 글자 개념은 Windows")
     assert V.prune_orphans([missing], state) == 0 and k.exists(), "빠진 USB 에 짝이 있을 수 있음"
+
+
+
+# ---------------------------------------------------------------------------
+#  <2> 정규화 삭제 안전장치: GitHub 릴리스·태그·SHA-256 교차확인 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+class _FakeUp:
+    def __init__(self, *, release=True, draft=False, tag=True, digest=True, size=7):
+        self.release, self.draft, self.tag, self.digest, self.size = release, draft, tag, digest, size
+        self.forgot = []
+
+    def forget(self, tag):
+        self.forgot.append(tag)
+
+    def get_release(self, tag):
+        return {"id": 1, "tag_name": tag, "draft": self.draft} if self.release else None
+
+    def tag_exists(self, tag):
+        return self.tag
+
+    def find_asset(self, tag, name):
+        import hashlib
+        a = {"name": name, "size": self.size}
+        if self.digest:
+            a["digest"] = "sha256:" + hashlib.sha256(b"lecture").hexdigest()
+        return a
+
+
+@pytest.mark.parametrize("up,ok", [
+    ({}, True),
+    ({"release": False}, False),
+    ({"draft": True}, False),
+    ({"tag": False}, False),           # 초안처럼 태그 없이 에셋만
+    ({"digest": False}, False),        # 해시 없으면 크기만으로 통과시키지 않음(엄격)
+    ({"size": 8}, False),
+])
+def test_verify_on_github_needs_release_tag_and_sha(tmp_path, up, ok):
+    import hashlib
+
+    from syncnote import cli
+    f = tmp_path / "a.mkv"
+    f.write_bytes(b"lecture")
+    u = _FakeUp(**up)
+    rec = {"tag": "lecture-recordings-2026-12-14", "asset": "PC-1_a.mkv",
+           "sha256": hashlib.sha256(b"lecture").hexdigest()}
+    got, why = cli._verify_on_github(u, rec, f)
+    assert got is ok, why
+    assert u.forgot == ["lecture-recordings-2026-12-14"], "캐시가 아니라 GitHub 에 새로 물어봄"
+
+
+def test_verify_on_github_fails_closed_on_errors(tmp_path):
+    from syncnote import cli
+    f = tmp_path / "a.mkv"
+    f.write_bytes(b"x")
+
+    class Boom(_FakeUp):
+        def get_release(self, tag):
+            raise RuntimeError("401")
+
+    assert cli._verify_on_github(Boom(), {"tag": "t", "asset": "a"}, f)[0] is False
+    assert cli._verify_on_github(_FakeUp(), {}, f)[0] is False, "업로드 기록 없으면 지우지 않음"
+
+
+# ---------------------------------------------------------------------------
+#  <1> 키링 백업: 예기치 않은 종료 복구, GitHub 확인 뒤에만 지움 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+class _FakeKeyring:
+    def __init__(self):
+        self.d = {}
+
+    def get_password(self, svc, user):
+        return self.d.get((svc, user))
+
+    def set_password(self, svc, user, pw):
+        self.d[(svc, user)] = pw
+
+    def delete_password(self, svc, user):
+        self.d.pop((svc, user))
+
+
+@pytest.fixture
+def kr(monkeypatch):
+    k = _FakeKeyring()
+    monkeypatch.setattr(V, "_kr", lambda: k)
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    monkeypatch.setattr(V, "unprotect", lambda b: b[1:] if b[:1] == b"P" else (_ for _ in ()).throw(OSError("bad")))
+    return k
+
+
+def test_keyring_backup_holds_key_and_drive_and_letter(kr, tmp_path):
+    v = V.Vault(tmp_path / "D" / "sync-note-overflow" / ".v" / "n1.hc", tmp_path / "k" / "n1.key")
+    assert V.keyring_backup(v, "pw1")
+    e = V.keyring_get("n1")
+    assert e["pw"] == "pw1" and e["container"].endswith("n1.hc") and "drive" in e and "root" in e["drive"]
+    assert V.keyring_names() == ["n1"]
+    V.keyring_set_letter("n1", "Z")
+    assert V.keyring_get("n1")["letter"] == "Z"
+    V.keyring_forget("n1")
+    assert V.keyring_get("n1") is None and V.keyring_names() == []
+
+
+def test_password_falls_back_to_keyring_and_restores_the_key_file(kr, tmp_path):
+    """예기치 않은 종료로 봉인 암호 파일이 없거나 깨져도 키링 백업으로 연다."""
+    kp = tmp_path / "state" / V.KEY_DIR / "n2.key"
+    v = V.Vault(tmp_path / "n2.hc", kp)
+    V.keyring_backup(v, "pw2")
+    assert v.password() == "pw2" and kp.exists(), "없던 파일을 되살림"
+    kp.write_bytes(b"garbage")
+    assert v.password() == "pw2", "깨진 파일이어도"
+
+
+def test_pending_finds_vault_whose_key_file_was_lost(kr, tmp_path):
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n3.hc"
+    c.write_bytes(b"x")
+    state = tmp_path / "state"
+    V.keyring_backup(V.Vault(c, V.key_path(state, "n3")), "pw3")
+    got = V.pending([], state)                       # overflow_roots.json 을 잃었어도 키링으로
+    assert [p.name for p in got] == ["n3"] and V.key_path(state, "n3").exists()
+
+
+def test_prune_restores_from_keyring_instead_of_deleting(kr, tmp_path):
+    import time as _time
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n4.hc"
+    c.write_bytes(b"x")
+    os.utime(c, (_time.time() - 7200,) * 2)
+    state = tmp_path / "state"
+    V.keyring_backup(V.Vault(c, V.key_path(state, "n4")), "pw4")
+    assert V.prune_orphans([base], state) == 0
+    assert c.exists() and V.key_path(state, "n4").exists(), "암호 파일만 없으면 지우지 말고 되살림"
+
+
+def test_destroy_keeps_keyring_unless_told(kr, tmp_path):
+    c = tmp_path / "n5.hc"
+    c.write_bytes(b"x")
+    v = V.Vault(c, tmp_path / "n5.key")
+    V.keyring_backup(v, "pw5")
+    assert V.destroy(v)
+    assert V.keyring_get("n5") is not None, "GitHub 확인 없이 지운 경우엔 백업을 남김"
+    c.write_bytes(b"x")
+    assert V.destroy(v, forget_key=True) and V.keyring_get("n5") is None
+
+
+def test_sweep_forgets_keyring_only_after_github_verification(fake, monkeypatch, kr):
+    layout, over, _ = fake
+    v = _segment_in_vault(layout, over)
+    V.keyring_backup(v, "pw")
+    (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=False)
+    assert (gone, kept) == (0, 1) and V.keyring_get(v.name) is not None, "확인 실패: 컨테이너·키링 모두 남김"
+    (gone, kept), _ = _sweep(layout, monkeypatch, confirm_ok=True)
+    assert (gone, kept) == (1, 0) and V.keyring_get(v.name) is None, "확인되면 키링도 지움"
