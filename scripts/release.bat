@@ -7,6 +7,8 @@ REM  Usage:  scripts\release.bat v0.3.0
 REM =====================================================================
 setlocal
 call "%~dp0_common.bat"
+REM VeraCrypt install step for scripts a person runs (no-op once installed).
+call "%~dp0_vault_step.bat"
 
 set "TAG=%~1"
 if "%TAG%"=="" (

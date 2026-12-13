@@ -7,6 +7,8 @@ REM    set_password.bat 1     eClass password
 REM  (the timetable editor opens it like this when the password is missing).
 REM =====================================================================
 call "%~dp0_common.bat"
+REM VeraCrypt install step for scripts a person runs (no-op once installed).
+call "%~dp0_vault_step.bat"
 
 set "CHOICE=%~1"
 if not "%CHOICE%"=="" goto :run
