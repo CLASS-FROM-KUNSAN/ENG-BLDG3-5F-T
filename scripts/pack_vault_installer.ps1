@@ -7,7 +7,7 @@
 #
 # The generated installer: self-elevates (one UAC approval) -> writes the MSI to a temp
 # file -> verifies SHA-256 (pinned) and Authenticode signer (IDRIX) -> opens the REAL setup
-# wizard and clicks through it with Windows UI Automation (scriptsault_wizard_install.ps1,
+# wizard and clicks through it with Windows UI Automation (scripts\vault_wizard_install.ps1,
 # embedded). No `msiexec /qn` silent install (user decision 2026-12-13).
 #
 # Usage (run where the MSI is):
@@ -89,9 +89,12 @@ try {
     }
 
     # No /qn (user decision 2026-12-13): open the real setup wizard and click through it with
-    # UI Automation. The driver is scriptsault_wizard_install.ps1, embedded verbatim below.
+    # UI Automation. The driver is scripts\vault_wizard_install.ps1, embedded verbatim below.
     $wiz = Join-Path $tmp "vault_wizard_install.ps1"
     [IO.File]::WriteAllText($wiz, $Wizard, (New-Object System.Text.UTF8Encoding($false)))
+    # Same folder as the wizard: it registers the SYSTEM VaultReaper task after a successful install
+    # (kills orphaned VeraCrypt error dialogs). Embedded as Base64 (it contains its own here-string).
+    [IO.File]::WriteAllBytes((Join-Path $tmp "vault_reaper_task.ps1"), [Convert]::FromBase64String($ReaperB64))
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wiz -Msi $msi -NoElevate
     if (Test-Path -LiteralPath $exe) { Write-Host "Installed via the setup wizard (UI Automation)."; exit 0 }
     Write-Error "VeraCrypt install did not complete."; exit 1
@@ -112,6 +115,8 @@ if ($wizSrc -match "(?m)^'@") { throw "vault_wizard_install.ps1 must not contain
 [void]$sb.AppendLine("`$Wizard = @'")
 [void]$sb.AppendLine($wizSrc.TrimEnd())
 [void]$sb.AppendLine("'@")
+$reaperB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot "vault_reaper_task.ps1")))
+[void]$sb.AppendLine("`$ReaperB64 = `"$reaperB64`"")
 [void]$sb.AppendLine($head)
 [IO.File]::WriteAllText($Out, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "Wrote  : $Out ($([math]::Round((Get-Item $Out).Length/1MB,1)) MB)"

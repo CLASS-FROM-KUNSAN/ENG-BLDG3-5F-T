@@ -684,6 +684,11 @@ class RecordingSession:
         # 그만큼 세그먼트 사이 소리가 빔). 뒤에서 미리 만들어 마운트해 두고(_spare), 여기서는 준비된
         # 것만 씁니다. 아직 없으면 기다리지 않고 이번 세그먼트는 원래 자리(비상 공간)에.
         base = Path(root).parent
+        try:
+            # 준비(뒤에서 만듦)보다 먼저 적음 — 쓰기 전에 세션이 죽어도 지킴이가 그 드라이브를 찾게.
+            storage.remember_root(self.layout.state, Path(root))
+        except OSError as exc:
+            log.debug("넘김 드라이브를 적지 못했습니다: %s", exc)
         v, err = self._take_spare(base)
         self._start_spare(base)                    # 다음 세그먼트용을 곧바로 준비
         if v is None:

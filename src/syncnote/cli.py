@@ -1948,6 +1948,11 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
     from .state import sha256_file
     from .transcribe.batch import QUEUE_FILE, Queue
 
+    # 먼저 뒷정리(교차검증 2026-12-14): 대화상자에 멈춘 고아 VeraCrypt(SYSTEM 작업으로만 죽음),
+    # 주인이 죽은 마운트(그대로 두면 다시 마운트가 안 돼 재부팅 때까지 못 지움), 짝 잃은 컨테이너·암호.
+    V.reap_orphans()
+    V.release_stale(layout.state)
+    V.prune_orphans(V.bases(layout), layout.state)
     pend = V.pending(V.bases(layout), layout.state)
     if not pend:
         return 0, 0

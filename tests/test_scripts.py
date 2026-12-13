@@ -535,7 +535,8 @@ def test_recording_and_gui_scripts_do_not_force_uac(name):
 # 답할 사람이 없으므로 넣지 않는다.
 HAND_RUN = ("setup", "doctor", "timetable_edit", "set_password", "devices", "record_now",
             "stream_now", "transcribe_queue", "eclass_probe", "open_data_folder", "install_ffmpeg",
-            "audio_check", "release", "alfred_admin", "install_vault", "show_timetable")
+            "audio_check", "release", "alfred_admin", "install_vault", "show_timetable",
+            "vault_test_make", "vault_test_clean")
 SCHEDULED = ("record_schedule", "record_watch", "record_guard", "eclass_sync", "transcribe_run",
              "remote_ops", "update", "home_backup", "home_prune", "record_audio", "stream_schedule",
              "activity_host")
@@ -586,3 +587,10 @@ def test_vault_step_tells_deferred_from_failed():
     t = (SCRIPTS / "_vault_step.bat").read_bytes().decode("ascii")
     assert t.index("errorlevel 3") < t.index("errorlevel 1"), "errorlevel N 은 N 이상 — 3 을 먼저"
     assert "vault_install_deferred" in t
+
+
+def test_vault_step_registers_the_reaper_when_veracrypt_is_present():
+    t = (SCRIPTS / "_vault_step.bat").read_bytes().decode("ascii")
+    i = t.index(":sn_reaper")
+    assert 'goto :sn_reaper' in t and "vault_reaper_task.ps1" in t[i:]
+    assert "SN_REAPER_TRIED" in t[i:], "한 콘솔에서 한 번만 묻기"

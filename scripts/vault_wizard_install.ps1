@@ -171,6 +171,15 @@ if (-not $proc.HasExited) {
 $code = if ($proc.HasExited) { $proc.ExitCode } else { "running" }
 if (-not $seen) { Say "No wizard window appeared for msiexec pid $($proc.Id)." }
 
-if (Test-Path -LiteralPath $exe) { Say "Installed via the wizard (msiexec exit $code)."; exit 0 }
+if (Test-Path -LiteralPath $exe) {
+    Say "Installed via the wizard (msiexec exit $code)."
+    # Already elevated here: also register the SYSTEM task that kills orphaned VeraCrypt
+    # error dialogs (no second UAC). Failure does not undo the install.
+    try {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "vault_reaper_task.ps1") -NoElevate | Out-Null
+        Say "VaultReaper task registered (exit $LASTEXITCODE)."
+    } catch { Say "VaultReaper task not registered: $($_.Exception.Message)" }
+    exit 0
+}
 Say "VeraCrypt was NOT installed (msiexec exit $code). MSI log: $MsiLog"
 exit 1
