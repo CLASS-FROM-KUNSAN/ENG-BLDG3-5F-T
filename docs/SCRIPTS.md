@@ -100,6 +100,7 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `install_ffmpeg.bat` | ffmpeg 설치(setup 이 부름). 찾기 → 가져온 zip → pip → winget → 릴리스 목록(롤백) → 다운로드 폴더 zip, 파이썬이 없으면 winget → PowerShell zip. |
 | `audio_check.bat` | 소리 입출력 단계별 점검: 무음 → 마이크에 말하기 → 증폭해서 들어 보기 → 톤 → 잡음 → 요약. 마이크 소리가 실제로 들어오는 장치를 찾습니다(docs/TROUBLESHOOTING.md). |
 | `release.bat` | `vX.Y.Z` 태그를 만들어 푸시(GitHub Actions 가 릴리스). 이미 있는 태그·형식이 틀린 태그는 거부. |
+| `vault_rescue.bat` | 격리된 암호 컨테이너 살리기. 지킴이는 열 수 없는 컨테이너를 지우지 않고 `.v\.quarantine` 으로 옮기고 이슈를 냄 — 이것이 아는 암호(암호 파일·키링, 지문이 같은 다른 항목, 직접 입력)를 주 헤더 → **백업 헤더** 순으로 시도해 안의 파일 수·크기를 보여 주고, Y 면 되돌려 지킴이가 보통 흐름(올림 → GitHub 교차확인 → 삭제)으로 처리. 지우는 일 없음. `python -m syncnote.vault --rescue [--yes]`. |
 | `vault_test_make.bat` | **테스트 전용.** 남을 수 있는 암호 컨테이너(잠금 저장소) 상황을 일부러 만듦: 정상·주인 없는 마운트·암호 없는 컨테이너·컨테이너 없는 암호, `--dialog D:` 면 오류 대화상자에 멈춘 고아 VeraCrypt(그 드라이브가 2GB 덜 비었을 때). 운영과 분리(`<드라이브>\sync-note-vtest`, `<state>ault_test`). |
 | `vault_test_clean.bat` | **테스트 전용.** 먼저 운영과 같은 정리 함수(고아 VeraCrypt → SYSTEM 작업, 주인 없는 마운트 해제, 짝 잃은 컨테이너·암호)를 돌려 보고(이것이 테스트), 남은 테스트 흔적 목록을 보여 준 뒤 Y 면 지움. 운영 컨테이너(`sync-note-overflow`)·운영 암호는 건드리지 않음. |
 

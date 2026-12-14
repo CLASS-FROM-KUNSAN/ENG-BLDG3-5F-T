@@ -927,6 +927,8 @@ def _upload_recording_file(cfg, store: Store, uploader, path: Path, day,
         size=path.stat().st_size,
     )
     store.save()
+    if getattr(store, "path", None):                # 업로드 기록장 옆 = state
+        _note_vault_escrow(Path(store.path).parent, uploader, tag, result, path)
     if cfg.get("github.delete_local_after_upload"):
         if path.suffix.lower() == ".wav" and bool(cfg.get("transcribe.enabled", True)):
             # 합치기 실패로 따로 올린 WAV — 전사가 아직 이 파일을 씁니다.
@@ -1549,6 +1551,58 @@ def _split_manifest_name(asset_name: str) -> str | None:
     return None
 
 
+def _note_vault_escrow(state_dir: Path, uploader, tag: str, result: dict, path: Path) -> None:
+    """정규화 A1: 암호 컨테이너 안에서 올린 녹화(mkv·tracks.json — 암호 태그가 든 것)의 위치를 그
+    컨테이너의 주인 기록·키링에 적음. 첫 에셋 = 나눠 올렸으면 .part001(파일 앞부분).
+    state_dir = 업로드 기록장(store)이 있는 곳 = layout.state."""
+    if path.suffix.lower() not in (".mkv", ".json") or not result.get("assets"):
+        return
+    try:
+        from . import vault as V
+
+        V.note_escrow(state_dir, path, {"repo": f"{uploader.owner}/{uploader.repo}", "tag": tag,
+                                        "asset": result["assets"][0].get("name", "")})
+    except Exception as exc:  # noqa: BLE001 — 기록 실패가 업로드를 실패로 만들지 않음
+        log.debug("열쇠 위치 기록 생략: %s", exc)
+
+
+def github_password_source(cfg):
+    """정규화 A1 외부 출처: 열쇠 위치(주인 기록·키링)의 GitHub 에셋 앞 64KB 에서 암호를 읽음."""
+    from . import vault as V
+    from .recorder.ffmpeg_util import find_ffprobe
+    from .release import ReleaseUploader
+
+    def source(name: str, container: Path) -> list[str]:
+        out: list[str] = []
+        for p in V.escrow_pointers(name, container):
+            owner, _, repo = str(p.get("repo", "")).partition("/")
+            if not owner or not repo:
+                continue
+            up = ReleaseUploader(owner=owner, repo=repo, retry_count=int(cfg.get("github.retry_count", 4)),
+                                 retry_backoff=float(cfg.get("github.retry_backoff", 2.0)))
+            asset = up.find_asset(str(p["tag"]), str(p["asset"]))
+            if asset is None:
+                continue
+            size = int(asset.get("size") or 0)
+            pw = ""
+            if size <= V.ESCROW_HEAD_BYTES or str(p["asset"]).endswith(".json"):
+                pw = V.password_from_head(up.download_asset(asset), ffprobe=find_ffprobe())
+            else:
+                for n in V.ESCROW_HEAD_STEPS:              # 64KB → 1MB → 8MB (필요할 때만 더)
+                    pw = V.password_from_head(up.download_asset_range(asset, 0, min(n, size) - 1),
+                                              ffprobe=find_ffprobe())
+                    if pw or n >= size:
+                        break
+            if pw and pw not in out:
+                out.append(pw)
+                log.info("GitHub 에 올라간 녹화의 정보에서 컨테이너 암호를 찾았습니다: %s ← %s/%s",
+                         name, p["tag"], p["asset"])
+                break
+        return out
+
+    return source
+
+
 def _verify_on_github(up, rec: dict, path: Path) -> tuple[bool, str]:
     """정규화 삭제 안전장치 — 로컬 원본(암호 컨테이너 등)을 지우기 전에 반드시 통과해야 함.
 
@@ -1979,11 +2033,13 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
 
     # 먼저 뒷정리(교차검증 2026-12-14): 대화상자에 멈춘 고아 VeraCrypt(SYSTEM 작업으로만 죽음),
     # 주인이 죽은 마운트(그대로 두면 다시 마운트가 안 돼 재부팅 때까지 못 지움), 짝 잃은 컨테이너·암호.
+    V.set_external_sources([github_password_source(cfg)])   # 복구 사다리 4단(A1): GitHub 열쇠 위치
     V.reap_orphans()
     V.release_stale(layout.state)
     bases = V.bases(layout)
     V.prune_orphans(bases, layout.state)
     V.reconcile_gone(layout.state, bases)
+    V.auto_rescue(layout)                          # 격리된 것도 자동 출처로 다시(간격 두고) — 열리면 되돌림
     pend = V.pending(bases, layout.state)
     if not pend:
         return 0, 0
