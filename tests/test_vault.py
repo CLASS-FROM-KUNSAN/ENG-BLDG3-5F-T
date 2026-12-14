@@ -1391,3 +1391,74 @@ def test_rescue_never_overwrites_an_existing_container(mnt, monkeypatch, tmp_pat
     rows = V.rescue(SimpleNamespace(state=v.key_file.parent.parent), apply=True, tools=tools, run=run,
                     typed=["good"])
     assert rows[0]["result"] == "conflict" and q.exists() and (base / V.VAULT_DIR / "n.hc").read_bytes() == b"other"
+
+
+# ---------------------------------------------------------------------------
+#  정규화 C: 쓰는 순서 — 암호 파일·키링이 포맷보다 먼저 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_create_backs_up_before_formatting_and_finalizes_after(tmp_path, monkeypatch, kr):
+    import types as _t
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    monkeypatch.setattr(V, "filesystem_of", lambda p: "NTFS")
+    monkeypatch.setattr(V, "owner_only", lambda p: True)
+    seen = {}
+
+    def run(cmd, **kw):
+        c = Path(cmd[cmd.index("/create") + 1])
+        seen["keyfile"] = V.key_path(tmp_path / "state", "n").exists()
+        seen["keyring"] = (V.keyring_get("n") or {}).get("state")
+        c.write_bytes(os.urandom(64) + b"x")
+        return _t.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    v = V.create(tmp_path / "D" / "sync-note-overflow", tmp_path / "state", "n",
+                 tools=V.Tools(Path("vc.exe"), Path("fmt.exe")), run=run)
+    assert seen == {"keyfile": True, "keyring": "creating"}, "포맷 전에 이미 두 곳에"
+    e = V.keyring_get("n")
+    assert e["state"] == "ok" and e["fp"] == V.fingerprint(v.container)
+
+
+def test_failed_create_forgets_the_creating_backup(tmp_path, monkeypatch, kr):
+    import types as _t
+    monkeypatch.setattr(V, "hide", lambda p: None)
+    monkeypatch.setattr(V, "filesystem_of", lambda p: "NTFS")
+    with pytest.raises(V.VaultUnavailable):
+        V.create(tmp_path / "D" / "sync-note-overflow", tmp_path / "state", "n",
+                 tools=V.Tools(Path("vc.exe"), Path("fmt.exe")),
+                 run=lambda *a, **k: _t.SimpleNamespace(returncode=1, stdout="", stderr=""))
+    assert V.keyring_get("n") is None and not V.key_path(tmp_path / "state", "n").exists()
+
+
+def test_interrupted_create_is_cleaned_without_grace(tmp_path, kr):
+    """포맷 도중 전원이 나가 컨테이너가 안 생긴 것: 담긴 것이 없으니 30일 기다리지 않음."""
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    state = tmp_path / "state"
+    kp = V.key_path(state, "n")
+    V._restore_key_file(kp, "pw") if os.name == "nt" else None
+    V.keyring_backup(V.Vault(base / V.VAULT_DIR / "n.hc", kp), "pw", state="creating")
+    assert V.reconcile_gone(state, [base]) == 1
+    assert V.keyring_get("n") is None and not kp.exists()
+
+
+def test_secrets_are_never_written_non_durably():
+    src = (Path(__file__).resolve().parents[1] / "src" / "syncnote" / "vault.py").read_text(encoding="utf-8")
+    assert "kp.write_bytes(" not in src and "key_file.write_bytes(" not in src
+
+
+def test_backfill_finalizes_a_creating_entry_when_the_container_exists(tmp_path, monkeypatch, kr):
+    """실측: 포맷 도중 부모가 죽어도 VeraCrypt Format 이 컨테이너를 끝까지 만듦 → 'creating' 을 마무리."""
+    _mine(monkeypatch)
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    monkeypatch.setattr(V, "unprotect", lambda b: b[1:])
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    state = tmp_path / "state"
+    kp = V.key_path(state, "n")
+    V._restore_key_file(kp, "pw")
+    V.keyring_backup(V.Vault(c, kp), "pw", state="creating")
+    V.pending([base], state)
+    e = V.keyring_get("n")
+    assert e["state"] == "ok" and e["fp"] == V.fingerprint(c) and V.owner_path(c).exists()
