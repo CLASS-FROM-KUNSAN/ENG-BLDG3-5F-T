@@ -162,6 +162,9 @@ function Press($el, [string]$what, $proc) {
     # Press a Win32 button down the ladder; returns the method that took effect, or "" if none did.
     $h = Hwnd $el
     if ($h -eq [IntPtr]::Zero) { return "" }
+    # Already gone before we pressed (closed by a person, or the page moved on): NOT our press -- do not
+    # take credit (seen in a demo log: "finish: parent=0 id=0" yet reported as pressed).
+    if (-not $Win32::IsWindow($h) -or -not $Win32::IsWindowVisible($h)) { return "already-closed(not pressed by us)" }
     $parent = $Win32::GetParent($h)
     if ($parent -eq [IntPtr]::Zero) { $parent = $Win32::GetAncestor($h, 1) }      # GA_PARENT
     $id = $Win32::GetDlgCtrlID($h)
