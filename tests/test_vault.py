@@ -405,13 +405,33 @@ def test_install_runs_the_wizard_driver_not_qn(monkeypatch):
 
 
 def test_wizard_script_drives_the_real_wizard():
-    """마법사 드라이버에 핵심 단계(승격·UIA·실제 MSI 버튼 이름)가 있고 /qn 이 없는지 고정."""
+    """마법사 드라이버 계약: 승격, 실제 MSI 이름, /qn 없음, 누르기 사다리(WM_COMMAND 먼저)와 확인,
+    Finish 는 msiexec 가 끝나야 완료, 팝업 정책(재시작·취소 확인은 No), 중첩 창(팝업) 처리."""
     ps = V.wizard_script().read_text(encoding="utf-8")
-    for needed in ("-Verb RunAs", "UIAutomationClient", "InvokePattern", "TogglePattern",
-                   "I accept the terms in the License Agreement", '"Next"', '"Install"', '"Finish"'):
+    for needed in ("-Verb RunAs", "UIAutomationClient", "i accept the terms in the license agreement",
+                   '"next"', '"install"', '"finish"',
+                   "WM_COMMAND", "Wait-Gone", "Bring-ToFront", "BM_CLICK", "Install-Confirmed",
+                   "restart|reboot", "are you sure you want to cancel", "IsWindowEnabled",
+                   "ControlType]::Window", "TimeoutSec", "HardCapSec"):
         assert needed in ps, f"마법사 드라이버에서 빠지면 안 되는 부분: {needed}"
     code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
-    assert "/qn" not in code and "Cancel" not in code
+    assert "/qn" not in code
+    assert 'name = "cancel"' not in code and 'name = "back"' not in code, "취소·뒤로는 절대 누르지 않음"
+    assert "$W::" not in code, "대소문자 무시: 루프 변수 $w 가 덮어씀 — $Win32 를 씀"
+    assert not any(ln.startswith("'@") for ln in ps.splitlines()), "오프라인 패커가 '@ 로 감싸 내장함"
+    # VeraCrypt 자체 설치 코드(SYSTEM)의 질문 상자는 UIPI 로 못 누름(실측) → 그 코드에 넘기는 UILEVEL 만
+    # 2 로 바꾸는 변환(MST). 마법사(전체 UI)는 그대로, 원본 MSI·서명도 그대로.
+    assert "New-QuietVendorTransform" in ps and "TRANSFORMS=" in ps and 'UILEVEL=2' in ps
+    assert "PreInst_SetData" in ps and "KeepVendorPrompts" in ps
+    assert "-not $r)" not in code, "COM 레코드는 PowerShell 이 비어 보이게 할 수 있음 — $null 비교"
+    assert all(ord(c) < 128 for c in ps), "ASCII 만(PowerShell 5.1·오프라인 패커)"
+    # 이름 찾기가 실패하면 실제 컨트롤 id 로(코드 기반) — 측정한 id 를 MSI 해시에 묶음, 허용 목록만 누름.
+    assert "Decide-ByUid" in ps and "Act-ById" in ps and "GetDlgItem" in ps and "ForceUidFallback" in ps
+    assert V.MSI_SHA256 in ps, "id 표는 vault.py 가 핀한 같은 MSI 에만"
+    for never in ("2726", "2766", "2793", "2914", "2915", "2920"):        # Cancel, Back, Yes, Change, Repair, Remove
+        assert never in ps, f"절대 누르지 않을 id 빠짐: {never}"
+    assert "DM_GETDEFID" in ps, "기본 단추를 맹목적으로 누르지 않는 이유(Progress/Prepare 의 기본=Cancel) 기록"
+
 
 
 @windows_only

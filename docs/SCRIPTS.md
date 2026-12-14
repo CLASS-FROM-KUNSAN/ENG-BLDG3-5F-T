@@ -80,6 +80,8 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `_no_python.bat` | 파이썬을 어디서도 못 찾았을 때 `%PY%` 가 가리키는 안내. |
 | `_say.bat` | `msg\<이름>.txt` 를 화면에 보여 줌(규칙 1). |
 | `_vault_step.bat` | **VeraCrypt 설치 단계.** 사람이 실행하는 모든 `.bat` 이 `_common.bat` 바로 뒤에 `call` 합니다(`setup.bat` 은 가상환경을 만든 뒤, `doctor.bat --json` 은 제외). 이미 설치돼 있으면 즉시 끝. 없으면 `python -m syncnote.vault --install` → 실제 설치 마법사 창을 띄워 `vault_wizard_install.ps1` 이 UI Automation 으로 진행(`/qn` 안 씀, UAC 승인 1회). 실패해도 부른 스크립트는 계속. 한 콘솔에서 한 번만(`SN_VAULT_TRIED`), `SN_VAULT_SKIP=1` 이면 끔. 작업 스케줄러 스크립트에는 넣지 않습니다(UAC 에 답할 사람이 없음) — `tests/test_scripts.py` 가 지킴. |
+| `vault_wizard_install.ps1` | VeraCrypt 실제 설치 마법사를 띄워 자동으로 진행(`/qn` 안 씀). 버튼은 **WM_COMMAND**(창이 뒤에 있어도 됨 — 실측: BM_CLICK 은 창이 비활성이면 안 먹어 Finish 화면이 남았음) → 창을 앞으로 + BM_CLICK → UIA 순서로 누르고 **눌렸는지 확인**(그 단추 창이 사라짐/msiexec 종료). Finish 는 msiexec 가 끝나야 완료, 안 되면 설치가 확인됐을 때만 WM_CLOSE·종료(종료 코드 4). 팝업(UIA 에서 마법사 안에 중첩된 창으로 보임 — 실측)은 따로 처리: 재시작·취소 확인은 **No**, 오류는 Retry 3번 뒤 OK, 모르는 창은 내용을 기록하고 둠. 시간 제한은 화면 변화가 없을 때부터(느린 PC 대비) + 45분 상한. |
+| `vault_wizard_selftest.ps1` | 위 드라이버 자체 시험(설치·삭제 없음, VeraCrypt 가 이미 설치된 PC 에서). 다른 창이 앞에 있는 상태로 유지보수 화면 → 취소 확인 팝업 → Finish 화면까지 드라이버의 함수로 눌러 보고 확인. `-Msi <msi>` |
 | `vault_reaper_task.ps1` | VeraCrypt 가 `/silent` 여도 오류 대화상자를 띄우고 멈추는데, 부모가 죽으면 VeraCrypt 메모리 보호 때문에 같은 사용자도 못 죽임(실측 Access is denied). 그래서 **SYSTEM** 작업 `\Sync Note\VaultReaper` 를 등록(관리자, VeraCrypt 설치 직후 또는 `_vault_step.bat`). 실행 내용은 파일이 아닌 작업 안 내장 명령(사용자가 레포를 고쳐 SYSTEM 으로 실행 못 하게), 일반 사용자는 **실행만**(지킴이가 필요할 때 깨움), 10분마다·부팅 때도. `/silent` 로 우리가 띄웠고 부모가 죽었거나 20분 넘은 `VeraCrypt*.exe` 만 죽임. 기록 `%ProgramData%\sync-noteault_reaper.log`(명령줄=암호는 안 남김). |
 | `hidden.vbs` | 작업 스케줄러가 `.bat` 을 창 없이 띄울 때 씀. |
 

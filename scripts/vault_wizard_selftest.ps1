@@ -1,0 +1,149 @@
+# Self-test of the wizard driver (vault_wizard_install.ps1) on the REAL VeraCrypt MSI UI -- changes nothing.
+#
+# Needs VeraCrypt ALREADY installed: the MSI then opens in maintenance mode, and this walks
+#   Welcome(Next) -> maintenance page -> Cancel -> "Are you sure you want to cancel?" (popup)
+#   -> UserExit page (Finish)
+# with ANOTHER window in front the whole time (what a classroom PC did when someone clicked the
+# console). It checks, with the driver's own functions (dot-sourced):
+#   - Press() on Next/Finish takes effect without focus and is VERIFIED (page changed / msiexec exited)
+#   - Decide() answers the cancel popup with "No" (never cancels) and skips the blocked wizard under it
+#   - Decide() picks Finish on the last page
+# Exit 0 = all passed. Usage:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\vault_wizard_selftest.ps1 -Msi <path.msi>
+
+param([Parameter(Mandatory = $true)][string]$Msi, [int]$StepDelayMs = 0)
+$ErrorActionPreference = "Stop"
+$TestMsi = (Resolve-Path -LiteralPath $Msi).Path        # dot-sourcing below resets $Msi (driver's param)
+$Delay = $StepDelayMs
+. (Join-Path $PSScriptRoot "vault_wizard_install.ps1") -Log (Join-Path ([IO.Path]::GetTempPath()) "syncnote_veracrypt_wizard_selftest.log")
+
+$fail = 0
+function Pause-Show([string]$what) { if ($Delay -gt 0) { Write-Host "  .. $what"; Start-Sleep -Milliseconds $Delay } }
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { Write-Host "  PASS $what" } else { Write-Host "  FAIL $what"; $script:fail++ }
+}
+function Wait-Win($proc, [string]$name, [int]$sec = 20) {
+    $end = (Get-Date).AddSeconds($sec)
+    while ((Get-Date) -lt $end) {
+        foreach ($w in (Setup-Windows @($proc))) {
+            $c = Controls $w
+            if ($c.map.ContainsKey($name)) { return @{ win = $w; ctl = $c } }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    return $null
+}
+function Steal-Focus {
+    $code = 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; ' +
+            '$f.Text = "focus-thief"; $f.Add_Shown({ $f.Activate() }); [Windows.Forms.Application]::Run($f)'
+    $p = Start-Process powershell.exe -PassThru -ArgumentList @("-NoProfile", "-Command", $code)
+    Start-Sleep -Seconds 3
+    return $p
+}
+
+if (-not (Test-Path (Join-Path $env:ProgramFiles "VeraCrypt\VeraCrypt.exe"))) {
+    Write-Host "VeraCrypt is not installed -- this self-test needs maintenance mode."; exit 2
+}
+$proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$TestMsi`"")
+$thief = Steal-Focus
+try {
+    $p1 = Wait-Win $proc "next"
+    Check ($null -ne $p1) "maintenance welcome page found"
+    $fg = $Win32::GetForegroundWindow()
+    Check ($fg -ne $Win32::GetAncestor((Hwnd $p1.win), 2)) "setup window is NOT in front (focus stolen)"
+    $d = Decide $p1.ctl @{}
+    Check ($d.name -eq "next") "Decide -> next on welcome"
+    Pause-Show "driver presses NEXT (setup window is in the background)"
+    $how = Press $p1.ctl.map["next"] "next" $proc
+    Check ($how -like "wm_command*") "Next pressed without focus via WM_COMMAND (got '$how')"
+
+    $p2 = Wait-Win $proc "cancel"
+    # test-only: open the popup with ONE WM_COMMAND (Press would retry: opening a popup does not make
+    # the Cancel button disappear -- the driver itself never presses Cancel)
+    Pause-Show "test only: press CANCEL to make the 'are you sure?' popup appear"
+    $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
+    Start-Sleep -Milliseconds 1500
+    foreach ($w in (Setup-Windows @($proc))) {
+        Write-Host ("    window '{0}' enabled={1} :: {2}" -f $w.Current.Name, $Win32::IsWindowEnabled((Hwnd $w)), (Controls $w).text)
+    }
+    $pop = $null; $blocked = 0
+    $dlgs = @(Setup-Windows @($proc))
+    Check ($dlgs.Count -ge 2) "popup is seen as its own dialog (nested in the wizard, innermost first)"
+    foreach ($w in $dlgs) {
+        $c = Controls $w
+        $h = Hwnd $w
+        if ($h -ne [IntPtr]::Zero -and -not $Win32::IsWindowEnabled($h)) { $blocked++ ; continue }
+        if (-not $pop -and $c.map.ContainsKey("yes") -and $c.map.ContainsKey("no")) { $pop = @{ win = $w; ctl = $c } }
+    }
+    Check (-not $pop -or -not $pop.ctl.map.ContainsKey("next")) "popup's buttons are not mixed with the wizard's"
+    Check ($null -ne $pop) "cancel confirmation popup found"
+    Check ($blocked -ge 1) "wizard under the popup is disabled (driver skips it)"
+    $d = Decide $pop.ctl @{}
+    Check ($d.name -eq "no") "Decide -> NO on 'are you sure you want to cancel' (never cancels)"
+    Pause-Show "driver presses NO on the cancel popup"
+    $how = Press $pop.ctl.map["no"] "no" $proc                             # what the driver really does
+    Check ($how -like "wm_command*") "NO pressed without focus, popup closed (via '$how')"
+
+    Pause-Show "test only: open the popup again and press YES to reach the Finish page"
+    $p2 = Wait-Win $proc "cancel"
+    $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
+    Start-Sleep -Milliseconds 1500
+    $pop = $null
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if (-not $pop -and $c.map.ContainsKey("yes")) { $pop = @{ win = $w; ctl = $c } } }
+    $how = Press $pop.ctl.map["yes"] "yes" $proc                           # test-only: go to UserExit
+    $p3 = Wait-Win $proc "finish"
+    Check ($null -ne $p3) "Finish page reached"
+    $d = Decide $p3.ctl @{}
+    Check ($d.name -eq "finish") "Decide -> finish"
+    Check ($Win32::GetForegroundWindow() -ne $Win32::GetAncestor((Hwnd $p3.win), 2)) "Finish page is NOT in front"
+    Pause-Show "driver presses FINISH (setup window is in the background)"
+    $how = Press $p3.ctl.map["finish"] "finish" $proc
+    Check ([bool]$how -and $proc.WaitForExit(5000)) "Finish pressed without focus and msiexec EXITED (via '$how')"
+} finally {
+    if (-not $proc.HasExited) { $proc.Kill() }
+    if (-not $thief.HasExited) { $thief.Kill() }
+}
+# --- part 2: the code-based fallback alone (no names at all) -- control ids measured on this MSI ------
+$UidReady = ((Get-FileHash -LiteralPath $TestMsi -Algorithm SHA256).Hash.ToLower() -eq $UidTable.sha256)
+Check $UidReady "control-id table matches this MSI (pinned SHA-256)"
+$proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$TestMsi`"")
+$thief = Steal-Focus
+try {
+    $p1 = Wait-Win $proc "next"
+    $dh = Hwnd $p1.win
+    $u = Decide-ByUid $dh
+    Check ($u.id -eq 2788) "by id: welcome page -> Next (2788), without reading any label"
+    Pause-Show "fallback presses Next by control id 2788"
+    $how = Act-ById $dh $u $proc
+    Check ($how -like "wm_command*") "Next pressed by id (via '$how')"
+    $p2 = Wait-Win $proc "cancel"
+    Check ($null -eq (Decide-ByUid (Hwnd $p2.win))) "by id: maintenance page -> nothing (Repair/Change/Remove/Cancel are never pressed)"
+    $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)   # test-only: open popup
+    Start-Sleep -Milliseconds 1500
+    $popDlg = $null
+    foreach ($w in @(Setup-Windows @($proc))) { $h = Hwnd $w; if ($Win32::IsWindowEnabled($h) -and (Decide-ByUid $h)) { $popDlg = $h; break } }
+    $u = Decide-ByUid $popDlg
+    Check ($u.id -eq 2792) "by id: cancel confirmation -> No (2792), never Yes (2793)"
+    Pause-Show "fallback presses No by control id 2792"
+    $how = Act-ById $popDlg $u $proc
+    Check ($how -like "wm_command*") "No pressed by id (via '$how')"
+    # test-only: to the Finish page
+    $p2 = Wait-Win $proc "cancel"; $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc); Start-Sleep -Milliseconds 1500
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { [void](Press $c.map["yes"] "yes" $proc); break } }
+    $p3 = Wait-Win $proc "finish"
+    $u = Decide-ByUid (Hwnd $p3.win)
+    Check ($u.id -eq 2764) "by id: finish page -> Finish (2764)"
+    Pause-Show "fallback presses Finish by control id 2764"
+    $how = Act-ById (Hwnd $p3.win) $u $proc
+    Check ([bool]$how -and $proc.WaitForExit(5000)) "Finish pressed by id and msiexec EXITED (via '$how')"
+} finally {
+    if (-not $proc.HasExited) { $proc.Kill() }
+    if (-not $thief.HasExited) { $thief.Kill() }
+}
+
+if ($fail) { Write-Host "$fail check(s) FAILED"; exit 1 }
+Write-Host "all checks passed"; exit 0
