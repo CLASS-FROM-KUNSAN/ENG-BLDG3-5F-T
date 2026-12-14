@@ -279,6 +279,9 @@ def _run_wizard(msi: Path, timeout: int) -> None:
     (UIPI 때문에 승격된 마법사는 승격된 프로세스만 누를 수 있음). 성공은 find_tools() 로 판정."""
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wizard_script()),
            "-Msi", str(msi), "-TimeoutSec", str(max(60, int(timeout)))]
+    demo = os.environ.get("SYNCNOTE_WIZARD_STEP_DELAY_MS", "")
+    if demo.isdigit() and int(demo) > 0:           # 보여 주기: 단계마다 기다림(사람이 보게)
+        cmd += ["-StepDelayMs", demo]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout + 120, creationflags=_NO_WINDOW)
