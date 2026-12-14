@@ -44,6 +44,7 @@ param(
     [string]$Log = "",
     [int]$StepDelayMs = 0,           # demo: wait before each action so a person can watch (0 = normal)
     [switch]$KeepVendorPrompts,      # do NOT switch off VeraCrypt's own SYSTEM questions (see transform)
+    [switch]$ForceUidFallback,       # test: skip the name search entirely, drive by control IDs only
     [switch]$NoElevate
 )
 
@@ -77,6 +78,15 @@ if (-not ("SyncNote.Wiz" -as [type])) {
 [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
 [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
+[DllImport("user32.dll")] public static extern int GetWindowLong(System.IntPtr h, int i);
+[DllImport("user32.dll")] public static extern System.IntPtr GetDlgItem(System.IntPtr h, int id);
+public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, EnumProc f, System.IntPtr l);
+public static System.IntPtr[] Children(System.IntPtr p) {
+    var list = new System.Collections.Generic.List<System.IntPtr>();
+    EnumChildWindows(p, delegate (System.IntPtr h, System.IntPtr l) { list.Add(h); return true; }, System.IntPtr.Zero);
+    return list.ToArray();
+}
 "@
 }
 $AE    = [System.Windows.Automation.AutomationElement]
@@ -335,6 +345,59 @@ function New-QuietVendorTransform([string]$Msi, [string]$Mst) {
     }
 }
 
+# --- code-based fallback: the buttons' real control IDs (when the name search finds nothing) ------------
+# Measured on the real wizard (2026-12-14): an MSI dialog gives each control a FIXED id per control
+# NAME (Next is 2788 on every page, Finish 2764 on ExitDialog and UserExit, No/Yes 2792/2793 -- the
+# MSI string pool), independent of the language of the labels. The dialog's default button
+# (DM_GETDEFID) is NOT safe to press blindly: the MSI Dialog table makes Cancel the default on
+# ProgressDlg/PrepareDlg and Repair on VerifyReadyDlg. So only an explicit list of ids may be pressed,
+# and only for the MSI this table was measured on (pinned SHA-256 -- vault.py pins the same file).
+$UidTable = @{
+    sha256  = "6b0dbcc1d6910ec9f045689dd29172b4ae825b5fdcdae1a2d5f1e5b692782265"   # VeraCrypt_Setup_x64_1.26.31.msi
+    finish  = 2764; install = 2821; next = 2788; no = 2792
+    never   = @(2726, 2766, 2793, 2914, 2915, 2920)       # Cancel, Back, Yes, Change, Repair, Remove
+}
+$UidReady = $false        # set in main once the MSI hash matches $UidTable.sha256
+
+function Child-Info([IntPtr]$dlg) {
+    # Win32 only (no UIA, no labels): id, visible, enabled, button style, checked -- per child window.
+    $out = @()
+    foreach ($h in [SyncNote.Wiz]::Children($dlg)) {
+        $out += @{ h = $h; id = $Win32::GetDlgCtrlID($h); vis = $Win32::IsWindowVisible($h)
+                   en = $Win32::IsWindowEnabled($h); bs = ($Win32::GetWindowLong($h, -16) -band 0xF) }
+    }
+    return $out
+}
+
+function Decide-ByUid([IntPtr]$dlg) {
+    # Which control (by id) to act on, or $null. Same priority as Decide: finish > install > license
+    # checkbox > next > "no" on the cancel confirmation. Never anything in $UidTable.never.
+    if (-not $UidReady -or $dlg -eq [IntPtr]::Zero) { return $null }
+    $kids = Child-Info $dlg
+    $live = @{}
+    foreach ($k in $kids) { if ($k.vis) { $live[$k.id] = $k } }
+    function Ok($id) { return $live.ContainsKey($id) -and $live[$id].en -and ($UidTable.never -notcontains $id) }
+    if (Ok $UidTable.finish)  { return @{ kind = "press"; id = $UidTable.finish;  name = "finish(uid)" } }
+    if (Ok $UidTable.install) { return @{ kind = "press"; id = $UidTable.install; name = "install(uid)" } }
+    if ($live.ContainsKey($UidTable.next) -and -not $live[$UidTable.next].en) {
+        # Next is shown but disabled: the license page -- tick the one unchecked checkbox (by TYPE).
+        $boxes = @($kids | Where-Object { $_.vis -and $_.en -and ($_.bs -eq 2 -or $_.bs -eq 3) -and -not (Is-Checked $_.h) })
+        if ($boxes.Count -eq 1) { return @{ kind = "check"; id = $boxes[0].id; name = "license-checkbox(uid)" } }
+    }
+    if (Ok $UidTable.next) { return @{ kind = "press"; id = $UidTable.next; name = "next(uid)" } }
+    if ((Ok $UidTable.no) -and $live.ContainsKey(2793)) { return @{ kind = "press"; id = $UidTable.no; name = "no(uid)" } }
+    return $null
+}
+
+function Act-ById([IntPtr]$dlg, [hashtable]$d, $proc) {
+    # Code-based press: GetDlgItem(dialog, id) -> same ladder and verification as by name.
+    $h = $Win32::GetDlgItem($dlg, [int]$d.id)
+    if ($h -eq [IntPtr]::Zero) { return "" }
+    $el = $AE::FromHandle($h)
+    if ($d.kind -eq "check") { return (Check-Box $el) }
+    return (Press $el $d.name $proc)
+}
+
 function Install-Confirmed([string]$exe, [string]$msiLog) {
     if (-not (Test-Path -LiteralPath $exe)) { return $false }
     try {
@@ -361,6 +424,8 @@ if (-not $admin) {
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
               "-Msi", "`"$Msi`"", "-TimeoutSec", $TimeoutSec, "-HardCapSec", $HardCapSec, "-Log", "`"$Log`"",
               "-StepDelayMs", $StepDelayMs, "-NoElevate")
+    if ($ForceUidFallback) { $argv += "-ForceUidFallback" }
+    if ($KeepVendorPrompts) { $argv += "-KeepVendorPrompts" }
     try {
         $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList $argv -Wait -PassThru
     } catch {
@@ -369,6 +434,8 @@ if (-not $admin) {
     exit $p.ExitCode
 }
 
+$UidReady = ((Get-FileHash -LiteralPath $Msi -Algorithm SHA256).Hash.ToLower() -eq $UidTable.sha256)
+if (-not $UidReady) { Say "control-id fallback OFF: this MSI is not the one the id table was measured on (refresh `$UidTable)" }
 $msiArgs = @("/i", "`"$Msi`"", "/norestart", "/l*v", "`"$MsiLog`"")
 $mst = $null
 if (-not $KeepVendorPrompts) {
@@ -410,8 +477,21 @@ while (-not $proc.HasExited) {
         if (-not $seen -and $wins.Count) { Say "wizard window: '$($wins[0].win.Current.Name)'"; $seen = $true }
         foreach ($w0 in $wins) {
             if (-not $w0.enabled) { continue }      # blocked by a modal popup -- handle the popup first
-            $d = Decide $w0.ctl $retries
+            $d = if ($ForceUidFallback) { $null } else { Decide $w0.ctl $retries }
             if (-not $d) {
+                # Name search found nothing to do -> fall back to the controls' real ids (code-based).
+                $dh = Hwnd $w0.win
+                $u = Decide-ByUid $dh
+                if ($u) {
+                    if ($StepDelayMs -gt 0) {
+                        Say "  -> name search found nothing; by control id: $($u.kind) id=$($u.id) [$($u.name)] in $([Math]::Round($StepDelayMs / 1000, 1)) s"
+                        Start-Sleep -Milliseconds $StepDelayMs
+                    }
+                    $how = Act-ById $dh $u $proc
+                    if ($how) { Say "$($u.kind) id=$($u.id) [$($u.name)] -> $how" }
+                    else { Say "$($u.kind) id=$($u.id) [$($u.name)] did not take effect (will retry)" }
+                    break
+                }
                 if ($w0.ctl.map.Count -and -not $reported.ContainsKey($w0.ctl.text)) {
                     $reported[$w0.ctl.text] = 1
                     Say "window with nothing safe to press (left alone): '$($w0.win.Current.Name)' :: $($w0.ctl.text)"

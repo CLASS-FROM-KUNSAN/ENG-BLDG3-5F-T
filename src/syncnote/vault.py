@@ -282,6 +282,8 @@ def _run_wizard(msi: Path, timeout: int) -> None:
     demo = os.environ.get("SYNCNOTE_WIZARD_STEP_DELAY_MS", "")
     if demo.isdigit() and int(demo) > 0:           # 보여 주기: 단계마다 기다림(사람이 보게)
         cmd += ["-StepDelayMs", demo]
+    if os.environ.get("SYNCNOTE_WIZARD_FORCE_UID") == "1":   # 시험: 이름 찾기 없이 컨트롤 id 로만
+        cmd += ["-ForceUidFallback"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout + 120, creationflags=_NO_WINDOW)

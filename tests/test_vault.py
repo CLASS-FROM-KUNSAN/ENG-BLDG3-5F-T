@@ -425,6 +425,12 @@ def test_wizard_script_drives_the_real_wizard():
     assert "PreInst_SetData" in ps and "KeepVendorPrompts" in ps
     assert "-not $r)" not in code, "COM 레코드는 PowerShell 이 비어 보이게 할 수 있음 — $null 비교"
     assert all(ord(c) < 128 for c in ps), "ASCII 만(PowerShell 5.1·오프라인 패커)"
+    # 이름 찾기가 실패하면 실제 컨트롤 id 로(코드 기반) — 측정한 id 를 MSI 해시에 묶음, 허용 목록만 누름.
+    assert "Decide-ByUid" in ps and "Act-ById" in ps and "GetDlgItem" in ps and "ForceUidFallback" in ps
+    assert V.MSI_SHA256 in ps, "id 표는 vault.py 가 핀한 같은 MSI 에만"
+    for never in ("2726", "2766", "2793", "2914", "2915", "2920"):        # Cancel, Back, Yes, Change, Repair, Remove
+        assert never in ps, f"절대 누르지 않을 id 빠짐: {never}"
+    assert "DM_GETDEFID" in ps, "기본 단추를 맹목적으로 누르지 않는 이유(Progress/Prepare 의 기본=Cancel) 기록"
 
 
 
