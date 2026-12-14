@@ -36,6 +36,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .durable import durable_write, durable_write_text
 from .logging_setup import get as get_logger
 
 log = get_logger("vault")
@@ -121,19 +122,9 @@ def hide(path: Path) -> None:
 
 
 def write_hidden_text(path: Path, text: str) -> None:
-    """숨김 파일에 쓰기. Windows 는 이미 있는 숨김 파일을 쓰기로 열면 거부합니다(실측 Permission
-    denied) — 숨김을 잠시 풀고 쓰고 다시 숨김."""
-    path = Path(path)
-    if os.name == "nt" and path.exists():
-        try:
-            k = ctypes.windll.kernel32
-            attrs = k.GetFileAttributesW(str(path))
-            if attrs != 0xFFFFFFFF and attrs & FILE_ATTRIBUTE_HIDDEN:
-                k.SetFileAttributesW(str(path), attrs & ~FILE_ATTRIBUTE_HIDDEN)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("숨김을 풀지 못함(%s): %s", path, exc)
-    path.write_text(text, encoding="utf-8")
-    hide(path)
+    """숨김 파일에 쓰기 — 정전에도 반쪽이 안 남게(durable). Windows 는 이미 있는 숨김 파일을 쓰기로
+    열면 거부하지만(실측) 임시 파일 → os.replace 는 숨김 파일 위에도 됨(결과는 다시 숨김)."""
+    durable_write_text(Path(path), text, hidden=True)
 
 
 def is_hidden(path: Path) -> bool:
@@ -410,9 +401,15 @@ def create_cmd(t: Tools, container: Path, password: str, *, dynamic: bool, files
     return cmd
 
 
-def mount_cmd(t: Tools, container: Path, password: str, letter: str) -> list[str]:
-    return [str(t.veracrypt), "/volume", str(container), "/letter", letter, "/password", password,
-            "/hash", "sha512", "/quit", "/silent", "/nowaitdlg"]
+def mount_cmd(t: Tools, container: Path, password: str, letter: str, *,
+              backup_header: bool = False) -> list[str]:
+    """backup_header: 볼륨 끝에 내장된 백업 헤더로(/m bk). 실측: 주 헤더가 깨지면 보통 마운트는
+    코드 1 인데 백업 헤더로는 내용 그대로 열림 — 쓰는 중 예기치 않은 종료 대비."""
+    cmd = [str(t.veracrypt), "/volume", str(container), "/letter", letter, "/password", password,
+           "/hash", "sha512", "/quit", "/silent", "/nowaitdlg"]
+    if backup_header:
+        cmd[cmd.index("/quit"):cmd.index("/quit")] = ["/m", "bk"]
+    return cmd
 
 
 def dismount_cmd(t: Tools, letter: str) -> list[str]:
@@ -547,8 +544,10 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
         raise VaultUnavailable(f"다른 드라이브 빈 공간이 모자랍니다({free >> 20}MB < {need >> 20}MB)")
     password = secrets.token_urlsafe(32)
     kp = key_path(state_dir, name)
-    kp.parent.mkdir(parents=True, exist_ok=True)
-    kp.write_bytes(protect(password.encode("utf-8")))
+    # 순서(정규화 C): 암호 파일(디스크까지) → 키링('만드는 중') → 포맷 → 주인 기록 → 키링('정상').
+    # 포맷 도중 전원이 나가도 암호는 두 곳에 이미 있음. 만들다 만 것은 reconcile_gone 이 바로 정리.
+    durable_write(kp, protect(password.encode("utf-8")))
+    keyring_backup(Vault(container, kp), password, state="creating")
     r = None
     try:
         r = run(create_cmd(t, container, password, dynamic=dynamic,
@@ -556,6 +555,7 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
     finally:
         if r is None or r.returncode != 0 or not container.exists():
             kp.unlink(missing_ok=True)                 # 실패·예외면 암호도 남기지 않음
+            keyring_forget(name)
             if r is not None and r.returncode != 0:
                 container.unlink(missing_ok=True)      # 끊긴 반쪽 컨테이너
     if r.returncode != 0 or not container.exists():
@@ -601,10 +601,7 @@ def _note_mount(v: Vault, letter: str | None) -> None:
                              "pid_started": _proc_started(os.getpid())}
             else:
                 m.pop(v.name, None)
-            kd.mkdir(parents=True, exist_ok=True)
-            tmp = _mounts_path(kd).with_suffix(".tmp")
-            tmp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_mounts_path(kd))
+            durable_write_text(_mounts_path(kd), json.dumps(m, ensure_ascii=False))
     except OSError as exc:
         log.debug("마운트 기록 실패(동작에는 영향 없음): %s", exc)
 
@@ -657,7 +654,7 @@ def release_stale(state_dir: Path, *, tools: Tools | None = None, run=None) -> i
             cur = _read_mounts(kd)
             cur.pop(name, None)
             try:
-                _mounts_path(kd).write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+                durable_write_text(_mounts_path(kd), json.dumps(cur, ensure_ascii=False))
             except OSError:
                 pass
     return n
@@ -878,7 +875,15 @@ def prune_orphans(overflow_bases: list[Path], state_dir: Path, *, min_age_s: flo
             if not ow.found or not is_mine(ow.value):
                 log.debug("내 것이 아니거나 주인 기록이 없어 건드리지 않습니다: %s (%s)", c.name, ow.state)
                 continue
-            if quarantine(c, "암호 파일·키링 백업이 모두 없어 열 수 없음") is not None:
+            ext = next((pw for src, pw in iter_password_sources(c.stem, c, key_path(state_dir, c.stem))
+                        if src == "external"), None)
+            if ext:                                  # 이 PC 밖(A1)에서 찾음 — 격리 대신 되살림(맞는지는 열 때)
+                _restore_key_file(key_path(state_dir, c.stem), ext)
+                keyring_backup(Vault(c, key_path(state_dir, c.stem)), ext)
+                log.warning("이 PC 의 암호 출처를 모두 잃어 GitHub 의 녹화 정보로 되살렸습니다: %s", c.name)
+                done += 1
+                continue
+            if quarantine(c, "암호 파일·키링 백업·외부 출처가 모두 없어 열 수 없음") is not None:
                 done += 1
     return done
 
@@ -901,11 +906,7 @@ def _rstate(state_dir: Path) -> dict:
 
 def _rsave(state_dir: Path, d: dict) -> None:
     try:
-        p = Path(state_dir) / RECONCILE_FILE
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(p)
+        durable_write_text(Path(state_dir) / RECONCILE_FILE, json.dumps(d, ensure_ascii=False, indent=1))
     except OSError as exc:
         log.debug("정리 상태를 적지 못함: %s", exc)
 
@@ -994,6 +995,13 @@ def reconcile_gone(state_dir: Path, bases: list[Path], *, now: float | None = No
         if where.found or where.state == UNKNOWN:
             if where.found and name in gone:
                 gone.pop(name, None)
+            continue
+        if kr.value.get("state") == "creating":     # 포맷 도중 끊김 — 담긴 것이 없으니 유예 없이 정리
+            keyring_forget(name)
+            key_path(state_dir, name).unlink(missing_ok=True)
+            gone.pop(name, None)
+            log.info("만들다 끊긴 컨테이너의 키링 백업·암호 파일을 정리했습니다: %s", name)
+            n += 1
             continue
         g = gone.setdefault(name, {"since": now})
         if not g.get("reported"):
@@ -1160,7 +1168,7 @@ def keyring_get(name: str) -> dict | None:
     return e if isinstance(e, dict) else None
 
 
-def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
+def keyring_backup(v: Vault, password: str, letter: str = "", *, state: str = "ok") -> bool:
     """마운트 가능한 키(암호)와 드라이브 정보를 키링에. 실패해도 동작은 계속(파일이 1차)."""
     if _kr() is None:
         return False
@@ -1171,10 +1179,10 @@ def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
     except ValueError:
         rel = str(c)
     try:
-        fp = fingerprint(c)
+        fp = fingerprint(c) if state != "creating" else ""
     except OSError:
         fp = ""
-    entry = {"v": 1, "pw": password, "fp": fp, "container": str(c), "rel": rel, "drive": vol,
+    entry = {"v": 1, "pw": password, "fp": fp, "state": state, "container": str(c), "rel": rel, "drive": vol,
              "letter": letter, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
     with _kr_lock:
         if not _kr_write(v.name, entry):
@@ -1271,30 +1279,194 @@ def keyring_bases() -> list[Path]:
 
 def _restore_key_file(kp: Path, password: str) -> None:
     try:
-        kp.parent.mkdir(parents=True, exist_ok=True)
-        kp.write_bytes(protect(password.encode("utf-8")))
+        durable_write(kp, protect(password.encode("utf-8")))
     except Exception as exc:  # noqa: BLE001
         log.warning("암호 파일을 되살리지 못했습니다(%s): %s", kp.name, exc)
 
 
-def _password_candidates(v: Vault) -> list[tuple[str, str]]:
-    """시도할 암호들: 암호 파일, 그리고 (다르면) 키링 백업. 4단계 정규화 TRY_BOTH."""
-    out: list[tuple[str, str]] = []
-    try:
-        out.append(("file", unprotect(v.key_file.read_bytes()).decode("utf-8")))
-    except Exception as exc:  # noqa: BLE001 — 없음·깨짐: 키링으로
-        log.debug("암호 파일을 못 읽음(%s): %s", v.name, exc)
-    kr = probe_keyring(v.name)
-    if kr.found and all(pw != kr.value["pw"] for _, pw in out):
-        out.append(("keyring", str(kr.value["pw"])))
+# 외부(이 PC 밖) 암호 출처 — 정규화 A1. (이름, 컨테이너) → [암호]. 설정을 아는 쪽(cli)이 등록.
+_EXTERNAL_SOURCES: list = []
+
+
+def set_external_sources(sources: list) -> None:
+    _EXTERNAL_SOURCES[:] = list(sources)
+
+
+# --- A1: 올라간 녹화 파일을 가리키는 '열쇠 위치'(escrow) -----------------------------------
+# 사용자 결정: 컨테이너 암호는 그 컨테이너에서 나온 녹화 파일 메타데이터(syncnote_vault_password)에
+# 들어가 GitHub 에 올라감. 그 파일의 위치(저장소·태그·에셋)를 컨테이너 옆 주인 기록(USB, 비밀
+# 아님)과 키링 항목에 적어 두면, 이 PC 의 암호 파일·키링을 다 잃어도 GitHub 에서 앞부분 64KB 만
+# 받아 암호를 찾을 수 있음. 새로 드러나는 것 없음(이미 올라간 메타데이터).
+ESCROW_MAX = 3
+ESCROW_HEAD_BYTES = 64 * 1024
+# 앞부분을 이만큼씩 늘려 가며 읽음 — 보통 64KB 안(실측), 챕터·첨부가 큰 mkv 대비로 1MB·8MB 까지.
+ESCROW_HEAD_STEPS = (64 * 1024, 1024 * 1024, 8 * 1024 * 1024)
+PASSWORD_TAG = "syncnote_vault_password"
+
+
+def note_escrow(state_dir: Path, uploaded: Path, pointer: dict) -> bool:
+    """방금 올린 파일이 마운트된 우리 컨테이너 안에 있으면, 그 컨테이너의 주인 기록·키링에 위치를 적음."""
+    from pathlib import PureWindowsPath
+
+    drive = PureWindowsPath(str(uploaded)).drive.rstrip(":").upper()   # 마운트는 늘 Windows 드라이브 글자
+    if not drive:
+        return False
+    name = next((n for n, rec in _read_mounts(Path(state_dir) / KEY_DIR).items()
+                 if str(rec.get("letter") or "").upper() == drive), None)
+    if not name:
+        return False
+    e = keyring_get(name)
+    c = Path(str(e.get("container"))) if e and e.get("container") else None
+    ptr = {k: str(pointer.get(k) or "") for k in ("repo", "tag", "asset")}
+    if not all(ptr.values()):
+        return False
+    done = False
+    if c is not None:
+        ow = probe_owner(c)
+        if ow.found:
+            o = dict(ow.value)
+            lst = [x for x in o.get("escrow", []) if x != ptr]
+            o["escrow"] = ([ptr] + lst)[:ESCROW_MAX]
+            try:
+                write_hidden_text(owner_path(c), json.dumps(o))
+                done = True
+            except OSError as exc:
+                log.debug("열쇠 위치를 주인 기록에 못 적음(%s): %s", name, exc)
+    if e is not None:
+        lst = [x for x in e.get("escrow", []) if x != ptr]
+        e["escrow"] = ([ptr] + lst)[:ESCROW_MAX]
+        with _kr_lock:
+            done = _kr_write(name, e) or done
+    return done
+
+
+def escrow_pointers(name: str, container: Path) -> list[dict]:
+    """컨테이너 옆 주인 기록(USB — 이 PC 를 잃어도 남음) → 키링 순으로 모은 열쇠 위치."""
+    out: list[dict] = []
+    ow = probe_owner(container)
+    if ow.found:
+        out += [x for x in ow.value.get("escrow", []) if isinstance(x, dict)]
+    kr = probe_keyring(name)
+    if kr.found:
+        out += [x for x in kr.value.get("escrow", []) if isinstance(x, dict) and x not in out]
     return out
+
+
+def password_from_head(data: bytes, *, ffprobe: str | None = None) -> str:
+    """올라간 파일 앞부분에서 syncnote_vault_password. tracks.json(따로 올린 경우)이면 extra_tags,
+    아니면 mkv 앞부분을 ffprobe 로(앞 64KB 로 읽힘 — 실측). 없으면 ''."""
+    s = data.lstrip()
+    if s[:1] == b"{":
+        try:
+            j = json.loads(data.decode("utf-8"))
+            return str((j.get("extra_tags") or {}).get(PASSWORD_TAG) or "")
+        except (ValueError, UnicodeDecodeError, AttributeError):
+            return ""
+    if not ffprobe:
+        return ""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="vc-head-") as d:
+        f = Path(d) / "head.mkv"
+        f.write_bytes(data)
+        try:
+            r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format_tags", "-of", "json", str(f)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60, creationflags=_NO_WINDOW)
+            tags = (json.loads(r.stdout or "{}").get("format") or {}).get("tags") or {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return ""
+    for k, val in tags.items():
+        if str(k).lower() == PASSWORD_TAG:
+            return str(val)
+    return ""
+
+
+def iter_password_sources(name: str, container: Path, key_file: Path, *,
+                          typed: list[str] | tuple = ()):
+    """복구 사다리(정규화 B) — 지킴이의 mount 와 살리기 도구가 같은 순서로 씀. **게으르게**:
+    앞 단계에서 열리면 뒤 단계(특히 네트워크인 외부 출처)는 아예 부르지 않음.
+      1) 암호 파일  2) 키링(그 이름)  3) 키링(지문이 같은 다른 이름)  4) 외부 출처(A1)  5) 사람이 입력
+    같은 암호는 한 번만."""
+    seen: set[str] = set()
+
+    def fresh(pw) -> bool:
+        if not pw or str(pw) in seen:
+            return False
+        seen.add(str(pw))
+        return True
+
+    try:
+        pw = unprotect(Path(key_file).read_bytes()).decode("utf-8")
+        if fresh(pw):
+            yield "file", pw
+    except Exception as exc:  # noqa: BLE001 — 없음·깨짐: 다음 출처로
+        log.debug("암호 파일을 못 읽음(%s): %s", name, exc)
+    kr = probe_keyring(name)
+    if kr.found and fresh(kr.value["pw"]):
+        yield "keyring", str(kr.value["pw"])
+    try:
+        fp = fingerprint(container)
+    except OSError:
+        fp = ""
+    if fp:
+        for n in keyring_names():
+            if n == name:
+                continue
+            o = probe_keyring(n)
+            if o.found and o.value.get("fp") == fp and fresh(o.value["pw"]):
+                yield "keyring", str(o.value["pw"])
+    for src in list(_EXTERNAL_SOURCES):
+        try:
+            got = list(src(name, Path(container)) or ())
+        except Exception as exc:  # noqa: BLE001 — 외부 출처 실패는 다음으로
+            log.debug("외부 암호 출처 실패(%s): %s", name, exc)
+            continue
+        for pw in got:
+            if fresh(pw):
+                yield "external", str(pw)
+    for pw in typed:
+        if fresh(pw):
+            yield "typed", str(pw)
+
+
+def password_sources(name: str, container: Path, key_file: Path, *,
+                     typed: list[str] | tuple = ()) -> list[tuple[str, str]]:
+    """사다리 전체를 목록으로(보고·테스트용). 실제 열기는 iter_password_sources 로 게으르게."""
+    return list(iter_password_sources(name, container, key_file, typed=typed))
+
+
+def _ladder_open(t: Tools, container: Path, sources, *, run, wait_s: float):
+    """사다리를 따라 열기: 출처마다 주 헤더로 먼저(앞 출처로 열리면 뒤는 안 부름), 모두 안 되면
+    지금까지 나온 암호들로 백업 헤더. ((글자, 출처, 암호, 백업헤더?) | None, 시도 코드들)."""
+    tried: list[tuple[str, str]] = []
+    codes: list[int] = []
+    for src, pw in sources:
+        tried.append((src, pw))
+        letter, code = _try_mount(t, container, pw, backup_header=False, run=run, wait_s=wait_s)
+        if letter:
+            return (letter, src, pw, False), codes
+        codes.append(code)
+    for src, pw in tried:
+        letter, code = _try_mount(t, container, pw, backup_header=True, run=run, wait_s=wait_s)
+        if letter:
+            return (letter, src, pw, True), codes
+        codes.append(code)
+    return None, codes
+
+
+def _password_candidates(v: Vault) -> list[tuple[str, str]]:
+    return password_sources(v.name, v.container, v.key_file)  # 보고·옛 호출용(열기는 게으른 사다리)
 
 
 def _repair_secrets(v: Vault, src: str, pw: str) -> None:
     """열린 암호로 다른 쪽을 맞춤. 키링은 '확실히 없음'이거나 값이 다를 때만 덮음."""
-    if src == "keyring":
-        log.warning("암호 파일과 키링 백업이 달라 키링 쪽으로 열었습니다 — 암호 파일을 고칩니다: %s", v.name)
+    if src != "file":
+        log.warning("암호 파일이 아닌 %s 출처로 열었습니다 — 암호 파일·키링을 고칩니다: %s", src, v.name)
         _restore_key_file(v.key_file, pw)
+        kr = probe_keyring(v.name)
+        if kr.absent or (kr.found and kr.value.get("pw") != pw):
+            keyring_backup(v, pw)
         return
     kr = probe_keyring(v.name)
     if kr.absent or (kr.found and kr.value.get("pw") != pw):
@@ -1307,30 +1479,39 @@ def _mount_root(letter: str) -> Path:
     return Path(f"{letter}:\\")
 
 
+def _try_mount(t: Tools, container: Path, pw: str, *, backup_header: bool = False, run=_run,
+               wait_s: float = 15.0) -> tuple[str, int]:
+    """한 번 시도. (열린 드라이브 글자 | '', VeraCrypt 종료 코드)."""
+    letter = free_letter()
+    r = run(mount_cmd(t, container, pw, letter, backup_header=backup_header))
+    root = _mount_root(letter)
+    deadline = time.time() + wait_s
+    while r.returncode == 0 and not root.exists() and time.time() < deadline:
+        time.sleep(0.5)
+    return (letter if r.returncode == 0 and root.exists() else ""), int(r.returncode)
+
+
 def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.0) -> Vault:
-    """마운트. 암호 파일과 키링 백업을 차례로 시도(TRY_BOTH)하고 열린 쪽으로 다른 쪽을 고침.
-    모두 거부되고 파일이 확실히 있으면 VaultRejected(영구), 그 밖의 실패는 VaultUnavailable(일시)."""
+    """마운트 — 복구 사다리(iter_password_sources)를 게으르게 따라가며 주 헤더 → 백업 헤더.
+    암호 파일이 아닌 출처로 열리면 암호 파일·키링을 고침. 모두 거부되고 파일이 확실히 있으면
+    VaultRejected(영구), 시도할 암호가 없거나 그 밖의 실패는 VaultUnavailable(일시)."""
     t = tools or ensure_tools()
-    cands = _password_candidates(v)
-    if not cands:
-        raise VaultUnavailable(f"열 암호가 없습니다(암호 파일·키링 모두 없음/모름): {v.name}")
-    codes: list[int] = []
-    for src, pw in cands:
-        letter = free_letter()
-        r = run(mount_cmd(t, v.container, pw, letter))
-        root = _mount_root(letter)
-        deadline = time.time() + wait_s
-        while r.returncode == 0 and not root.exists() and time.time() < deadline:
-            time.sleep(0.5)
-        if r.returncode == 0 and root.exists():
-            v.letter = letter
-            _note_mount(v, letter)
-            keyring_set_letter(v.name, letter)
-            _repair_secrets(v, src, pw)
-            return v
-        codes.append(int(r.returncode))
-    if codes and all(c == 1 for c in codes) and probe_file(v.container).found:
-        raise VaultRejected(f"가진 암호가 모두 거부됐습니다({len(codes)}개 시도): {v.name}")
+    opened, codes = _ladder_open(t, v.container, iter_password_sources(v.name, v.container, v.key_file),
+                                 run=run, wait_s=wait_s)
+    if opened:
+        letter, src, pw, bk = opened
+        v.letter = letter
+        _note_mount(v, letter)
+        keyring_set_letter(v.name, letter)
+        _repair_secrets(v, src, pw)
+        if bk:
+            log.warning("주 헤더로 안 열려 백업 헤더로 열었습니다(예기치 않은 종료로 헤더 손상?): %s",
+                        v.name, extra={"incident": "SYS.DISK.VAULT_BACKUP_HEADER"})
+        return v
+    if not codes:
+        raise VaultUnavailable(f"열 암호가 없습니다(암호 파일·키링·외부 출처 모두 없음/모름): {v.name}")
+    if all(c == 1 for c in codes) and probe_file(v.container).found:
+        raise VaultRejected(f"가진 암호가 모두 거부됐습니다({len(codes)}번 시도): {v.name}")
     raise VaultUnavailable(f"암호 컨테이너를 마운트하지 못했습니다(코드 {codes}): {v.name}")
 
 
@@ -1373,7 +1554,11 @@ def _backfill(v: Vault) -> None:
     """이 기능 전에 만든 컨테이너: 암호를 쥐고 있으니 내 것 — 키링·주인 기록을 채움.
     키링은 '확실히 없음'일 때만 씀(모름인데 덮으면 맞는 백업을 틀린 값으로 바꿀 수 있음)."""
     try:
-        if probe_keyring(v.name).absent:
+        kr = probe_keyring(v.name)
+        if kr.absent:
+            keyring_backup(v, v.password())
+        elif kr.found and kr.value.get("state") == "creating" and probe_file(v.container).found:
+            # 포맷 도중 부모가 죽어도 VeraCrypt Format 은 끝까지 만들 수 있음(실측) — 마무리 기록
             keyring_backup(v, v.password())
         if probe_file(owner_path(v.container)).absent:
             write_owner(v.container)
@@ -1529,6 +1714,117 @@ def open_by_name(layout, name: str, **kw) -> Vault | None:
         return None
 
 
+# ---------------------------------------------------------------------------
+#  격리된 컨테이너 살리기(사람이 실행: vault_rescue.bat / --rescue)
+# ---------------------------------------------------------------------------
+def quarantined(overflow_bases: list[Path]) -> list[Path]:
+    out: list[Path] = []
+    for b in overflow_bases:
+        q = Path(b) / VAULT_DIR / QUARANTINE_DIR
+        try:
+            out += sorted(q.glob(f"*{SUFFIX}")) if q.is_dir() else []
+        except OSError:
+            continue
+    return out
+
+
+def _orig_name(q: Path) -> str:
+    """격리 이름 '<이름>.<YYYYmmddHHMMSS>.hc' → '<이름>'."""
+    stem = q.stem
+    head, _, tail = stem.rpartition(".")
+    return head if head and tail.isdigit() and len(tail) == 14 else stem
+
+
+def rescue(layout, *, apply: bool = False, typed: list[str] | None = None, tools: Tools | None = None,
+           run=_run, wait_s: float = 15.0, only: list[Path] | None = None) -> list[dict]:
+    """격리된 컨테이너마다: 가진 암호(+입력한 암호)를 주 헤더 → 백업 헤더 순으로 시도해 열어 보고
+    안의 파일 수·크기를 보고. apply 면 연 것을 .v 로 되돌리고 암호 파일·키링·주인 기록을 다시 씀 —
+    그러면 지킴이가 보통 흐름(올림 → GitHub 교차확인 → 삭제)으로 처리합니다. 지우는 일은 없음."""
+    t = tools or ensure_tools()
+    st = Path(layout.state)
+    rows: list[dict] = []
+    for q in (only if only is not None else quarantined(bases(layout))):
+        name = _orig_name(q)
+        row: dict = {"path": str(q), "name": name, "result": "no_password", "via": "", "header": "",
+                     "files": 0, "bytes": 0}
+        try:
+            row["fp"] = fingerprint(q)[:12]
+        except OSError as exc:
+            row.update(result=UNKNOWN, why=f"지문을 읽을 수 없음: {exc}")
+            rows.append(row)
+            continue
+        opened, codes = _ladder_open(t, q, iter_password_sources(name, q, key_path(st, name),
+                                                                 typed=list(typed or [])),
+                                     run=run, wait_s=wait_s)
+        if codes and not opened:
+            row["result"] = "rejected"
+        if opened:
+            letter, src, pw, bk = opened
+            root = _mount_root(letter)
+            try:
+                files = [f for f in root.rglob("*") if f.is_file() and "System Volume Information" not in f.parts]
+                row["files"], row["bytes"] = len(files), sum(f.stat().st_size for f in files)
+            except OSError:
+                pass
+            run(dismount_cmd(t, letter))
+            row.update(result="opened", via=src, header="backup" if bk else "primary")
+            if apply:
+                dest = q.parent.parent / f"{name}{SUFFIX}"
+                if dest.exists():
+                    row["result"] = "conflict"
+                else:
+                    try:
+                        q.replace(dest)
+                        if owner_path(q).exists():
+                            owner_path(q).replace(owner_path(dest))
+                        else:
+                            write_owner(dest)
+                        kp = key_path(st, name)
+                        _restore_key_file(kp, pw)
+                        keyring_backup(Vault(dest, kp), pw)
+                        row.update(result="restored", path=str(dest))
+                        log.warning("격리된 암호 컨테이너를 살려 되돌렸습니다(%s, %s 헤더): %s",
+                                    src, row["header"], dest)
+                    except OSError as exc:
+                        row.update(result="opened", why=f"되돌리지 못함: {exc}")
+        rows.append(row)
+    return rows
+
+
+RESCUE_BACKOFF_S = (3600, 6 * 3600, 24 * 3600)   # 격리된 것을 다시 시도하는 간격(이후 24시간마다)
+
+
+def auto_rescue(layout, *, now: float | None = None, tools: Tools | None = None, run=_run) -> int:
+    """격리는 끝이 아님(정규화 B): 지킴이가 1시간 → 6시간 → 24시간 간격으로 다시 시도.
+    자동 출처(암호 파일·키링·지문이 같은 키링·외부 출처)로 열리면 사람 확인 없이 되돌림 —
+    사람이 입력하는 암호만 vault_rescue.bat. 되돌린 수."""
+    now = time.time() if now is None else now
+    st = Path(layout.state)
+    d = _rstate(st)
+    sched = d.setdefault("rescue", {})
+    due: list[Path] = []
+    for q in quarantined(bases(layout)):
+        k = os.path.normcase(str(q))
+        if float(sched.get(k, {}).get("next", 0)) <= now:
+            due.append(q)
+    if not due:
+        return 0
+    rows = rescue(layout, apply=True, tools=tools, run=run, only=due)
+    n = 0
+    for q, r in zip(due, rows, strict=True):          # rescue 는 대상마다 한 줄
+        k = os.path.normcase(str(q))
+        if r["result"] == "restored":
+            sched.pop(k, None)
+            n += 1
+            continue
+        tries = int(sched.get(k, {}).get("tries", 0)) + 1
+        wait = RESCUE_BACKOFF_S[min(tries - 1, len(RESCUE_BACKOFF_S) - 1)]
+        sched[k] = {"tries": tries, "next": now + wait, "last": r["result"]}
+    d["rescue"] = {k: v for k, v in sched.items() if Path(k).exists()}   # 사라진(되돌린·옮긴) 것은 기록에서 뺌
+    _rsave(st, d)
+    return n
+
+
 def report(layout) -> dict:
     """정리 상태 보고서(5단계 정규화) — **읽기만**(되살리기·백필·격리·이슈 없음). doctor·--report 용.
 
@@ -1640,6 +1936,7 @@ def main(argv: list[str] | None = None) -> int:
         python -m syncnote.vault            설치 여부만
         python -m syncnote.vault --install  없으면 설치(관리자가 아니면 UAC 승격)
         python -m syncnote.vault --report   암호 컨테이너 정리 상태(읽기만)
+        python -m syncnote.vault --rescue [--yes]  격리된 컨테이너 살리기(--yes 면 되돌림)
     종료 코드: 0 설치됨/있음, 1 설치 실패, 3 라이브 녹화·중계 중이라 미룸.
     """
     import sys
@@ -1647,6 +1944,8 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--report" in args:
         return _print_report()
+    if "--rescue" in args:
+        return _cli_rescue(apply="--yes" in args)
     t = find_tools()
     if "--install" in args and t is None:
         live = live_capture()
@@ -1688,6 +1987,61 @@ def _print_report() -> int:
         print(f"      {row['path']}")
     for n in r.get("gone", []):
         print(f"  [사라짐] {n} — 키링에만 남음(유예 뒤 정리)")
+    return 0
+
+
+_RESCUE_KO = {"opened": "열림(되돌릴 수 있음)", "restored": "되돌림 — 지킴이가 이어서 처리",
+              "rejected": "가진 암호로 안 열림", "no_password": "시도할 암호 없음",
+              "conflict": "같은 이름이 이미 있어 그대로 둠", UNKNOWN: "확인 못 함"}
+
+
+def _cli_rescue(*, apply: bool) -> int:
+    import getpass
+    import sys
+
+    from .config import load
+    from .paths import Layout
+
+    cfg = load(lenient=True)
+    layout = Layout(cfg.data_dir)
+    try:
+        from .cli import github_password_source
+        set_external_sources([github_password_source(cfg)])      # 사다리 4단(A1)도 사람 손 없이
+    except Exception as exc:  # noqa: BLE001
+        log.debug("GitHub 열쇠 위치 출처 없이 진행: %s", exc)
+    typed: list[str] = []
+
+    def show(rows: list[dict]) -> None:
+        if not rows:
+            print("격리된 암호 컨테이너가 없습니다.")
+        for r in rows:
+            extra = (f" · {r['via']} 암호, {'백업' if r['header'] == 'backup' else '주'} 헤더 · "
+                     f"파일 {r['files']}개 {r['bytes'] / 1e6:.1f}MB") if r["result"] in ("opened", "restored") else ""
+            print(f"  [{_RESCUE_KO.get(r['result'], r['result'])}] {r['name']}  지문 {r.get('fp', '?')}{extra}")
+            print(f"      {r['path']}" + (f"  ({r['why']})" if r.get("why") else ""))
+
+    rows = rescue(layout, apply=False)
+    show(rows)
+    interactive = sys.stdin.isatty()
+    stuck = [r for r in rows if r["result"] in ("rejected", "no_password")]
+    while stuck and interactive:
+        pw = getpass.getpass("  안 열린 것에 시도할 암호(올라간 녹화 파일 정보의 syncnote_vault_password 등, "
+                             "빈 줄이면 건너뜀): ")
+        if not pw:
+            break
+        typed.append(pw)
+        rows = rescue(layout, apply=False, typed=typed)
+        show(rows)
+        stuck = [r for r in rows if r["result"] in ("rejected", "no_password")]
+    if not any(r["result"] == "opened" for r in rows):
+        if stuck:
+            print("  안 열리면: VeraCrypt 를 직접 열어 '백업 헤더 사용'으로 시도하거나, 그 녹화의 올라간 "
+                  "파일 정보(syncnote_vault_password)에서 암호를 찾아 다시 실행하세요.")
+        return 0 if not stuck else 1
+    if not apply and interactive:
+        apply = input("  열린 것을 되돌려 지킴이가 이어서 올리게 할까요? (Y/N) ").strip().lower() == "y"
+    if apply:
+        show([r for r in rescue(layout, apply=True, typed=typed) if r["result"] != "no_password"])
     return 0
 
 
