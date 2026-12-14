@@ -105,5 +105,45 @@ try {
     if (-not $proc.HasExited) { $proc.Kill() }
     if (-not $thief.HasExited) { $thief.Kill() }
 }
+# --- part 2: the code-based fallback alone (no names at all) -- control ids measured on this MSI ------
+$UidReady = ((Get-FileHash -LiteralPath $TestMsi -Algorithm SHA256).Hash.ToLower() -eq $UidTable.sha256)
+Check $UidReady "control-id table matches this MSI (pinned SHA-256)"
+$proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$TestMsi`"")
+$thief = Steal-Focus
+try {
+    $p1 = Wait-Win $proc "next"
+    $dh = Hwnd $p1.win
+    $u = Decide-ByUid $dh
+    Check ($u.id -eq 2788) "by id: welcome page -> Next (2788), without reading any label"
+    Pause-Show "fallback presses Next by control id 2788"
+    $how = Act-ById $dh $u $proc
+    Check ($how -like "wm_command*") "Next pressed by id (via '$how')"
+    $p2 = Wait-Win $proc "cancel"
+    Check ($null -eq (Decide-ByUid (Hwnd $p2.win))) "by id: maintenance page -> nothing (Repair/Change/Remove/Cancel are never pressed)"
+    $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)   # test-only: open popup
+    Start-Sleep -Milliseconds 1500
+    $popDlg = $null
+    foreach ($w in @(Setup-Windows @($proc))) { $h = Hwnd $w; if ($Win32::IsWindowEnabled($h) -and (Decide-ByUid $h)) { $popDlg = $h; break } }
+    $u = Decide-ByUid $popDlg
+    Check ($u.id -eq 2792) "by id: cancel confirmation -> No (2792), never Yes (2793)"
+    Pause-Show "fallback presses No by control id 2792"
+    $how = Act-ById $popDlg $u $proc
+    Check ($how -like "wm_command*") "No pressed by id (via '$how')"
+    # test-only: to the Finish page
+    $p2 = Wait-Win $proc "cancel"; $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc); Start-Sleep -Milliseconds 1500
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { [void](Press $c.map["yes"] "yes" $proc); break } }
+    $p3 = Wait-Win $proc "finish"
+    $u = Decide-ByUid (Hwnd $p3.win)
+    Check ($u.id -eq 2764) "by id: finish page -> Finish (2764)"
+    Pause-Show "fallback presses Finish by control id 2764"
+    $how = Act-ById (Hwnd $p3.win) $u $proc
+    Check ([bool]$how -and $proc.WaitForExit(5000)) "Finish pressed by id and msiexec EXITED (via '$how')"
+} finally {
+    if (-not $proc.HasExited) { $proc.Kill() }
+    if (-not $thief.HasExited) { $thief.Kill() }
+}
+
 if ($fail) { Write-Host "$fail check(s) FAILED"; exit 1 }
 Write-Host "all checks passed"; exit 0
