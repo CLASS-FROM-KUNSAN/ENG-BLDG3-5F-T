@@ -165,7 +165,10 @@ function Press($el, [string]$what, $proc) {
     $id = $Win32::GetDlgCtrlID($h)
     if ($parent -ne [IntPtr]::Zero -and $id) {
         [void]$Win32::PostMessage($parent, $WM_COMMAND, [IntPtr]$id, $h)      # HIWORD 0 = BN_CLICKED
-        if (Wait-Gone $h $proc) { return "wm_command" }
+        # Finish: msiexec finalizes for a few seconds before it exits (measured: >4 s) -- wait longer
+        # before pressing again, so the next rung is not a needless second press.
+        $ms = if ($what -eq "finish") { 12000 } else { 4000 }
+        if (Wait-Gone $h $proc $ms) { return "wm_command" }
     }
     $front = Bring-ToFront $h
     [void]$Win32::SendMessage($h, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
