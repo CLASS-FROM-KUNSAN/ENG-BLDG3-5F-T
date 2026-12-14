@@ -11,12 +11,14 @@
 # Exit 0 = all passed. Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\vault_wizard_selftest.ps1 -Msi <path.msi>
 
-param([Parameter(Mandatory = $true)][string]$Msi)
+param([Parameter(Mandatory = $true)][string]$Msi, [int]$StepDelayMs = 0)
 $ErrorActionPreference = "Stop"
 $TestMsi = (Resolve-Path -LiteralPath $Msi).Path        # dot-sourcing below resets $Msi (driver's param)
+$Delay = $StepDelayMs
 . (Join-Path $PSScriptRoot "vault_wizard_install.ps1") -Log (Join-Path ([IO.Path]::GetTempPath()) "syncnote_veracrypt_wizard_selftest.log")
 
 $fail = 0
+function Pause-Show([string]$what) { if ($Delay -gt 0) { Write-Host "  .. $what"; Start-Sleep -Milliseconds $Delay } }
 function Check([bool]$ok, [string]$what) {
     if ($ok) { Write-Host "  PASS $what" } else { Write-Host "  FAIL $what"; $script:fail++ }
 }
@@ -51,12 +53,14 @@ try {
     Check ($fg -ne $Win32::GetAncestor((Hwnd $p1.win), 2)) "setup window is NOT in front (focus stolen)"
     $d = Decide $p1.ctl @{}
     Check ($d.name -eq "next") "Decide -> next on welcome"
+    Pause-Show "driver presses NEXT (setup window is in the background)"
     $how = Press $p1.ctl.map["next"] "next" $proc
     Check ($how -eq "wm_command") "Next pressed without focus via WM_COMMAND (got '$how')"
 
     $p2 = Wait-Win $proc "cancel"
     # test-only: open the popup with ONE WM_COMMAND (Press would retry: opening a popup does not make
     # the Cancel button disappear -- the driver itself never presses Cancel)
+    Pause-Show "test only: press CANCEL to make the 'are you sure?' popup appear"
     $hc = Hwnd $p2.ctl.map["cancel"]
     [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
     Start-Sleep -Milliseconds 1500
@@ -77,13 +81,24 @@ try {
     Check ($blocked -ge 1) "wizard under the popup is disabled (driver skips it)"
     $d = Decide $pop.ctl @{}
     Check ($d.name -eq "no") "Decide -> NO on 'are you sure you want to cancel' (never cancels)"
+    Pause-Show "driver presses NO on the cancel popup"
+    $how = Press $pop.ctl.map["no"] "no" $proc                             # what the driver really does
+    Check ($how -eq "wm_command") "NO pressed without focus, popup closed (via '$how')"
 
+    Pause-Show "test only: open the popup again and press YES to reach the Finish page"
+    $p2 = Wait-Win $proc "cancel"
+    $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
+    Start-Sleep -Milliseconds 1500
+    $pop = $null
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if (-not $pop -and $c.map.ContainsKey("yes")) { $pop = @{ win = $w; ctl = $c } } }
     $how = Press $pop.ctl.map["yes"] "yes" $proc                           # test-only: go to UserExit
     $p3 = Wait-Win $proc "finish"
     Check ($null -ne $p3) "Finish page reached"
     $d = Decide $p3.ctl @{}
     Check ($d.name -eq "finish") "Decide -> finish"
     Check ($Win32::GetForegroundWindow() -ne $Win32::GetAncestor((Hwnd $p3.win), 2)) "Finish page is NOT in front"
+    Pause-Show "driver presses FINISH (setup window is in the background)"
     $how = Press $p3.ctl.map["finish"] "finish" $proc
     Check ([bool]$how -and $proc.WaitForExit(5000)) "Finish pressed without focus and msiexec EXITED (via '$how')"
 } finally {

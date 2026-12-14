@@ -42,6 +42,7 @@ param(
     [int]$TimeoutSec = 600,          # idle limit (no change on screen)
     [int]$HardCapSec = 2700,         # absolute limit (45 min)
     [string]$Log = "",
+    [int]$StepDelayMs = 0,           # demo: wait before each action so a person can watch (0 = normal)
     [switch]$NoElevate
 )
 
@@ -61,6 +62,7 @@ if (-not ("SyncNote.Wiz" -as [type])) {
 [DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern int GetDlgCtrlID(System.IntPtr h);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] public static extern System.IntPtr GetParent(System.IntPtr h);
 [DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint f);
 [DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h);
@@ -81,7 +83,43 @@ $Scope = [System.Windows.Automation.TreeScope]
 $Win32 = [SyncNote.Wiz]   # not $W: PowerShell names ignore case, a loop $w would overwrite it
 $WM_COMMAND = 0x0111; $WM_CLOSE = 0x0010; $BM_GETCHECK = 0x00F0; $BM_SETCHECK = 0x00F1; $BM_CLICK = 0x00F5
 
-function Norm([string]$s) { if ($null -eq $s) { return "" } ($s -replace "&", "").Trim().ToLowerInvariant() }
+function Norm([string]$s) {
+    if ($null -eq $s) { return "" }
+    # strip accelerators: "&Next", Korean "no(&N)" / "No(N)" -> "next", "\uC544\uB2C8\uC694" / "no"
+    return (($s -replace "&", "") -replace "\s*\([a-z]\)\s*$", "").Trim().ToLowerInvariant()
+}
+
+# Standard Windows message boxes (#32770) take their button text from the WINDOWS language -- on a
+# Korean PC Korean yes/no, not "Yes"/"No" (seen: a VeraCrypt question with a Korean title). Their buttons have
+# fixed control ids, so name them by id (language-independent). Words are only a fallback.
+$MsgBoxIds = @{ 1 = "ok"; 2 = "cancel"; 3 = "abort"; 4 = "retry"; 5 = "ignore"; 6 = "yes"; 7 = "no" }
+# Korean button labels (Windows-language buttons), kept as \uXXXX: this file must stay
+# ASCII (PowerShell 5.1 reads BOM-less UTF-8 as the ANSI code page; the offline packer embeds it).
+$Words = @{}
+foreach ($kv in @(@("\uC608", "yes"), @("\uC544\uB2C8\uC694", "no"), @("\uC544\uB2C8\uC624", "no"), @("\uD655\uC778", "ok"), @("\uCDE8\uC18C", "cancel"), @("\uB2E4\uC2DC \uC2DC\uB3C4", "retry"), @("\uBB34\uC2DC", "ignore"), @("\uB9C8\uCE68", "finish"), @("\uB2E4\uC74C", "next"), @("\uC124\uCE58", "install"), @("\uB4A4\uB85C", "back"))) {
+    $Words[[regex]::Unescape($kv[0])] = $kv[1]
+}
+
+function Class-Of([IntPtr]$h) {
+    $sb = New-Object System.Text.StringBuilder 64
+    [void]$Win32::GetClassName($h, $sb, 64)
+    return $sb.ToString()
+}
+
+function Canonical($el, [string]$n) {
+    try {
+        $h = [IntPtr]$el.Current.NativeWindowHandle
+        if ($h -ne [IntPtr]::Zero) {
+            $parent = $Win32::GetParent($h)
+            if ($parent -ne [IntPtr]::Zero -and (Class-Of $parent) -eq "#32770") {
+                $id = $Win32::GetDlgCtrlID($h)
+                if ($MsgBoxIds.ContainsKey($id) -and (Class-Of $h) -eq "Button") { return $MsgBoxIds[$id] }
+            }
+        }
+    } catch { }
+    if ($Words.ContainsKey($n)) { return $Words[$n] }
+    return $n
+}
 
 function Hwnd($el) { try { return [IntPtr]$el.Current.NativeWindowHandle } catch { return [IntPtr]::Zero } }
 
@@ -191,7 +229,8 @@ function Controls($win) {
             if (-not $c.IsOffscreen) {
                 $n = Norm $c.Name
                 if ($n) { $text.Add($n) }
-                if ($n -and $c.IsEnabled -and -not $map.ContainsKey($n)) { $map[$n] = $e }
+                $k = if ($n) { Canonical $e $n } else { "" }
+                if ($k -and $c.IsEnabled -and -not $map.ContainsKey($k)) { $map[$k] = $e }
             }
         } catch { continue }
         foreach ($k in (Child-Elements $e)) { $stack.Push($k) }
@@ -227,8 +266,13 @@ function Setup-Windows($procs) {
 function Decide([hashtable]$ctl, [hashtable]$retries) {
     # Which control to act on in this window: @{kind; name} or $null. Pure function of what is visible.
     $m = $ctl.map; $t = $ctl.text
-    if ($t -match "restart|reboot") { if ($m.ContainsKey("no")) { return @{ kind = "press"; name = "no" } } }
-    if ($t -match "are you sure you want to cancel|cancel .*installation") {
+    if ($t -match "restart|reboot|\uB2E4\uC2DC \uC2DC\uC791|\uC7AC\uBD80\uD305|\uC7AC\uC2DC\uC791") { if ($m.ContainsKey("no")) { return @{ kind = "press"; name = "no" } } }
+    # Optional extras the installer offers (measured: VeraCrypt asks "Do you want to view the tutorial?"
+    # after copying files and WAITS) -- decline. Known topics only; an unknown yes/no stays untouched.
+    if ($t -match "tutorial|user guide|beginner|donat|release notes|readme|\uD29C\uD1A0\uB9AC\uC5BC|\uC0AC\uC6A9\uC790 \uC548\uB0B4|\uC0AC\uC6A9 \uC124\uBA85\uC11C|\uCD08\uBCF4|\uAE30\uBD80") {
+        if ($m.ContainsKey("no")) { return @{ kind = "press"; name = "no" } }
+    }
+    if ($t -match "are you sure you want to cancel|cancel .*installation|\uCDE8\uC18C\uD558\uC2DC\uACA0\uC2B5\uB2C8\uAE4C") {
         if ($m.ContainsKey("no")) { return @{ kind = "press"; name = "no" } }
     }
     if ($m.ContainsKey("finish"))  { return @{ kind = "press"; name = "finish" } }
@@ -272,7 +316,8 @@ if (-not $admin) {
     if ($NoElevate) { Say "Not elevated and -NoElevate given; cannot drive an elevated wizard."; exit 1 }
     Say "Requesting elevation (UAC) ..."
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
-              "-Msi", "`"$Msi`"", "-TimeoutSec", $TimeoutSec, "-HardCapSec", $HardCapSec, "-Log", "`"$Log`"", "-NoElevate")
+              "-Msi", "`"$Msi`"", "-TimeoutSec", $TimeoutSec, "-HardCapSec", $HardCapSec, "-Log", "`"$Log`"",
+              "-StepDelayMs", $StepDelayMs, "-NoElevate")
     try {
         $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList $argv -Wait -PassThru
     } catch {
@@ -320,6 +365,11 @@ while (-not $proc.HasExited) {
                 continue
             }
             $el = $w0.ctl.map[$d.name]
+            if ($StepDelayMs -gt 0) {
+                Say "page: $($w0.ctl.text.Substring(0, [Math]::Min(110, $w0.ctl.text.Length)))"
+                Say "  -> next action: $($d.kind) [$($d.name)] in $([Math]::Round($StepDelayMs / 1000, 1)) s"
+                Start-Sleep -Milliseconds $StepDelayMs
+            }
             $how = if ($d.kind -eq "check") { Check-Box $el } else { Press $el $d.name $proc }
             if ($how) { Say "$($d.kind) [$($d.name)] -> $how" }
             else { Say "$($d.kind) [$($d.name)] did not take effect (will retry)" }
