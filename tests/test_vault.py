@@ -405,13 +405,21 @@ def test_install_runs_the_wizard_driver_not_qn(monkeypatch):
 
 
 def test_wizard_script_drives_the_real_wizard():
-    """마법사 드라이버에 핵심 단계(승격·UIA·실제 MSI 버튼 이름)가 있고 /qn 이 없는지 고정."""
+    """마법사 드라이버 계약: 승격, 실제 MSI 이름, /qn 없음, 누르기 사다리(WM_COMMAND 먼저)와 확인,
+    Finish 는 msiexec 가 끝나야 완료, 팝업 정책(재시작·취소 확인은 No), 중첩 창(팝업) 처리."""
     ps = V.wizard_script().read_text(encoding="utf-8")
-    for needed in ("-Verb RunAs", "UIAutomationClient", "InvokePattern", "TogglePattern",
-                   "I accept the terms in the License Agreement", '"Next"', '"Install"', '"Finish"'):
+    for needed in ("-Verb RunAs", "UIAutomationClient", "i accept the terms in the license agreement",
+                   '"next"', '"install"', '"finish"',
+                   "WM_COMMAND", "Wait-Gone", "Bring-ToFront", "BM_CLICK", "Install-Confirmed",
+                   "restart|reboot", "are you sure you want to cancel", "IsWindowEnabled",
+                   "ControlType]::Window", "TimeoutSec", "HardCapSec"):
         assert needed in ps, f"마법사 드라이버에서 빠지면 안 되는 부분: {needed}"
     code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
-    assert "/qn" not in code and "Cancel" not in code
+    assert "/qn" not in code
+    assert 'name = "cancel"' not in code and 'name = "back"' not in code, "취소·뒤로는 절대 누르지 않음"
+    assert "$W::" not in code, "대소문자 무시: 루프 변수 $w 가 덮어씀 — $Win32 를 씀"
+    assert not any(ln.startswith("'@") for ln in ps.splitlines()), "오프라인 패커가 '@ 로 감싸 내장함"
+
 
 
 @windows_only
