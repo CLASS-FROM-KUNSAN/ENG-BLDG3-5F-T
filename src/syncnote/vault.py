@@ -279,13 +279,21 @@ def _run_wizard(msi: Path, timeout: int) -> None:
     (UIPI 때문에 승격된 마법사는 승격된 프로세스만 누를 수 있음). 성공은 find_tools() 로 판정."""
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wizard_script()),
            "-Msi", str(msi), "-TimeoutSec", str(max(60, int(timeout)))]
+    demo = os.environ.get("SYNCNOTE_WIZARD_STEP_DELAY_MS", "")
+    if demo.isdigit() and int(demo) > 0:           # 보여 주기: 단계마다 기다림(사람이 보게)
+        cmd += ["-StepDelayMs", demo]
+    if os.environ.get("SYNCNOTE_WIZARD_FORCE_UID") == "1":   # 시험: 이름 찾기 없이 컨트롤 id 로만
+        cmd += ["-ForceUidFallback"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout + 120, creationflags=_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.error("VeraCrypt 설치 마법사 자동화가 끝나지 않았습니다: %s", exc)
         return
-    if r.returncode != 0:
+    if r.returncode == 4:      # 설치는 됐는데 마지막 화면이 안 닫혀 강제로 닫음(WM_CLOSE·프로세스 종료)
+        log.warning("VeraCrypt 는 설치됐지만 마지막 설치 화면을 강제로 닫았습니다: %s",
+                    (r.stdout or "").strip()[-400:])
+    elif r.returncode != 0:
         log.error("VeraCrypt 설치 마법사 자동화 실패(code %s): %s", r.returncode,
                   (r.stdout or r.stderr or "").strip()[-800:])
 
