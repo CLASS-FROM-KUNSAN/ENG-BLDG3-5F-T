@@ -1306,7 +1306,9 @@ PASSWORD_TAG = "syncnote_vault_password"
 
 def note_escrow(state_dir: Path, uploaded: Path, pointer: dict) -> bool:
     """방금 올린 파일이 마운트된 우리 컨테이너 안에 있으면, 그 컨테이너의 주인 기록·키링에 위치를 적음."""
-    drive = Path(uploaded).drive.rstrip(":").upper()
+    from pathlib import PureWindowsPath
+
+    drive = PureWindowsPath(str(uploaded)).drive.rstrip(":").upper()   # 마운트는 늘 Windows 드라이브 글자
     if not drive:
         return False
     name = next((n for n, rec in _read_mounts(Path(state_dir) / KEY_DIR).items()
