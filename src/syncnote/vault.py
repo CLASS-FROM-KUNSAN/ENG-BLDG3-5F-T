@@ -1276,24 +1276,62 @@ def _restore_key_file(kp: Path, password: str) -> None:
         log.warning("암호 파일을 되살리지 못했습니다(%s): %s", kp.name, exc)
 
 
-def _password_candidates(v: Vault) -> list[tuple[str, str]]:
-    """시도할 암호들: 암호 파일, 그리고 (다르면) 키링 백업. 4단계 정규화 TRY_BOTH."""
+# 외부(이 PC 밖) 암호 출처 — 정규화 A1 이 채움. (이름, 컨테이너) → [암호]. 기본은 없음.
+_EXTERNAL_SOURCES: list = []
+
+
+def password_sources(name: str, container: Path, key_file: Path, *,
+                     typed: list[str] | tuple = ()) -> list[tuple[str, str]]:
+    """복구 사다리(정규화 B) — 지킴이의 mount 와 살리기 도구가 같은 순서로 씀:
+      1) 암호 파일  2) 키링(그 이름)  3) 키링(지문이 같은 다른 이름)  4) 외부 출처(A1)  5) 사람이 입력
+    같은 암호는 한 번만. 각 암호는 부르는 쪽이 주 헤더 → 백업 헤더 순으로 시도."""
     out: list[tuple[str, str]] = []
+
+    def add(src: str, pw) -> None:
+        if pw and all(str(pw) != x for _, x in out):
+            out.append((src, str(pw)))
+
     try:
-        out.append(("file", unprotect(v.key_file.read_bytes()).decode("utf-8")))
-    except Exception as exc:  # noqa: BLE001 — 없음·깨짐: 키링으로
-        log.debug("암호 파일을 못 읽음(%s): %s", v.name, exc)
-    kr = probe_keyring(v.name)
-    if kr.found and all(pw != kr.value["pw"] for _, pw in out):
-        out.append(("keyring", str(kr.value["pw"])))
+        add("file", unprotect(Path(key_file).read_bytes()).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 — 없음·깨짐: 다음 출처로
+        log.debug("암호 파일을 못 읽음(%s): %s", name, exc)
+    kr = probe_keyring(name)
+    if kr.found:
+        add("keyring", kr.value["pw"])
+    try:
+        fp = fingerprint(container)
+    except OSError:
+        fp = ""
+    if fp:
+        for n in keyring_names():
+            if n == name:
+                continue
+            o = probe_keyring(n)
+            if o.found and o.value.get("fp") == fp:
+                add("keyring", o.value["pw"])
+    for src in _EXTERNAL_SOURCES:
+        try:
+            for pw in src(name, Path(container)) or ():
+                add("external", pw)
+        except Exception as exc:  # noqa: BLE001 — 외부 출처 실패는 다음으로
+            log.debug("외부 암호 출처 실패(%s): %s", name, exc)
+    for pw in typed:
+        add("typed", pw)
     return out
+
+
+def _password_candidates(v: Vault) -> list[tuple[str, str]]:
+    return password_sources(v.name, v.container, v.key_file)
 
 
 def _repair_secrets(v: Vault, src: str, pw: str) -> None:
     """열린 암호로 다른 쪽을 맞춤. 키링은 '확실히 없음'이거나 값이 다를 때만 덮음."""
-    if src == "keyring":
-        log.warning("암호 파일과 키링 백업이 달라 키링 쪽으로 열었습니다 — 암호 파일을 고칩니다: %s", v.name)
+    if src != "file":
+        log.warning("암호 파일이 아닌 %s 출처로 열었습니다 — 암호 파일·키링을 고칩니다: %s", src, v.name)
         _restore_key_file(v.key_file, pw)
+        kr = probe_keyring(v.name)
+        if kr.absent or (kr.found and kr.value.get("pw") != pw):
+            keyring_backup(v, pw)
         return
     kr = probe_keyring(v.name)
     if kr.absent or (kr.found and kr.value.get("pw") != pw):
@@ -1566,40 +1604,19 @@ def _orig_name(q: Path) -> str:
 
 
 def _rescue_passwords(q: Path, state_dir: Path, typed: list[str]) -> list[tuple[str, str]]:
-    """살릴 때 시도할 암호: 원래 이름의 암호 파일·키링, 지문이 같은 다른 키링 항목, 사람이 입력한 것."""
     name = _orig_name(q)
-    out: list[tuple[str, str]] = []
-
-    def add(src: str, pw: str) -> None:
-        if pw and all(pw != x for _, x in out):
-            out.append((src, pw))
-
-    try:
-        add("file", unprotect(key_path(state_dir, name).read_bytes()).decode("utf-8"))
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        fp = fingerprint(q)
-    except OSError:
-        fp = ""
-    for n in [name] + [x for x in keyring_names() if x != name]:
-        kr = probe_keyring(n)
-        if kr.found and (n == name or (fp and kr.value.get("fp") == fp)):
-            add("keyring", str(kr.value["pw"]))
-    for pw in typed:
-        add("typed", pw)
-    return out
+    return password_sources(name, q, key_path(state_dir, name), typed=typed)
 
 
 def rescue(layout, *, apply: bool = False, typed: list[str] | None = None, tools: Tools | None = None,
-           run=_run, wait_s: float = 15.0) -> list[dict]:
+           run=_run, wait_s: float = 15.0, only: list[Path] | None = None) -> list[dict]:
     """격리된 컨테이너마다: 가진 암호(+입력한 암호)를 주 헤더 → 백업 헤더 순으로 시도해 열어 보고
     안의 파일 수·크기를 보고. apply 면 연 것을 .v 로 되돌리고 암호 파일·키링·주인 기록을 다시 씀 —
     그러면 지킴이가 보통 흐름(올림 → GitHub 교차확인 → 삭제)으로 처리합니다. 지우는 일은 없음."""
     t = tools or ensure_tools()
     st = Path(layout.state)
     rows: list[dict] = []
-    for q in quarantined(bases(layout)):
+    for q in (only if only is not None else quarantined(bases(layout))):
         name = _orig_name(q)
         row: dict = {"path": str(q), "name": name, "result": "no_password", "via": "", "header": "",
                      "files": 0, "bytes": 0}
@@ -1652,6 +1669,40 @@ def rescue(layout, *, apply: bool = False, typed: list[str] | None = None, tools
                         row.update(result="opened", why=f"되돌리지 못함: {exc}")
         rows.append(row)
     return rows
+
+
+RESCUE_BACKOFF_S = (3600, 6 * 3600, 24 * 3600)   # 격리된 것을 다시 시도하는 간격(이후 24시간마다)
+
+
+def auto_rescue(layout, *, now: float | None = None, tools: Tools | None = None, run=_run) -> int:
+    """격리는 끝이 아님(정규화 B): 지킴이가 1시간 → 6시간 → 24시간 간격으로 다시 시도.
+    자동 출처(암호 파일·키링·지문이 같은 키링·외부 출처)로 열리면 사람 확인 없이 되돌림 —
+    사람이 입력하는 암호만 vault_rescue.bat. 되돌린 수."""
+    now = time.time() if now is None else now
+    st = Path(layout.state)
+    d = _rstate(st)
+    sched = d.setdefault("rescue", {})
+    due: list[Path] = []
+    for q in quarantined(bases(layout)):
+        k = os.path.normcase(str(q))
+        if float(sched.get(k, {}).get("next", 0)) <= now:
+            due.append(q)
+    if not due:
+        return 0
+    rows = rescue(layout, apply=True, tools=tools, run=run, only=due)
+    n = 0
+    for q, r in zip(due, rows, strict=True):          # rescue 는 대상마다 한 줄
+        k = os.path.normcase(str(q))
+        if r["result"] == "restored":
+            sched.pop(k, None)
+            n += 1
+            continue
+        tries = int(sched.get(k, {}).get("tries", 0)) + 1
+        wait = RESCUE_BACKOFF_S[min(tries - 1, len(RESCUE_BACKOFF_S) - 1)]
+        sched[k] = {"tries": tries, "next": now + wait, "last": r["result"]}
+    d["rescue"] = {k: v for k, v in sched.items() if Path(k).exists()}   # 사라진(되돌린·옮긴) 것은 기록에서 뺌
+    _rsave(st, d)
+    return n
 
 
 def report(layout) -> dict:
