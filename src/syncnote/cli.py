@@ -1984,6 +1984,7 @@ def _sweep_vaults(cfg, layout: Layout, *, mux=None) -> tuple[int, int]:
     bases = V.bases(layout)
     V.prune_orphans(bases, layout.state)
     V.reconcile_gone(layout.state, bases)
+    V.auto_rescue(layout)                          # 격리된 것도 자동 출처로 다시(간격 두고) — 열리면 되돌림
     pend = V.pending(bases, layout.state)
     if not pend:
         return 0, 0

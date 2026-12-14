@@ -1462,3 +1462,71 @@ def test_backfill_finalizes_a_creating_entry_when_the_container_exists(tmp_path,
     V.pending([base], state)
     e = V.keyring_get("n")
     assert e["state"] == "ok" and e["fp"] == V.fingerprint(c) and V.owner_path(c).exists()
+
+
+# ---------------------------------------------------------------------------
+#  정규화 B: 하나의 복구 사다리 + 격리된 것 자동 재시도(간격) (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def test_password_sources_ladder_order_and_dedup(tmp_path, monkeypatch, kr):
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    monkeypatch.setattr(V, "unprotect", lambda b: b[1:])
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    kp = tmp_path / "n.key"
+    V._restore_key_file(kp, "file-pw")
+    V.keyring_backup(V.Vault(c, kp), "file-pw")                   # 같은 암호 — 한 번만
+    other = tmp_path / "other.hc"
+    other.write_bytes(c.read_bytes())                              # 지문 같은 다른 이름
+    V.keyring_backup(V.Vault(other, tmp_path / "o.key"), "fp-pw")
+    monkeypatch.setattr(V, "_EXTERNAL_SOURCES", [lambda name, cont: ["ext-pw", "file-pw"]])
+    got = V.password_sources("n", c, kp, typed=["typed-pw"])
+    assert got == [("file", "file-pw"), ("keyring", "fp-pw"), ("external", "ext-pw"), ("typed", "typed-pw")]
+
+
+def test_external_source_failure_does_not_break_the_ladder(tmp_path, monkeypatch, kr):
+    c = tmp_path / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+
+    def broken(name, cont):
+        raise RuntimeError("네트워크")
+
+    monkeypatch.setattr(V, "_EXTERNAL_SOURCES", [broken])
+    assert V.password_sources("n", c, tmp_path / "none.key", typed=["t"]) == [("typed", "t")]
+
+
+def test_auto_rescue_restores_with_automatic_sources_and_backs_off(mnt, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    v, run, tools, good, kr = mnt
+    _mine(monkeypatch)
+    state = v.key_file.parent.parent
+    base = tmp_path / "D" / "sync-note-overflow"
+    q = base / V.VAULT_DIR / V.QUARANTINE_DIR / "n.20261214014426.hc"
+    q.parent.mkdir(parents=True)
+    q.write_bytes(os.urandom(64) + b"x")
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    lay = SimpleNamespace(state=state)
+    t0 = 1_000_000.0
+    assert V.auto_rescue(lay, now=t0, tools=tools, run=run) == 0       # 아직 출처 없음
+    sched = V._rstate(state)["rescue"][os.path.normcase(str(q))]
+    assert sched["tries"] == 1 and sched["next"] == t0 + 3600
+    V.keyring_backup(V.Vault(q, V.key_path(state, "n")), "good")      # 출처가 나중에 생김(예: 키링 복구)
+    assert V.auto_rescue(lay, now=t0 + 60, tools=tools, run=run) == 0, "간격 전에는 다시 안 함"
+    assert V.auto_rescue(lay, now=t0 + 3601, tools=tools, run=run) == 1
+    assert (base / V.VAULT_DIR / "n.hc").exists() and not q.exists()
+    assert V._rstate(state)["rescue"] == {}
+
+
+def test_auto_rescue_never_uses_typed_passwords(mnt, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    v, run, tools, good, kr = mnt
+    base = tmp_path / "D" / "sync-note-overflow"
+    q = base / V.VAULT_DIR / V.QUARANTINE_DIR / "n.20261214014426.hc"
+    q.parent.mkdir(parents=True)
+    q.write_bytes(os.urandom(64) + b"x")
+    monkeypatch.setattr(V, "bases", lambda layout: [base])
+    seen = {}
+    real = V.rescue
+    monkeypatch.setattr(V, "rescue", lambda *a, **k: seen.update(k) or real(*a, **k))
+    V.auto_rescue(SimpleNamespace(state=v.key_file.parent.parent), now=1.0, tools=tools, run=run)
+    assert not seen.get("typed") and seen.get("apply") is True
