@@ -36,6 +36,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .durable import durable_write, durable_write_text
 from .logging_setup import get as get_logger
 
 log = get_logger("vault")
@@ -121,19 +122,9 @@ def hide(path: Path) -> None:
 
 
 def write_hidden_text(path: Path, text: str) -> None:
-    """숨김 파일에 쓰기. Windows 는 이미 있는 숨김 파일을 쓰기로 열면 거부합니다(실측 Permission
-    denied) — 숨김을 잠시 풀고 쓰고 다시 숨김."""
-    path = Path(path)
-    if os.name == "nt" and path.exists():
-        try:
-            k = ctypes.windll.kernel32
-            attrs = k.GetFileAttributesW(str(path))
-            if attrs != 0xFFFFFFFF and attrs & FILE_ATTRIBUTE_HIDDEN:
-                k.SetFileAttributesW(str(path), attrs & ~FILE_ATTRIBUTE_HIDDEN)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("숨김을 풀지 못함(%s): %s", path, exc)
-    path.write_text(text, encoding="utf-8")
-    hide(path)
+    """숨김 파일에 쓰기 — 정전에도 반쪽이 안 남게(durable). Windows 는 이미 있는 숨김 파일을 쓰기로
+    열면 거부하지만(실측) 임시 파일 → os.replace 는 숨김 파일 위에도 됨(결과는 다시 숨김)."""
+    durable_write_text(Path(path), text, hidden=True)
 
 
 def is_hidden(path: Path) -> bool:
@@ -553,8 +544,10 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
         raise VaultUnavailable(f"다른 드라이브 빈 공간이 모자랍니다({free >> 20}MB < {need >> 20}MB)")
     password = secrets.token_urlsafe(32)
     kp = key_path(state_dir, name)
-    kp.parent.mkdir(parents=True, exist_ok=True)
-    kp.write_bytes(protect(password.encode("utf-8")))
+    # 순서(정규화 C): 암호 파일(디스크까지) → 키링('만드는 중') → 포맷 → 주인 기록 → 키링('정상').
+    # 포맷 도중 전원이 나가도 암호는 두 곳에 이미 있음. 만들다 만 것은 reconcile_gone 이 바로 정리.
+    durable_write(kp, protect(password.encode("utf-8")))
+    keyring_backup(Vault(container, kp), password, state="creating")
     r = None
     try:
         r = run(create_cmd(t, container, password, dynamic=dynamic,
@@ -562,6 +555,7 @@ def create(overflow_base: Path, state_dir: Path, name: str, *, tools: Tools | No
     finally:
         if r is None or r.returncode != 0 or not container.exists():
             kp.unlink(missing_ok=True)                 # 실패·예외면 암호도 남기지 않음
+            keyring_forget(name)
             if r is not None and r.returncode != 0:
                 container.unlink(missing_ok=True)      # 끊긴 반쪽 컨테이너
     if r.returncode != 0 or not container.exists():
@@ -607,10 +601,7 @@ def _note_mount(v: Vault, letter: str | None) -> None:
                              "pid_started": _proc_started(os.getpid())}
             else:
                 m.pop(v.name, None)
-            kd.mkdir(parents=True, exist_ok=True)
-            tmp = _mounts_path(kd).with_suffix(".tmp")
-            tmp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_mounts_path(kd))
+            durable_write_text(_mounts_path(kd), json.dumps(m, ensure_ascii=False))
     except OSError as exc:
         log.debug("마운트 기록 실패(동작에는 영향 없음): %s", exc)
 
@@ -663,7 +654,7 @@ def release_stale(state_dir: Path, *, tools: Tools | None = None, run=None) -> i
             cur = _read_mounts(kd)
             cur.pop(name, None)
             try:
-                _mounts_path(kd).write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+                durable_write_text(_mounts_path(kd), json.dumps(cur, ensure_ascii=False))
             except OSError:
                 pass
     return n
@@ -907,11 +898,7 @@ def _rstate(state_dir: Path) -> dict:
 
 def _rsave(state_dir: Path, d: dict) -> None:
     try:
-        p = Path(state_dir) / RECONCILE_FILE
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(p)
+        durable_write_text(Path(state_dir) / RECONCILE_FILE, json.dumps(d, ensure_ascii=False, indent=1))
     except OSError as exc:
         log.debug("정리 상태를 적지 못함: %s", exc)
 
@@ -1000,6 +987,13 @@ def reconcile_gone(state_dir: Path, bases: list[Path], *, now: float | None = No
         if where.found or where.state == UNKNOWN:
             if where.found and name in gone:
                 gone.pop(name, None)
+            continue
+        if kr.value.get("state") == "creating":     # 포맷 도중 끊김 — 담긴 것이 없으니 유예 없이 정리
+            keyring_forget(name)
+            key_path(state_dir, name).unlink(missing_ok=True)
+            gone.pop(name, None)
+            log.info("만들다 끊긴 컨테이너의 키링 백업·암호 파일을 정리했습니다: %s", name)
+            n += 1
             continue
         g = gone.setdefault(name, {"since": now})
         if not g.get("reported"):
@@ -1166,7 +1160,7 @@ def keyring_get(name: str) -> dict | None:
     return e if isinstance(e, dict) else None
 
 
-def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
+def keyring_backup(v: Vault, password: str, letter: str = "", *, state: str = "ok") -> bool:
     """마운트 가능한 키(암호)와 드라이브 정보를 키링에. 실패해도 동작은 계속(파일이 1차)."""
     if _kr() is None:
         return False
@@ -1177,10 +1171,10 @@ def keyring_backup(v: Vault, password: str, letter: str = "") -> bool:
     except ValueError:
         rel = str(c)
     try:
-        fp = fingerprint(c)
+        fp = fingerprint(c) if state != "creating" else ""
     except OSError:
         fp = ""
-    entry = {"v": 1, "pw": password, "fp": fp, "container": str(c), "rel": rel, "drive": vol,
+    entry = {"v": 1, "pw": password, "fp": fp, "state": state, "container": str(c), "rel": rel, "drive": vol,
              "letter": letter, "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
     with _kr_lock:
         if not _kr_write(v.name, entry):
@@ -1277,8 +1271,7 @@ def keyring_bases() -> list[Path]:
 
 def _restore_key_file(kp: Path, password: str) -> None:
     try:
-        kp.parent.mkdir(parents=True, exist_ok=True)
-        kp.write_bytes(protect(password.encode("utf-8")))
+        durable_write(kp, protect(password.encode("utf-8")))
     except Exception as exc:  # noqa: BLE001
         log.warning("암호 파일을 되살리지 못했습니다(%s): %s", kp.name, exc)
 
@@ -1391,7 +1384,11 @@ def _backfill(v: Vault) -> None:
     """이 기능 전에 만든 컨테이너: 암호를 쥐고 있으니 내 것 — 키링·주인 기록을 채움.
     키링은 '확실히 없음'일 때만 씀(모름인데 덮으면 맞는 백업을 틀린 값으로 바꿀 수 있음)."""
     try:
-        if probe_keyring(v.name).absent:
+        kr = probe_keyring(v.name)
+        if kr.absent:
+            keyring_backup(v, v.password())
+        elif kr.found and kr.value.get("state") == "creating" and probe_file(v.container).found:
+            # 포맷 도중 부모가 죽어도 VeraCrypt Format 은 끝까지 만들 수 있음(실측) — 마무리 기록
             keyring_backup(v, v.password())
         if probe_file(owner_path(v.container)).absent:
             write_owner(v.container)

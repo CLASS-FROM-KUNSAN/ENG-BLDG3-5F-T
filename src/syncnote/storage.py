@@ -133,9 +133,10 @@ def remember_root(state_dir: Path, root: Path) -> None:
     roots = known_roots(state_dir, existing_only=False)
     if str(root) not in [str(r) for r in roots]:
         roots.append(Path(root))
-        Path(state_dir).mkdir(parents=True, exist_ok=True)
-        (Path(state_dir) / ROOTS_FILE).write_text(
-            json.dumps([str(r) for r in roots], ensure_ascii=False, indent=1), encoding="utf-8")
+        from .durable import durable_write_text  # 정전에도 반쪽 파일이 안 남게
+
+        durable_write_text(Path(state_dir) / ROOTS_FILE,
+                           json.dumps([str(r) for r in roots], ensure_ascii=False, indent=1))
 
 
 def known_roots(state_dir: Path, *, existing_only: bool = True) -> list[Path]:
