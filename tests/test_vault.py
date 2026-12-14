@@ -438,6 +438,12 @@ def test_wizard_script_drives_the_real_wizard():
     # 모든 단추: 25ms 마다 Win32 빠른 처리(같은 Decide·id 대체), UIA 는 예비(빠른 처리가 움직이는 동안 손 안 댐)
     assert "Fast-Pass" in ps and "Controls-Win32" in ps and "uiaMayAct" in ps
     assert "Wait-Checked" in ps and "Start-Sleep -Milliseconds 300" not in ps, "체크박스도 고정 300ms 대신 폴링"
+    # X 버튼 전수조사: X = 그 화면의 취소 단추. WaitForCostingDlg·MsiRMFilesInUse 에서는 X 가 설치를 끝냄.
+    for never in ('"return"', '"exit"', '"yes"', '"cancel"', '"back"', '"remove"', '"repair"', '"change"'):
+        assert never in ps.split("$NeverPress = @(")[1].split(")")[0], f"누르지 않을 이름 빠짐: {never}"
+    assert "if ($NeverPress -contains" in ps, "Press 가 금지 이름을 거부"
+    wm_close = ps[ps.index("Installed and committed, but the last page will not close"):]
+    assert 'ContainsKey("finish")' in wm_close.split("Say ")[0], "WM_CLOSE(=X)는 Finish 가 보이는 화면에만"
 
 
 
