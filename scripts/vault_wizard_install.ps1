@@ -43,6 +43,7 @@ param(
     [int]$HardCapSec = 2700,         # absolute limit (45 min)
     [string]$Log = "",
     [int]$StepDelayMs = 0,           # demo: wait before each action so a person can watch (0 = normal)
+    [switch]$KeepVendorPrompts,      # do NOT switch off VeraCrypt's own SYSTEM questions (see transform)
     [switch]$NoElevate
 )
 
@@ -162,13 +163,15 @@ function Press($el, [string]$what, $proc) {
     $h = Hwnd $el
     if ($h -eq [IntPtr]::Zero) { return "" }
     $parent = $Win32::GetParent($h)
+    if ($parent -eq [IntPtr]::Zero) { $parent = $Win32::GetAncestor($h, 1) }      # GA_PARENT
     $id = $Win32::GetDlgCtrlID($h)
-    if ($parent -ne [IntPtr]::Zero -and $id) {
+    if ($StepDelayMs -gt 0) { Say "  (${what}: hwnd=$h parent=$parent id=$id)" }
+    if ($parent -ne [IntPtr]::Zero) {
+        # The control id may legitimately be 0 (an MSI dialog numbers its controls); the dialog also gets
+        # the button's hwnd in lParam. (A demo log showed WM_COMMAND skipped on Finish by an "id != 0" test.)
         [void]$Win32::PostMessage($parent, $WM_COMMAND, [IntPtr]$id, $h)      # HIWORD 0 = BN_CLICKED
-        # Finish: msiexec finalizes for a few seconds before it exits (measured: >4 s) -- wait longer
-        # before pressing again, so the next rung is not a needless second press.
-        $ms = if ($what -eq "finish") { 12000 } else { 4000 }
-        if (Wait-Gone $h $proc $ms) { return "wm_command" }
+        $t0 = Get-Date
+        if (Wait-Gone $h $proc 4000) { return "wm_command(id=$id, $([int]((Get-Date) - $t0).TotalMilliseconds) ms)" }
     }
     $front = Bring-ToFront $h
     [void]$Win32::SendMessage($h, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -295,6 +298,40 @@ function Decide([hashtable]$ctl, [hashtable]$retries) {
     return $null
 }
 
+function New-QuietVendorTransform([string]$Msi, [string]$Mst) {
+    # VeraCrypt's own install code (custom action, deferred = runs as SYSTEM) asks "Do you want to view
+    # the tutorial?" when it thinks the install is interactive: measured, the MSI passes
+    # "UILEVEL=[UILevel]" to it (CustomAction PreInst_SetData) and it logs "UILEVEL = '5', bSilent = '0'".
+    # That box is a SYSTEM window -- Windows (UIPI) drops our presses from an admin process (measured:
+    # WM_COMMAND, BM_CLICK, UIA all ignored), only a human click works. So, without touching the wizard
+    # (still the real full-UI window, still driven here), a transform makes ONLY that hand-off say
+    # UILEVEL=2: the vendor code then runs silent and asks nothing. The MSI and its signature stay as
+    # they are (a transform is a separate file applied with TRANSFORMS=).
+    $wi = New-Object -ComObject WindowsInstaller.Installer
+    $work = Join-Path ([IO.Path]::GetTempPath()) ("vc-mst-" + [Guid]::NewGuid().ToString("N") + ".msi")
+    Copy-Item -LiteralPath $Msi -Destination $work
+    try {
+        $db = $wi.OpenDatabase($work, 1)                         # transact
+        $v = $db.OpenView("SELECT ``Target`` FROM ``CustomAction`` WHERE ``Action`` = 'PreInst_SetData'")
+        [void]$v.Execute(); $r = $v.Fetch()   # [void]: COM calls emit values that would join the return
+        if ($null -eq $r) { return $null }          # not "-not $r": a COM record can look empty to PowerShell
+        $t = $r.StringData(1); [void]$v.Close()
+        if ($t -notmatch "UILEVEL=\[UILevel\]") { return $null }
+        $new = $t -replace "UILEVEL=\[UILevel\]", "UILEVEL=2"
+        if ($new -match "'") { return $null }
+        $u = $db.OpenView("UPDATE ``CustomAction`` SET ``Target`` = '$new' WHERE ``Action`` = 'PreInst_SetData'")
+        [void]$u.Execute(); [void]$u.Close()
+        [void]$db.Commit()
+        $orig = $wi.OpenDatabase($Msi, 0)
+        [void]$db.GenerateTransform($orig, $Mst)
+        [void]$db.CreateTransformSummaryInfo($orig, $Mst, 0, 0)
+        return $Mst
+    } finally {
+        $db = $null; $orig = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+        Remove-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-Confirmed([string]$exe, [string]$msiLog) {
     if (-not (Test-Path -LiteralPath $exe)) { return $false }
     try {
@@ -329,9 +366,20 @@ if (-not $admin) {
     exit $p.ExitCode
 }
 
+$msiArgs = @("/i", "`"$Msi`"", "/norestart", "/l*v", "`"$MsiLog`"")
+$mst = $null
+if (-not $KeepVendorPrompts) {
+    try {
+        $mst = @(New-QuietVendorTransform $Msi ([IO.Path]::ChangeExtension($Log, ".quiet.mst")))[-1]
+    } catch { Say "could not build the quiet-vendor transform (prompts may appear): $($_.Exception.Message)" }
+    if ($mst) {
+        $msiArgs += "TRANSFORMS=`"$mst`""
+        Say "VeraCrypt's own post-install questions (SYSTEM windows we cannot press) switched off via transform"
+    }
+}
 Say "Launching the MSI wizard (full UI): $Msi"
 $started = Get-Date
-$proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$Msi`"", "/norestart", "/l*v", "`"$MsiLog`"")
+$proc = Start-Process msiexec.exe -PassThru -ArgumentList $msiArgs
 
 $retries = @{}
 $reported = @{}
