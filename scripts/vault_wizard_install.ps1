@@ -82,6 +82,20 @@ if (-not ("SyncNote.Wiz" -as [type])) {
 [DllImport("user32.dll")] public static extern System.IntPtr GetDlgItem(System.IntPtr h, int id);
 public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, EnumProc f, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, System.IntPtr l);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+public static System.IntPtr[] TopWindows(uint pid) {
+    var list = new System.Collections.Generic.List<System.IntPtr>();
+    EnumWindows(delegate (System.IntPtr h, System.IntPtr l) {
+        uint p; GetWindowThreadProcessId(h, out p);
+        if (p == pid && IsWindowVisible(h)) { list.Add(h); }
+        return true;
+    }, System.IntPtr.Zero);
+    return list.ToArray();
+}
+public static string Text(System.IntPtr h) {
+    var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString();
+}
 public static System.IntPtr[] Children(System.IntPtr p) {
     var list = new System.Collections.Generic.List<System.IntPtr>();
     EnumChildWindows(p, delegate (System.IntPtr h, System.IntPtr l) { list.Add(h); return true; }, System.IntPtr.Zero);
@@ -143,7 +157,7 @@ function Gone([IntPtr]$h, $proc) {
 
 function Wait-Gone([IntPtr]$h, $proc, [int]$ms = 4000) {
     $end = (Get-Date).AddMilliseconds($ms)
-    while ((Get-Date) -lt $end) { if (Gone $h $proc) { return $true }; Start-Sleep -Milliseconds 150 }
+    while ((Get-Date) -lt $end) { if (Gone $h $proc) { return $true }; Start-Sleep -Milliseconds 20 }   # IsWindow is cheap
     return (Gone $h $proc)
 }
 
@@ -398,6 +412,28 @@ function Act-ById([IntPtr]$dlg, [hashtable]$d, $proc) {
     return (Press $el $d.name $proc)
 }
 
+# --- Finish fast path --------------------------------------------------------------------------------
+# Measured on the real Finish page: one UIA tick (enumerate + read every control) = 40 ms, while a Win32
+# check GetDlgItem(dialog, 2764) = 0.017 ms; WM_COMMAND Finish -> msiexec gone = 43 ms. The main loop
+# used to sleep 400 ms between UIA ticks, so Finish waited up to ~0.4 s just to be NOTICED. Now the
+# sleep is cut into 25 ms slices and each slice runs this cheap check; Finish is pressed as soon as it
+# shows. Identity: the measured control id (pinned MSI) or, otherwise, its label read via Win32 text.
+function Find-FinishFast($proc) {
+    foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$proc.Id)) {
+        if (-not $Win32::IsWindowEnabled($top)) { continue }           # a modal popup is up -- not now
+        if ($UidReady) {
+            $h = $Win32::GetDlgItem($top, $UidTable.finish)
+            if ($h -ne [IntPtr]::Zero -and $Win32::IsWindowVisible($h) -and $Win32::IsWindowEnabled($h)) { return $h }
+        }
+        foreach ($h in [SyncNote.Wiz]::Children($top)) {
+            if (-not ($Win32::IsWindowVisible($h) -and $Win32::IsWindowEnabled($h))) { continue }
+            $n = Norm ([SyncNote.Wiz]::Text($h))
+            if ($n -eq "finish" -or ($Words.ContainsKey($n) -and $Words[$n] -eq "finish")) { return $h }
+        }
+    }
+    return [IntPtr]::Zero
+}
+
 function Install-Confirmed([string]$exe, [string]$msiLog) {
     if (-not (Test-Path -LiteralPath $exe)) { return $false }
     try {
@@ -461,7 +497,25 @@ $lastErr = ""
 while (-not $proc.HasExited) {
     if ((Get-Date) -gt $hardEnd) { Say "hard time cap reached"; break }
     if (((Get-Date) - $idleSince).TotalSeconds -gt $TimeoutSec) { Say "no change on screen for $TimeoutSec s"; break }
-    Start-Sleep -Milliseconds 400
+    # 400 ms between UIA ticks, in 25 ms slices that watch for Finish (cheap Win32 check, see above)
+    $sliceEnd = (Get-Date).AddMilliseconds(400)
+    while ((Get-Date) -lt $sliceEnd -and -not $proc.HasExited) {
+        $fh = Find-FinishFast $proc
+        if ($fh -ne [IntPtr]::Zero) {
+            $seenAt = Get-Date
+            if ($StepDelayMs -gt 0) {
+                Say "  -> Finish page (fast check): press [finish] in $([Math]::Round($StepDelayMs / 1000, 1)) s"
+                Start-Sleep -Milliseconds $StepDelayMs; $seenAt = Get-Date
+            }
+            $how = Press ($AE::FromHandle($fh)) "finish" $proc
+            $gone = $proc.WaitForExit(3000)
+            Say ("press [finish] (fast path) -> {0}; msiexec {1} {2:N0} ms after the page was seen" -f `
+                 $how, $(if ($gone) { "exited" } else { "still running" }), ((Get-Date) - $seenAt).TotalMilliseconds)
+            break
+        }
+        Start-Sleep -Milliseconds 25
+    }
+    if ($proc.HasExited) { break }
     # our msiexec + any msiexec started after it (custom-action hosts may own popups)
     $procs = @($proc) + @(Get-Process msiexec -ErrorAction SilentlyContinue |
                           Where-Object { $_.Id -ne $proc.Id -and $_.StartTime -ge $started.AddSeconds(-2) })

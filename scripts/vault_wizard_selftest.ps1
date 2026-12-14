@@ -145,5 +145,35 @@ try {
     if (-not $thief.HasExited) { $thief.Kill() }
 }
 
+# --- part 3: Finish fast path (cheap Win32 check every 25 ms instead of one UIA tick every 400 ms) ------
+function To-Finish($proc) {
+    $p2 = Wait-Win $proc "cancel"; $hc = Hwnd $p2.ctl.map["cancel"]
+    [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
+    Start-Sleep -Milliseconds 1500
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { $null = Press $c.map["yes"] "yes" $proc; break } }
+}
+foreach ($mode in @("by id", "by label (id table off)")) {
+    $UidReady = ($mode -eq "by id")
+    $proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$TestMsi`"")
+    $thief = Steal-Focus
+    try {
+        $null = Wait-Win $proc "next"
+        Check ((Find-FinishFast $proc) -eq [IntPtr]::Zero) "fast check: no Finish on the welcome page ($mode)"
+        To-Finish $proc
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $fh = [IntPtr]::Zero
+        while ($fh -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 10000) { $fh = Find-FinishFast $proc; if ($fh -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 25 } }
+        $found = $sw.ElapsedMilliseconds
+        Check ($fh -ne [IntPtr]::Zero) "fast check found Finish ($mode)"
+        $sw.Restart()
+        $how = Press ($AE::FromHandle($fh)) "finish" $proc
+        $gone = $proc.WaitForExit(3000)
+        Check ($gone -and $how -like "wm_command*") ("Finish pressed {0} ms after found, msiexec exited {1} ms after that ({2}) [{3}]" -f 0, $sw.ElapsedMilliseconds, $how, $mode)
+    } finally {
+        if (-not $proc.HasExited) { $proc.Kill() }
+        if (-not $thief.HasExited) { $thief.Kill() }
+    }
+}
+
 if ($fail) { Write-Host "$fail check(s) FAILED"; exit 1 }
 Write-Host "all checks passed"; exit 0

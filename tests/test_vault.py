@@ -431,6 +431,10 @@ def test_wizard_script_drives_the_real_wizard():
     for never in ("2726", "2766", "2793", "2914", "2915", "2920"):        # Cancel, Back, Yes, Change, Repair, Remove
         assert never in ps, f"절대 누르지 않을 id 빠짐: {never}"
     assert "DM_GETDEFID" in ps, "기본 단추를 맹목적으로 누르지 않는 이유(Progress/Prepare 의 기본=Cancel) 기록"
+    # Finish 빠른 경로: 400ms UIA 틱 사이를 25ms 조각으로 나눠 Win32 확인(0.017ms) — 보이면 바로 누름.
+    assert "Find-FinishFast" in ps and "Start-Sleep -Milliseconds 25" in ps
+    assert "Start-Sleep -Milliseconds 20 }" in ps, "확인 폴링 20ms"
+    assert "IsWindowEnabled($top)" in ps, "모달 팝업이 떠 있으면 Finish 를 누르지 않음"
 
 
 
