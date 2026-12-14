@@ -73,6 +73,8 @@ RULES: tuple[Rule, ...] = (
          title="암호 컨테이너를 오래 연속으로 못 엶(지우지 않음 — 사람이 확인)"),
     Rule("SYS.DISK.VAULT_GONE", "warning", r"(?!)",
          title="키링 백업은 있는데 암호 컨테이너가 사라짐(유예 뒤 백업 정리)"),
+    Rule("SYS.DISK.VAULT_BACKUP_HEADER", "warning", r"(?!)",
+         title="암호 컨테이너 주 헤더가 깨져 백업 헤더로 엶(내용은 그대로)"),
     Rule("SYS.DISK.VAULT_LOOKALIKE", "warning", r"(?!)",
          title="이름은 같지만 지문이 다른 암호 컨테이너를 건너뜀"),
     Rule("SYS.UNCAUGHT", "critical", r"예기치 못한 오류|처리되지 않은 예외|Unhandled exception",
