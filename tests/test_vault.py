@@ -435,6 +435,9 @@ def test_wizard_script_drives_the_real_wizard():
     assert "Find-FinishFast" in ps and "Start-Sleep -Milliseconds 25" in ps
     assert "Start-Sleep -Milliseconds 20 }" in ps, "확인 폴링 20ms"
     assert "IsWindowEnabled($top)" in ps, "모달 팝업이 떠 있으면 Finish 를 누르지 않음"
+    # 모든 단추: 25ms 마다 Win32 빠른 처리(같은 Decide·id 대체), UIA 는 예비(빠른 처리가 움직이는 동안 손 안 댐)
+    assert "Fast-Pass" in ps and "Controls-Win32" in ps and "uiaMayAct" in ps
+    assert "Wait-Checked" in ps and "Start-Sleep -Milliseconds 300" not in ps, "체크박스도 고정 300ms 대신 폴링"
 
 
 
