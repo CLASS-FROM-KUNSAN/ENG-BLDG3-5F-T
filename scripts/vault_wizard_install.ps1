@@ -197,8 +197,20 @@ function Bring-ToFront([IntPtr]$h) {
     return ($Win32::GetForegroundWindow() -eq $top)
 }
 
+# X-button survey (2026-12-14, MSI Dialog + ControlEvent tables, verified live in maintenance mode):
+# X / Alt+F4 / WM_CLOSE on a page fires that page's Control_Cancel. On every wizard page (Welcome,
+# License, InstallDir, VerifyReady, Progress, Prepare, Resume, Maintenance*) that is "Cancel" ->
+# SpawnDialog CancelDlg ("Are you sure you want to cancel?"): No = EndDialog Return (back to the same
+# page -- measured), Yes = Exit. On CancelDlg itself X = No (back). OutOfDisk/InvalidDir/DiskCost: X = OK
+# (back). BrowseDlg: X = Cancel (back). FilesInUse: X = Retry. ExitDialog/UserExit/FatalError: X = Finish.
+# TRAPS: WaitForCostingDlg X = "Return" = EndDialog EXIT (ends the install, no confirmation), and
+# MsiRMFilesInUse X = Cancel = EXIT. So these names are never pressed, and WM_CLOSE is only ever sent
+# to a page that shows Finish. Full table: docs/TROUBLESHOOTING.md (VeraCrypt setup window).
+$NeverPress = @("return", "exit", "yes", "cancel", "back", "remove", "repair", "change")
+
 function Press($el, [string]$what, $proc) {
     # Press a Win32 button down the ladder; returns the method that took effect, or "" if none did.
+    if ($NeverPress -contains ($what -replace "\(uid\)$", "")) { return "" }      # defense in depth
     $h = Hwnd $el
     if ($h -eq [IntPtr]::Zero) { return "" }
     # Already gone before we pressed (closed by a person, or the page moved on): NOT our press -- do not
@@ -639,7 +651,14 @@ $forced = $false
 if (-not $proc.HasExited) {
     if (Install-Confirmed $exe $MsiLog) {
         # Installed and committed, but the last page will not close: WM_CLOSE, then end the UI process.
-        foreach ($win in (Setup-Windows @($proc))) { [void]$Win32::PostMessage((Hwnd $win), $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) }
+        # WM_CLOSE = the X button: only to a page that shows Finish (elsewhere X can END the install --
+        # WaitForCostingDlg, MsiRMFilesInUse; see the X survey above).
+        foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$proc.Id)) {
+            if ((Controls-Win32 $top).map.ContainsKey("finish") -or
+                ($UidReady -and $Win32::GetDlgItem($top, $UidTable.finish) -ne [IntPtr]::Zero)) {
+                [void]$Win32::PostMessage($top, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+        }
         if (-not $proc.WaitForExit(5000)) { try { $proc.Kill(); $forced = $true } catch { } }
         Say "installed, but the last page had to be closed by force (WM_CLOSE / end process)"
     } else {

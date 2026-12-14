@@ -19,6 +19,12 @@ $Delay = $StepDelayMs
 
 $fail = 0
 function Pause-Show([string]$what) { if ($Delay -gt 0) { Write-Host "  .. $what"; Start-Sleep -Milliseconds $Delay } }
+function Raw-Press($el) {
+    # TEST-ONLY press (Yes to reach the Finish page): the driver's Press refuses never-press names on purpose.
+    $h = Hwnd $el
+    [void]$Win32::PostMessage($Win32::GetParent($h), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($h), $h)
+    return "raw"
+}
 function Check([bool]$ok, [string]$what) {
     if ($ok) { Write-Host "  PASS $what" } else { Write-Host "  FAIL $what"; $script:fail++ }
 }
@@ -92,7 +98,7 @@ try {
     Start-Sleep -Milliseconds 1500
     $pop = $null
     foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if (-not $pop -and $c.map.ContainsKey("yes")) { $pop = @{ win = $w; ctl = $c } } }
-    $how = Press $pop.ctl.map["yes"] "yes" $proc                           # test-only: go to UserExit
+    $how = Raw-Press $pop.ctl.map["yes"]                           # test-only: go to UserExit
     $p3 = Wait-Win $proc "finish"
     Check ($null -ne $p3) "Finish page reached"
     $d = Decide $p3.ctl @{}
@@ -133,7 +139,7 @@ try {
     # test-only: to the Finish page
     $p2 = Wait-Win $proc "cancel"; $hc = Hwnd $p2.ctl.map["cancel"]
     [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc); Start-Sleep -Milliseconds 1500
-    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { [void](Press $c.map["yes"] "yes" $proc); break } }
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { [void](Raw-Press $c.map["yes"]); break } }
     $p3 = Wait-Win $proc "finish"
     $u = Decide-ByUid (Hwnd $p3.win)
     Check ($u.id -eq 2764) "by id: finish page -> Finish (2764)"
@@ -150,7 +156,7 @@ function To-Finish($proc) {
     $p2 = Wait-Win $proc "cancel"; $hc = Hwnd $p2.ctl.map["cancel"]
     [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
     Start-Sleep -Milliseconds 1500
-    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { $null = Press $c.map["yes"] "yes" $proc; break } }
+    foreach ($w in @(Setup-Windows @($proc))) { $c = Controls $w; if ($c.map.ContainsKey("yes")) { $null = Raw-Press $c.map["yes"]; break } }
 }
 foreach ($mode in @("by id", "by label (id table off)")) {
     $UidReady = ($mode -eq "by id")
@@ -213,6 +219,47 @@ foreach ($mode in @("by label", "by control id only")) {
     }
 }
 $ForceUidFallback = $false
+
+# --- part 5: the X button (WM_SYSCOMMAND SC_CLOSE) -> popup -> back to the installer ------------------
+function X-Close([IntPtr]$h) { [void]$Win32::PostMessage($h, 0x0112, [IntPtr]0xF060, [IntPtr]::Zero) }
+function Front-Page($proc) { @([SyncNote.Wiz]::TopWindows([uint32]$proc.Id) | Where-Object { $Win32::IsWindowEnabled($_) })[0] }
+function Page-Text($proc) { $t = Front-Page $proc; if ($t) { (Controls-Win32 $t).text } else { "" } }
+function Wait-Popup-Up($proc, [int]$sec = 8) {
+    # the X message is posted: wait until the cancel popup is really up (enabled, with Yes/No)
+    $end = (Get-Date).AddSeconds($sec)
+    while ((Get-Date) -lt $end) {
+        $t = Front-Page $proc
+        if ($t) { $c = Controls-Win32 $t; if ($c.map.ContainsKey("no") -and $c.map.ContainsKey("yes")) { return $true } }
+        Start-Sleep -Milliseconds 25
+    }
+    return $false
+}
+$UidReady = $true
+$proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$TestMsi`"")
+$thief = Steal-Focus
+try {
+    $null = Wait-Win $proc "next"
+    foreach ($page in @("maintenance welcome", "maintenance type")) {
+        $before = Page-Text $proc
+        X-Close (Front-Page $proc)
+        Check (Wait-Popup-Up $proc) "[$page] X -> the cancel popup appears"
+        $r = Until-Act $proc 10
+        Start-Sleep -Milliseconds 300
+        Check ($r[0] -like "*no*wm_command*" -and (Page-Text $proc) -eq $before -and -not $proc.HasExited) `
+              "[$page] X -> cancel popup -> driver pressed No ($($r[0])) -> back on the same page"
+        X-Close (Front-Page $proc)
+        $null = Wait-Popup-Up $proc
+        X-Close (Front-Page $proc)                                   # X on the popup itself
+        Start-Sleep -Milliseconds 800
+        Check ((Page-Text $proc) -eq $before -and -not $proc.HasExited) "[$page] X on the popup itself -> back on the same page"
+        if ($page -eq "maintenance welcome") { $null = Press ($Win32::GetDlgItem((Front-Page $proc), 2788)) "next" $proc; Start-Sleep 1 }
+    }
+    Check ($NeverPress -contains "return" -and $NeverPress -contains "exit") "never-press list has Return/Exit (X traps)"
+    Check ((Press ($Win32::GetDlgItem((Front-Page $proc), 2726)) "cancel" $proc) -eq "") "Press refuses a never-press name (cancel)"
+} finally {
+    if (-not $proc.HasExited) { $proc.Kill() }
+    if (-not $thief.HasExited) { $thief.Kill() }
+}
 
 if ($fail) { Write-Host "$fail check(s) FAILED"; exit 1 }
 Write-Host "all checks passed"; exit 0
