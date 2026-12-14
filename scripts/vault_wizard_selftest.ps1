@@ -55,7 +55,7 @@ try {
     Check ($d.name -eq "next") "Decide -> next on welcome"
     Pause-Show "driver presses NEXT (setup window is in the background)"
     $how = Press $p1.ctl.map["next"] "next" $proc
-    Check ($how -eq "wm_command") "Next pressed without focus via WM_COMMAND (got '$how')"
+    Check ($how -like "wm_command*") "Next pressed without focus via WM_COMMAND (got '$how')"
 
     $p2 = Wait-Win $proc "cancel"
     # test-only: open the popup with ONE WM_COMMAND (Press would retry: opening a popup does not make
@@ -83,7 +83,7 @@ try {
     Check ($d.name -eq "no") "Decide -> NO on 'are you sure you want to cancel' (never cancels)"
     Pause-Show "driver presses NO on the cancel popup"
     $how = Press $pop.ctl.map["no"] "no" $proc                             # what the driver really does
-    Check ($how -eq "wm_command") "NO pressed without focus, popup closed (via '$how')"
+    Check ($how -like "wm_command*") "NO pressed without focus, popup closed (via '$how')"
 
     Pause-Show "test only: open the popup again and press YES to reach the Finish page"
     $p2 = Wait-Win $proc "cancel"

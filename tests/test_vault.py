@@ -419,6 +419,12 @@ def test_wizard_script_drives_the_real_wizard():
     assert 'name = "cancel"' not in code and 'name = "back"' not in code, "취소·뒤로는 절대 누르지 않음"
     assert "$W::" not in code, "대소문자 무시: 루프 변수 $w 가 덮어씀 — $Win32 를 씀"
     assert not any(ln.startswith("'@") for ln in ps.splitlines()), "오프라인 패커가 '@ 로 감싸 내장함"
+    # VeraCrypt 자체 설치 코드(SYSTEM)의 질문 상자는 UIPI 로 못 누름(실측) → 그 코드에 넘기는 UILEVEL 만
+    # 2 로 바꾸는 변환(MST). 마법사(전체 UI)는 그대로, 원본 MSI·서명도 그대로.
+    assert "New-QuietVendorTransform" in ps and "TRANSFORMS=" in ps and 'UILEVEL=2' in ps
+    assert "PreInst_SetData" in ps and "KeepVendorPrompts" in ps
+    assert "-not $r)" not in code, "COM 레코드는 PowerShell 이 비어 보이게 할 수 있음 — $null 비교"
+    assert all(ord(c) < 128 for c in ps), "ASCII 만(PowerShell 5.1·오프라인 패커)"
 
 
 
