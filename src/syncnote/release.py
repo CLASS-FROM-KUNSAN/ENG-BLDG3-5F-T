@@ -708,6 +708,22 @@ class ReleaseUploader:
             raise ReleaseError(f"에셋을 찾지 못했습니다(404): {asset.get('name', asset_id)}")
         return data
 
+    def download_asset_range(self, asset: dict[str, Any], start: int, end: int) -> bytes:
+        """에셋의 [start, end] 바이트만(HTTP Range). 큰 녹화 파일의 앞부분(태그)만 읽으려고 —
+        mkv 의 전역 태그는 파일 맨 앞에 있음(실측: 1.27MB 파일의 467바이트 위치)."""
+        asset_id = asset.get("id") if isinstance(asset, dict) else None
+        if not asset_id:
+            raise ReleaseError(f"에셋 id 가 없습니다: {asset!r}")
+        url = f"{API}/repos/{self.owner}/{self.repo}/releases/assets/{asset_id}"
+        data = self._request(
+            "GET", url, raw=True,
+            headers={"Accept": "application/octet-stream", "Range": f"bytes={int(start)}-{int(end)}"},
+            allow_redirects=True, timeout=120,
+        )
+        if data is None:
+            raise ReleaseError(f"에셋을 찾지 못했습니다(404): {asset.get('name', asset_id)}")
+        return data
+
     def _remember_asset(self, release: dict[str, Any], asset: dict[str, Any]) -> None:
         rid = release.get("id")
         if rid in self._asset_cache:

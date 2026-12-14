@@ -875,7 +875,15 @@ def prune_orphans(overflow_bases: list[Path], state_dir: Path, *, min_age_s: flo
             if not ow.found or not is_mine(ow.value):
                 log.debug("내 것이 아니거나 주인 기록이 없어 건드리지 않습니다: %s (%s)", c.name, ow.state)
                 continue
-            if quarantine(c, "암호 파일·키링 백업이 모두 없어 열 수 없음") is not None:
+            ext = next((pw for src, pw in iter_password_sources(c.stem, c, key_path(state_dir, c.stem))
+                        if src == "external"), None)
+            if ext:                                  # 이 PC 밖(A1)에서 찾음 — 격리 대신 되살림(맞는지는 열 때)
+                _restore_key_file(key_path(state_dir, c.stem), ext)
+                keyring_backup(Vault(c, key_path(state_dir, c.stem)), ext)
+                log.warning("이 PC 의 암호 출처를 모두 잃어 GitHub 의 녹화 정보로 되살렸습니다: %s", c.name)
+                done += 1
+                continue
+            if quarantine(c, "암호 파일·키링 백업·외부 출처가 모두 없어 열 수 없음") is not None:
                 done += 1
     return done
 
@@ -1276,28 +1284,125 @@ def _restore_key_file(kp: Path, password: str) -> None:
         log.warning("암호 파일을 되살리지 못했습니다(%s): %s", kp.name, exc)
 
 
-# 외부(이 PC 밖) 암호 출처 — 정규화 A1 이 채움. (이름, 컨테이너) → [암호]. 기본은 없음.
+# 외부(이 PC 밖) 암호 출처 — 정규화 A1. (이름, 컨테이너) → [암호]. 설정을 아는 쪽(cli)이 등록.
 _EXTERNAL_SOURCES: list = []
 
 
-def password_sources(name: str, container: Path, key_file: Path, *,
-                     typed: list[str] | tuple = ()) -> list[tuple[str, str]]:
-    """복구 사다리(정규화 B) — 지킴이의 mount 와 살리기 도구가 같은 순서로 씀:
-      1) 암호 파일  2) 키링(그 이름)  3) 키링(지문이 같은 다른 이름)  4) 외부 출처(A1)  5) 사람이 입력
-    같은 암호는 한 번만. 각 암호는 부르는 쪽이 주 헤더 → 백업 헤더 순으로 시도."""
-    out: list[tuple[str, str]] = []
+def set_external_sources(sources: list) -> None:
+    _EXTERNAL_SOURCES[:] = list(sources)
 
-    def add(src: str, pw) -> None:
-        if pw and all(str(pw) != x for _, x in out):
-            out.append((src, str(pw)))
+
+# --- A1: 올라간 녹화 파일을 가리키는 '열쇠 위치'(escrow) -----------------------------------
+# 사용자 결정: 컨테이너 암호는 그 컨테이너에서 나온 녹화 파일 메타데이터(syncnote_vault_password)에
+# 들어가 GitHub 에 올라감. 그 파일의 위치(저장소·태그·에셋)를 컨테이너 옆 주인 기록(USB, 비밀
+# 아님)과 키링 항목에 적어 두면, 이 PC 의 암호 파일·키링을 다 잃어도 GitHub 에서 앞부분 64KB 만
+# 받아 암호를 찾을 수 있음. 새로 드러나는 것 없음(이미 올라간 메타데이터).
+ESCROW_MAX = 3
+ESCROW_HEAD_BYTES = 64 * 1024
+# 앞부분을 이만큼씩 늘려 가며 읽음 — 보통 64KB 안(실측), 챕터·첨부가 큰 mkv 대비로 1MB·8MB 까지.
+ESCROW_HEAD_STEPS = (64 * 1024, 1024 * 1024, 8 * 1024 * 1024)
+PASSWORD_TAG = "syncnote_vault_password"
+
+
+def note_escrow(state_dir: Path, uploaded: Path, pointer: dict) -> bool:
+    """방금 올린 파일이 마운트된 우리 컨테이너 안에 있으면, 그 컨테이너의 주인 기록·키링에 위치를 적음."""
+    drive = Path(uploaded).drive.rstrip(":").upper()
+    if not drive:
+        return False
+    name = next((n for n, rec in _read_mounts(Path(state_dir) / KEY_DIR).items()
+                 if str(rec.get("letter") or "").upper() == drive), None)
+    if not name:
+        return False
+    e = keyring_get(name)
+    c = Path(str(e.get("container"))) if e and e.get("container") else None
+    ptr = {k: str(pointer.get(k) or "") for k in ("repo", "tag", "asset")}
+    if not all(ptr.values()):
+        return False
+    done = False
+    if c is not None:
+        ow = probe_owner(c)
+        if ow.found:
+            o = dict(ow.value)
+            lst = [x for x in o.get("escrow", []) if x != ptr]
+            o["escrow"] = ([ptr] + lst)[:ESCROW_MAX]
+            try:
+                write_hidden_text(owner_path(c), json.dumps(o))
+                done = True
+            except OSError as exc:
+                log.debug("열쇠 위치를 주인 기록에 못 적음(%s): %s", name, exc)
+    if e is not None:
+        lst = [x for x in e.get("escrow", []) if x != ptr]
+        e["escrow"] = ([ptr] + lst)[:ESCROW_MAX]
+        with _kr_lock:
+            done = _kr_write(name, e) or done
+    return done
+
+
+def escrow_pointers(name: str, container: Path) -> list[dict]:
+    """컨테이너 옆 주인 기록(USB — 이 PC 를 잃어도 남음) → 키링 순으로 모은 열쇠 위치."""
+    out: list[dict] = []
+    ow = probe_owner(container)
+    if ow.found:
+        out += [x for x in ow.value.get("escrow", []) if isinstance(x, dict)]
+    kr = probe_keyring(name)
+    if kr.found:
+        out += [x for x in kr.value.get("escrow", []) if isinstance(x, dict) and x not in out]
+    return out
+
+
+def password_from_head(data: bytes, *, ffprobe: str | None = None) -> str:
+    """올라간 파일 앞부분에서 syncnote_vault_password. tracks.json(따로 올린 경우)이면 extra_tags,
+    아니면 mkv 앞부분을 ffprobe 로(앞 64KB 로 읽힘 — 실측). 없으면 ''."""
+    s = data.lstrip()
+    if s[:1] == b"{":
+        try:
+            j = json.loads(data.decode("utf-8"))
+            return str((j.get("extra_tags") or {}).get(PASSWORD_TAG) or "")
+        except (ValueError, UnicodeDecodeError, AttributeError):
+            return ""
+    if not ffprobe:
+        return ""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="vc-head-") as d:
+        f = Path(d) / "head.mkv"
+        f.write_bytes(data)
+        try:
+            r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format_tags", "-of", "json", str(f)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60, creationflags=_NO_WINDOW)
+            tags = (json.loads(r.stdout or "{}").get("format") or {}).get("tags") or {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return ""
+    for k, val in tags.items():
+        if str(k).lower() == PASSWORD_TAG:
+            return str(val)
+    return ""
+
+
+def iter_password_sources(name: str, container: Path, key_file: Path, *,
+                          typed: list[str] | tuple = ()):
+    """복구 사다리(정규화 B) — 지킴이의 mount 와 살리기 도구가 같은 순서로 씀. **게으르게**:
+    앞 단계에서 열리면 뒤 단계(특히 네트워크인 외부 출처)는 아예 부르지 않음.
+      1) 암호 파일  2) 키링(그 이름)  3) 키링(지문이 같은 다른 이름)  4) 외부 출처(A1)  5) 사람이 입력
+    같은 암호는 한 번만."""
+    seen: set[str] = set()
+
+    def fresh(pw) -> bool:
+        if not pw or str(pw) in seen:
+            return False
+        seen.add(str(pw))
+        return True
 
     try:
-        add("file", unprotect(Path(key_file).read_bytes()).decode("utf-8"))
+        pw = unprotect(Path(key_file).read_bytes()).decode("utf-8")
+        if fresh(pw):
+            yield "file", pw
     except Exception as exc:  # noqa: BLE001 — 없음·깨짐: 다음 출처로
         log.debug("암호 파일을 못 읽음(%s): %s", name, exc)
     kr = probe_keyring(name)
-    if kr.found:
-        add("keyring", kr.value["pw"])
+    if kr.found and fresh(kr.value["pw"]):
+        yield "keyring", str(kr.value["pw"])
     try:
         fp = fingerprint(container)
     except OSError:
@@ -1307,21 +1412,49 @@ def password_sources(name: str, container: Path, key_file: Path, *,
             if n == name:
                 continue
             o = probe_keyring(n)
-            if o.found and o.value.get("fp") == fp:
-                add("keyring", o.value["pw"])
-    for src in _EXTERNAL_SOURCES:
+            if o.found and o.value.get("fp") == fp and fresh(o.value["pw"]):
+                yield "keyring", str(o.value["pw"])
+    for src in list(_EXTERNAL_SOURCES):
         try:
-            for pw in src(name, Path(container)) or ():
-                add("external", pw)
+            got = list(src(name, Path(container)) or ())
         except Exception as exc:  # noqa: BLE001 — 외부 출처 실패는 다음으로
             log.debug("외부 암호 출처 실패(%s): %s", name, exc)
+            continue
+        for pw in got:
+            if fresh(pw):
+                yield "external", str(pw)
     for pw in typed:
-        add("typed", pw)
-    return out
+        if fresh(pw):
+            yield "typed", str(pw)
+
+
+def password_sources(name: str, container: Path, key_file: Path, *,
+                     typed: list[str] | tuple = ()) -> list[tuple[str, str]]:
+    """사다리 전체를 목록으로(보고·테스트용). 실제 열기는 iter_password_sources 로 게으르게."""
+    return list(iter_password_sources(name, container, key_file, typed=typed))
+
+
+def _ladder_open(t: Tools, container: Path, sources, *, run, wait_s: float):
+    """사다리를 따라 열기: 출처마다 주 헤더로 먼저(앞 출처로 열리면 뒤는 안 부름), 모두 안 되면
+    지금까지 나온 암호들로 백업 헤더. ((글자, 출처, 암호, 백업헤더?) | None, 시도 코드들)."""
+    tried: list[tuple[str, str]] = []
+    codes: list[int] = []
+    for src, pw in sources:
+        tried.append((src, pw))
+        letter, code = _try_mount(t, container, pw, backup_header=False, run=run, wait_s=wait_s)
+        if letter:
+            return (letter, src, pw, False), codes
+        codes.append(code)
+    for src, pw in tried:
+        letter, code = _try_mount(t, container, pw, backup_header=True, run=run, wait_s=wait_s)
+        if letter:
+            return (letter, src, pw, True), codes
+        codes.append(code)
+    return None, codes
 
 
 def _password_candidates(v: Vault) -> list[tuple[str, str]]:
-    return password_sources(v.name, v.container, v.key_file)
+    return password_sources(v.name, v.container, v.key_file)  # 보고·옛 호출용(열기는 게으른 사다리)
 
 
 def _repair_secrets(v: Vault, src: str, pw: str) -> None:
@@ -1357,29 +1490,26 @@ def _try_mount(t: Tools, container: Path, pw: str, *, backup_header: bool = Fals
 
 
 def mount(v: Vault, *, tools: Tools | None = None, run=_run, wait_s: float = 15.0) -> Vault:
-    """마운트. 암호 파일과 키링 백업을 차례로 시도(TRY_BOTH)하고 열린 쪽으로 다른 쪽을 고침.
-    주 헤더로 모두 안 되면 같은 암호들을 백업 헤더(/m bk)로 다시 — 그래도 모두 거부되고 파일이
-    확실히 있으면 VaultRejected(영구), 그 밖의 실패는 VaultUnavailable(일시)."""
+    """마운트 — 복구 사다리(iter_password_sources)를 게으르게 따라가며 주 헤더 → 백업 헤더.
+    암호 파일이 아닌 출처로 열리면 암호 파일·키링을 고침. 모두 거부되고 파일이 확실히 있으면
+    VaultRejected(영구), 시도할 암호가 없거나 그 밖의 실패는 VaultUnavailable(일시)."""
     t = tools or ensure_tools()
-    cands = _password_candidates(v)
-    if not cands:
-        raise VaultUnavailable(f"열 암호가 없습니다(암호 파일·키링 모두 없음/모름): {v.name}")
-    codes: list[int] = []
-    attempts = [(src, pw, False) for src, pw in cands] + [(src, pw, True) for src, pw in cands]
-    for src, pw, bk in attempts:
-        letter, code = _try_mount(t, v.container, pw, backup_header=bk, run=run, wait_s=wait_s)
-        if letter:
-            v.letter = letter
-            _note_mount(v, letter)
-            keyring_set_letter(v.name, letter)
-            _repair_secrets(v, src, pw)
-            if bk:
-                log.warning("주 헤더로 안 열려 백업 헤더로 열었습니다(예기치 않은 종료로 헤더 손상?): %s",
-                            v.name, extra={"incident": "SYS.DISK.VAULT_BACKUP_HEADER"})
-            return v
-        codes.append(code)
-    if codes and all(c == 1 for c in codes) and probe_file(v.container).found:
-        raise VaultRejected(f"가진 암호가 모두 거부됐습니다({len(codes)}개 시도): {v.name}")
+    opened, codes = _ladder_open(t, v.container, iter_password_sources(v.name, v.container, v.key_file),
+                                 run=run, wait_s=wait_s)
+    if opened:
+        letter, src, pw, bk = opened
+        v.letter = letter
+        _note_mount(v, letter)
+        keyring_set_letter(v.name, letter)
+        _repair_secrets(v, src, pw)
+        if bk:
+            log.warning("주 헤더로 안 열려 백업 헤더로 열었습니다(예기치 않은 종료로 헤더 손상?): %s",
+                        v.name, extra={"incident": "SYS.DISK.VAULT_BACKUP_HEADER"})
+        return v
+    if not codes:
+        raise VaultUnavailable(f"열 암호가 없습니다(암호 파일·키링·외부 출처 모두 없음/모름): {v.name}")
+    if all(c == 1 for c in codes) and probe_file(v.container).found:
+        raise VaultRejected(f"가진 암호가 모두 거부됐습니다({len(codes)}번 시도): {v.name}")
     raise VaultUnavailable(f"암호 컨테이너를 마운트하지 못했습니다(코드 {codes}): {v.name}")
 
 
@@ -1603,11 +1733,6 @@ def _orig_name(q: Path) -> str:
     return head if head and tail.isdigit() and len(tail) == 14 else stem
 
 
-def _rescue_passwords(q: Path, state_dir: Path, typed: list[str]) -> list[tuple[str, str]]:
-    name = _orig_name(q)
-    return password_sources(name, q, key_path(state_dir, name), typed=typed)
-
-
 def rescue(layout, *, apply: bool = False, typed: list[str] | None = None, tools: Tools | None = None,
            run=_run, wait_s: float = 15.0, only: list[Path] | None = None) -> list[dict]:
     """격리된 컨테이너마다: 가진 암호(+입력한 암호)를 주 헤더 → 백업 헤더 순으로 시도해 열어 보고
@@ -1626,17 +1751,10 @@ def rescue(layout, *, apply: bool = False, typed: list[str] | None = None, tools
             row.update(result=UNKNOWN, why=f"지문을 읽을 수 없음: {exc}")
             rows.append(row)
             continue
-        cands = _rescue_passwords(q, st, list(typed or []))
-        opened = None
-        for bk in (False, True):
-            for src, pw in cands:
-                letter, _code = _try_mount(t, q, pw, backup_header=bk, run=run, wait_s=wait_s)
-                if letter:
-                    opened = (letter, src, pw, bk)
-                    break
-            if opened:
-                break
-        if cands and not opened:
+        opened, codes = _ladder_open(t, q, iter_password_sources(name, q, key_path(st, name),
+                                                                 typed=list(typed or [])),
+                                     run=run, wait_s=wait_s)
+        if codes and not opened:
             row["result"] = "rejected"
         if opened:
             letter, src, pw, bk = opened
@@ -1882,7 +2000,13 @@ def _cli_rescue(*, apply: bool) -> int:
     from .config import load
     from .paths import Layout
 
-    layout = Layout(load(lenient=True).data_dir)
+    cfg = load(lenient=True)
+    layout = Layout(cfg.data_dir)
+    try:
+        from .cli import github_password_source
+        set_external_sources([github_password_source(cfg)])      # 사다리 4단(A1)도 사람 손 없이
+    except Exception as exc:  # noqa: BLE001
+        log.debug("GitHub 열쇠 위치 출처 없이 진행: %s", exc)
     typed: list[str] = []
 
     def show(rows: list[dict]) -> None:
