@@ -175,5 +175,44 @@ foreach ($mode in @("by id", "by label (id table off)")) {
     }
 }
 
+# --- part 4: the fast Win32 pass for EVERY page (what the main loop runs every 25 ms) -----------------
+function Until-Act($proc, [int]$sec = 10) {
+    # Run the fast pass like the main loop does; return (result, ms until it acted).
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $sec * 1000) {
+        $r = Fast-Pass @($proc) @{} $proc
+        if ($r) { return @($r, $sw.ElapsedMilliseconds) }
+        Start-Sleep -Milliseconds 25
+    }
+    return @("", $sw.ElapsedMilliseconds)
+}
+foreach ($mode in @("by label", "by control id only")) {
+    $UidReady = $true
+    $ForceUidFallback = ($mode -eq "by control id only")
+    $proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$TestMsi`"")
+    $thief = Steal-Focus
+    try {
+        $r = Until-Act $proc 20
+        Check ($r[0] -like "*next*wm_command*") ("[{0}] welcome page: Next pressed by the fast pass ({1}) -- {2} ms after the window was up" -f $mode, $r[0], $r[1])
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $none = Fast-Pass @($proc) @{} $proc
+        $null = Wait-Win $proc "cancel"
+        $none = Fast-Pass @($proc) @{} $proc
+        Check (-not $none) "[$mode] maintenance page: the fast pass presses nothing (default there is Repair)"
+        $p2 = Wait-Win $proc "cancel"; $hc = Hwnd $p2.ctl.map["cancel"]                 # test-only: popup
+        [void]$Win32::PostMessage($Win32::GetParent($hc), $WM_COMMAND, [IntPtr]$Win32::GetDlgCtrlID($hc), $hc)
+        $r = Until-Act $proc 10
+        Check ($r[0] -like "*no*wm_command*") ("[{0}] cancel popup: No pressed by the fast pass ({1}) -- {2} ms" -f $mode, $r[0], $r[1])
+        To-Finish $proc
+        $r = Until-Act $proc 10
+        $gone = $proc.WaitForExit(3000)
+        Check ($gone -and $r[0] -like "*finish*wm_command*") ("[{0}] finish page: Finish pressed by the fast pass ({1}) -- {2} ms, msiexec exited" -f $mode, $r[0], $r[1])
+    } finally {
+        if (-not $proc.HasExited) { $proc.Kill() }
+        if (-not $thief.HasExited) { $thief.Kill() }
+    }
+}
+$ForceUidFallback = $false
+
 if ($fail) { Write-Host "$fail check(s) FAILED"; exit 1 }
 Write-Host "all checks passed"; exit 0
