@@ -1530,3 +1530,136 @@ def test_auto_rescue_never_uses_typed_passwords(mnt, monkeypatch, tmp_path):
     monkeypatch.setattr(V, "rescue", lambda *a, **k: seen.update(k) or real(*a, **k))
     V.auto_rescue(SimpleNamespace(state=v.key_file.parent.parent), now=1.0, tools=tools, run=run)
     assert not seen.get("typed") and seen.get("apply") is True
+
+
+# ---------------------------------------------------------------------------
+#  정규화 A1: 올라간 녹화의 앞부분에서 컨테이너 암호 (2026-12-14)
+# ---------------------------------------------------------------------------
+
+def _mounted_vault_with_owner(tmp_path, monkeypatch, kr):
+    _mine(monkeypatch)
+    state = tmp_path / "state"
+    c = tmp_path / "D" / "sync-note-overflow" / V.VAULT_DIR / "n.hc"
+    c.parent.mkdir(parents=True)
+    c.write_bytes(os.urandom(64) + b"x")
+    V.write_owner(c)
+    v = V.Vault(c, V.key_path(state, "n"))
+    V.keyring_backup(v, "pw")
+    (state / V.KEY_DIR).mkdir(parents=True, exist_ok=True)
+    V._mounts_path(state / V.KEY_DIR).write_text(json.dumps({"n": {"letter": "Z", "pid": 1}}), encoding="utf-8")
+    return state, c
+
+
+def test_note_escrow_records_the_uploaded_location_on_the_drive_and_keyring(tmp_path, monkeypatch, kr):
+    state, c = _mounted_vault_with_owner(tmp_path, monkeypatch, kr)
+    for i in range(5):
+        assert V.note_escrow(state, Path(f"Z:/recordings/a{i}.mkv"),
+                             {"repo": "o/r", "tag": "t", "asset": f"PC_a{i}.mkv"})
+    assert not V.note_escrow(state, Path("Y:/other.mkv"), {"repo": "o/r", "tag": "t", "asset": "x"}), "다른 드라이브"
+    ptrs = V.escrow_pointers("n", c)
+    assert [p["asset"] for p in ptrs] == ["PC_a4.mkv", "PC_a3.mkv", "PC_a2.mkv"], "최근 3개(주인 기록 먼저)"
+    assert V.probe_owner(c).value["escrow"][0]["asset"] == "PC_a4.mkv", "USB 의 주인 기록에도(이 PC 를 잃어도)"
+
+
+def test_password_from_tracks_json_head():
+    data = json.dumps({"extra_tags": {"syncnote_vault_password": "pw-json"}}).encode()
+    assert V.password_from_head(data) == "pw-json"
+    assert V.password_from_head(b"{not json") == ""
+
+
+def test_password_from_real_mkv_head(tmp_path):
+    """실측: 태그는 mkv 맨 앞(467바이트 위치) — 앞 64KB 만으로 ffprobe 가 읽음."""
+    import shutil as _sh
+    import subprocess as _sp
+    ff, fp = _sh.which("ffmpeg"), _sh.which("ffprobe")
+    if not ff or not fp:
+        pytest.skip("ffmpeg 없음")
+    m = tmp_path / "t.mkv"
+    _sp.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=60", "-c:a", "libopus",
+             "-metadata", "syncnote_vault_password=pw-mkv", str(m)], check=True)
+    head = m.read_bytes()[:V.ESCROW_HEAD_BYTES]
+    assert len(head) < m.stat().st_size
+    assert V.password_from_head(head, ffprobe=fp) == "pw-mkv"
+
+
+def test_github_source_reads_only_the_head_of_big_assets(tmp_path, monkeypatch, kr):
+    from syncnote import cli, release
+    state, c = _mounted_vault_with_owner(tmp_path, monkeypatch, kr)
+    V.note_escrow(state, Path("Z:/r/a.mkv"), {"repo": "o/r", "tag": "t", "asset": "PC_a.mkv"})
+    calls = []
+
+    class FakeUp:
+        def __init__(self, owner, repo, **k):
+            calls.append(("init", owner, repo))
+
+        def find_asset(self, tag, name):
+            return {"id": 1, "name": name, "size": 900_000_000}
+
+        def download_asset(self, a):
+            raise AssertionError("큰 파일 전체를 받으면 안 됨")
+
+        def download_asset_range(self, a, start, end):
+            calls.append(("range", start, end))
+            return b"MKVHEAD"
+
+    monkeypatch.setattr(release, "ReleaseUploader", FakeUp)
+    monkeypatch.setattr(V, "password_from_head", lambda data, ffprobe=None: "pw-gh" if data == b"MKVHEAD" else "")
+    got = cli.github_password_source(_Cfg())("n", c)
+    assert got == ["pw-gh"] and ("range", 0, V.ESCROW_HEAD_BYTES - 1) in calls and ("init", "o", "r") in calls
+
+
+def test_mount_via_external_source_repairs_file_and_keyring(mnt, monkeypatch):
+    v, run, tools, good, kr = mnt
+    monkeypatch.setattr(V, "_EXTERNAL_SOURCES", [lambda name, cont: ["good"]])
+    V.mount(v, tools=tools, run=run)                   # 암호 파일·키링 모두 없음 → 외부 출처로
+    assert v.letter == "Z" and v.password() == "good" and V.keyring_get("n")["pw"] == "good"
+
+
+def test_github_source_grows_the_head_only_when_needed(tmp_path, monkeypatch, kr):
+    from syncnote import cli, release
+    state, c = _mounted_vault_with_owner(tmp_path, monkeypatch, kr)
+    V.note_escrow(state, Path("Z:/r/a.mkv"), {"repo": "o/r", "tag": "t", "asset": "PC_a.mkv"})
+    ranges = []
+
+    class FakeUp:
+        def __init__(self, *a, **k):
+            pass
+
+        def find_asset(self, tag, name):
+            return {"id": 1, "name": name, "size": 50_000_000}
+
+        def download_asset_range(self, a, start, end):
+            ranges.append(end + 1)
+            return b"BIG" if end + 1 >= 1024 * 1024 else b"SMALL"
+
+    monkeypatch.setattr(release, "ReleaseUploader", FakeUp)
+    monkeypatch.setattr(V, "password_from_head", lambda data, ffprobe=None: "pw" if data == b"BIG" else "")
+    assert cli.github_password_source(_Cfg())("n", c) == ["pw"]
+    assert ranges == [64 * 1024, 1024 * 1024], "64KB 로 안 되면 1MB, 거기서 멈춤"
+
+
+def test_ladder_is_lazy_network_source_not_called_when_key_file_works(mnt, monkeypatch):
+    v, run, tools, good, kr = mnt
+    V._restore_key_file(v.key_file, "good")
+    called = []
+    monkeypatch.setattr(V, "_EXTERNAL_SOURCES", [lambda name, cont: called.append(1) or ["x"]])
+    V.mount(v, tools=tools, run=run)
+    assert called == [], "앞 단계로 열리면 네트워크 출처는 부르지 않음"
+
+
+def test_prune_restores_from_external_source_instead_of_quarantining(tmp_path, monkeypatch, kr):
+    import time as _time
+    _mine(monkeypatch)
+    monkeypatch.setattr(V, "protect", lambda b: b"P" + b)
+    base = tmp_path / "D" / "sync-note-overflow"
+    (base / V.VAULT_DIR).mkdir(parents=True)
+    c = base / V.VAULT_DIR / "n.hc"
+    c.write_bytes(os.urandom(64) + b"x")
+    V.write_owner(c)
+    os.utime(c, (_time.time() - 7200,) * 2)
+    state = tmp_path / "state"
+    (state / V.KEY_DIR).mkdir(parents=True)
+    monkeypatch.setattr(V, "_EXTERNAL_SOURCES", [lambda name, cont: ["ext-pw"]])
+    assert V.prune_orphans([base], state) == 1
+    assert c.exists() and V.key_path(state, "n").exists() and V.keyring_get("n")["pw"] == "ext-pw"
+    assert not (base / V.VAULT_DIR / V.QUARANTINE_DIR).exists(), "격리하지 않음"
