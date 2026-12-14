@@ -285,7 +285,10 @@ def _run_wizard(msi: Path, timeout: int) -> None:
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.error("VeraCrypt 설치 마법사 자동화가 끝나지 않았습니다: %s", exc)
         return
-    if r.returncode != 0:
+    if r.returncode == 4:      # 설치는 됐는데 마지막 화면이 안 닫혀 강제로 닫음(WM_CLOSE·프로세스 종료)
+        log.warning("VeraCrypt 는 설치됐지만 마지막 설치 화면을 강제로 닫았습니다: %s",
+                    (r.stdout or "").strip()[-400:])
+    elif r.returncode != 0:
         log.error("VeraCrypt 설치 마법사 자동화 실패(code %s): %s", r.returncode,
                   (r.stdout or r.stderr or "").strip()[-800:])
 

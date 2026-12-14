@@ -1,37 +1,52 @@
-# Install VeraCrypt by opening the REAL MSI setup wizard and driving it with Windows UI Automation.
+# Install VeraCrypt by opening the REAL MSI setup wizard and driving it (no `msiexec /qn`).
 #
-# User decision (2026-12-13): no `msiexec /qn`. The script shows the actual "VeraCrypt <ver> Setup"
-# window and clicks through it itself: Next -> [x] I accept -> Next -> Next -> Install -> Finish.
+# User decision (2026-12-13): show the actual "VeraCrypt <ver> Setup" window and click through it:
+#   Next -> [x] I accept -> Next -> Next -> Install -> (progress) -> Finish
+# Control names come from the MSI's own Dialog/Control tables (WixUI_InstallDir, ProductLanguage 1033).
+# "&" accelerators are stripped before matching. Back/Remove/Repair/Change are never clicked.
 #
-# Control names come from the MSI's own Dialog/Control tables (WixUI_InstallDir, ProductLanguage 1033):
-#   WelcomeDlg                        Next
-#   LicenseAgreementDlg               CheckBox "I accept the terms in the License Agreement", Next
-#   InstallDirAndOptionalShortcutsDlg Next   (options left at the MSI defaults)
-#   VerifyReadyDlg                    Install (two buttons share the name; only one is visible)
-#   ProgressDlg                       (wait)
-#   ExitDialog / FatalError / UserExit Finish
-#   MsiRMFilesInUse                   OK (default option: close the apps and restart them)
-# "&" accelerators are stripped before matching. Cancel/Back/Remove/Repair/Change are never clicked.
+# HOW A BUTTON IS PRESSED (measured 2026-12-14 on the real MSI UI with another window in front):
+#   BM_CLICK             -> does NOT work when the setup window is not active (2/2 failed; the
+#                           Finish page stayed up -- what a classroom PC showed when someone clicked
+#                           the console). The old driver also *believed* it had clicked and left.
+#   UIA Invoke           -> not offered (MSI buttons appear as Pane)
+#   WM_COMMAND(BN_CLICKED) posted to the dialog with the button's control id -> WORKS without focus
+# So every press goes down a ladder and is VERIFIED before moving on:
+#   1) WM_COMMAND to the dialog   2) bring the dialog to the front, then BM_CLICK   3) UIA patterns
+#   verified = the button's window is gone/hidden (page changed) or the msiexec process exited.
+# Finish is done only when msiexec has EXITED. If every press fails and the install is confirmed
+# (VeraCrypt.exe present + MSI log says success), WM_CLOSE, then end the setup UI process -- the
+# install is already committed at that page, so nothing is lost.
 #
-# Elevation: UIPI blocks a non-elevated process from clicking an elevated window, so the whole
-# script runs elevated (one UAC approval -- the secure desktop itself cannot be automated). If not
-# admin, it relaunches itself with -Verb RunAs and returns the child's exit code.
+# POPUPS: windows of our msiexec, of any msiexec started after it (custom-action hosts), and dialogs
+# owned by those. Decided by their text:
+#   restart / reboot          -> No   (never restart a classroom PC from here; /norestart too)
+#   "cancel" confirmation      -> No   (never cancel)
+#   error with Retry           -> Retry (3x per message), then OK
+#   files in use               -> OK / Ignore
+#   anything else unknown      -> its full text goes to the log once; left alone
 #
-# Exit codes: 0 installed (VeraCrypt.exe present), 1 not installed, 2 bad arguments.
+# TIME: the limit is IDLE time (no change on screen), so a slow PC is not cut off mid-install; plus
+# a hard cap. Elevation: UIPI blocks a non-elevated process from pressing an elevated window, so the
+# whole script runs elevated (one UAC approval -- the secure desktop cannot be automated).
+#
+# Exit codes: 0 installed + wizard closed, 4 installed but the wizard had to be closed by force,
+#             1 not installed, 2 bad arguments.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\vault_wizard_install.ps1 -Msi <path.msi>
+# Tests dot-source it (". .\vault_wizard_install.ps1") to get the functions without running main.
 
 param(
-    [Parameter(Mandatory = $true)][string]$Msi,
-    [int]$TimeoutSec = 600,
+    [string]$Msi = "",
+    [int]$TimeoutSec = 600,          # idle limit (no change on screen)
+    [int]$HardCapSec = 2700,         # absolute limit (45 min)
     [string]$Log = "",
     [switch]$NoElevate
 )
 
 $ErrorActionPreference = "Stop"
 if (-not $Log) { $Log = Join-Path ([IO.Path]::GetTempPath()) "syncnote_veracrypt_wizard.log" }
-$MsiLog = [IO.Path]::ChangeExtension($Log, ".msi.log")
 
 function Say([string]$m) {
     $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $m
@@ -39,20 +54,225 @@ function Say([string]$m) {
     try { Add-Content -LiteralPath $Log -Value $line -Encoding UTF8 } catch { }
 }
 
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+if (-not ("SyncNote.Wiz" -as [type])) {
+    Add-Type -Namespace SyncNote -Name Wiz -MemberDefinition @"
+[DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, int m, System.IntPtr w, System.IntPtr l);
+[DllImport("user32.dll")] public static extern int GetDlgCtrlID(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetParent(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint f);
+[DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsWindowEnabled(System.IntPtr h);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
+"@
+}
+$AE    = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+$Win32 = [SyncNote.Wiz]   # not $W: PowerShell names ignore case, a loop $w would overwrite it
+$WM_COMMAND = 0x0111; $WM_CLOSE = 0x0010; $BM_GETCHECK = 0x00F0; $BM_SETCHECK = 0x00F1; $BM_CLICK = 0x00F5
+
+function Norm([string]$s) { if ($null -eq $s) { return "" } ($s -replace "&", "").Trim().ToLowerInvariant() }
+
+function Hwnd($el) { try { return [IntPtr]$el.Current.NativeWindowHandle } catch { return [IntPtr]::Zero } }
+
+function Gone([IntPtr]$h, $proc) {
+    # The press took effect: the button's window was destroyed/hidden (page changed) or setup exited.
+    if ($proc -and $proc.HasExited) { return $true }
+    if ($h -eq [IntPtr]::Zero) { return $false }
+    return (-not $Win32::IsWindow($h)) -or (-not $Win32::IsWindowVisible($h))
+}
+
+function Wait-Gone([IntPtr]$h, $proc, [int]$ms = 4000) {
+    $end = (Get-Date).AddMilliseconds($ms)
+    while ((Get-Date) -lt $end) { if (Gone $h $proc) { return $true }; Start-Sleep -Milliseconds 150 }
+    return (Gone $h $proc)
+}
+
+function Bring-ToFront([IntPtr]$h) {
+    # Foreground lock: attach to the current foreground thread and tap ALT so SetForegroundWindow is allowed.
+    $top = $Win32::GetAncestor($h, 2)                     # GA_ROOT
+    if ($top -eq [IntPtr]::Zero) { $top = $h }
+    $fg = $Win32::GetForegroundWindow()
+    [uint32]$dummy = 0
+    $me = $Win32::GetCurrentThreadId()
+    $fgThread = $Win32::GetWindowThreadProcessId($fg, [ref]$dummy)
+    $attached = $false
+    if ($fgThread -and $fgThread -ne $me) { $attached = $Win32::AttachThreadInput($me, $fgThread, $true) }
+    try {
+        $Win32::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); $Win32::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)   # ALT down/up
+        [void]$Win32::ShowWindow($top, 5)                 # SW_SHOW
+        [void]$Win32::BringWindowToTop($top)
+        [void]$Win32::SetForegroundWindow($top)
+    } finally {
+        if ($attached) { [void]$Win32::AttachThreadInput($me, $fgThread, $false) }
+    }
+    return ($Win32::GetForegroundWindow() -eq $top)
+}
+
+function Press($el, [string]$what, $proc) {
+    # Press a Win32 button down the ladder; returns the method that took effect, or "" if none did.
+    $h = Hwnd $el
+    if ($h -eq [IntPtr]::Zero) { return "" }
+    $parent = $Win32::GetParent($h)
+    $id = $Win32::GetDlgCtrlID($h)
+    if ($parent -ne [IntPtr]::Zero -and $id) {
+        [void]$Win32::PostMessage($parent, $WM_COMMAND, [IntPtr]$id, $h)      # HIWORD 0 = BN_CLICKED
+        if (Wait-Gone $h $proc) { return "wm_command" }
+    }
+    $front = Bring-ToFront $h
+    [void]$Win32::SendMessage($h, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (Wait-Gone $h $proc) { return "front+bm_click(front=$front)" }
+    $o = $null
+    try {
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$o)) {
+            $o.Invoke(); if (Wait-Gone $h $proc) { return "uia_invoke" }
+        }
+    } catch { }
+    return ""
+}
+
+function Is-Checked([IntPtr]$h) { return ($Win32::SendMessage($h, $BM_GETCHECK, [IntPtr]::Zero, [IntPtr]::Zero)).ToInt64() -eq 1 }
+
+function Check-Box($el) {
+    # Tick a checkbox and VERIFY the state. Returns the method, or "" if it would not stick.
+    $h = Hwnd $el
+    if ($h -eq [IntPtr]::Zero) { return "" }
+    if (Is-Checked $h) { return "already" }
+    $parent = $Win32::GetParent($h); $id = $Win32::GetDlgCtrlID($h)
+    $front = Bring-ToFront $h
+    [void]$Win32::SendMessage($h, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    if (Is-Checked $h) { return "front+bm_click(front=$front)" }
+    [void]$Win32::SendMessage($h, $BM_SETCHECK, [IntPtr]1, [IntPtr]::Zero)  # set the state, then tell MSI
+    if ($parent -ne [IntPtr]::Zero -and $id) { [void]$Win32::PostMessage($parent, $WM_COMMAND, [IntPtr]$id, $h) }
+    Start-Sleep -Milliseconds 300
+    if (Is-Checked $h) { return "bm_setcheck+wm_command" }
+    $o = $null
+    try {
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$o)) {
+            $o.Toggle(); Start-Sleep -Milliseconds 300; if (Is-Checked $h) { return "uia_toggle" }
+        }
+    } catch { }
+    return ""
+}
+
+$Walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$WindowType = [System.Windows.Automation.ControlType]::Window
+
+function Child-Elements($el) {
+    $out = @()
+    $c = $Walker.GetFirstChild($el)
+    while ($c) { $out += $c; $c = $Walker.GetNextSibling($c) }
+    return $out
+}
+
+function Controls($win) {
+    # [name -> element] of visible, enabled controls of THIS dialog, plus its visible text. Stops at
+    # nested windows: measured -- an MSI modal popup (e.g. "Are you sure you want to cancel?") shows
+    # up in UIA as a Window NESTED inside the (disabled) wizard, not as a separate top-level window.
+    $map = @{}; $text = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Stack
+    foreach ($c in (Child-Elements $win)) { $stack.Push($c) }
+    while ($stack.Count) {
+        $e = $stack.Pop()
+        try {
+            $c = $e.Current
+            if ($c.ControlType -eq $WindowType) { continue }        # a nested dialog: its own Controls
+            if (-not $c.IsOffscreen) {
+                $n = Norm $c.Name
+                if ($n) { $text.Add($n) }
+                if ($n -and $c.IsEnabled -and -not $map.ContainsKey($n)) { $map[$n] = $e }
+            }
+        } catch { continue }
+        foreach ($k in (Child-Elements $e)) { $stack.Push($k) }
+    }
+    return @{ map = $map; text = (($text | Sort-Object) -join " | ") }
+}
+
+function Dialogs($top) {
+    # The top-level setup window and every window nested in it, innermost (topmost popup) FIRST.
+    $found = New-Object System.Collections.Generic.List[object]
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($top)
+    while ($stack.Count) {
+        $e = $stack.Pop()
+        try { if ($e -eq $top -or $e.Current.ControlType -eq $WindowType) { $found.Add($e) } } catch { continue }
+        foreach ($k in (Child-Elements $e)) { $stack.Push($k) }
+    }
+    $arr = $found.ToArray(); [array]::Reverse($arr)
+    return $arr
+}
+
+function Setup-Windows($procs) {
+    $out = @()
+    foreach ($p in $procs) {
+        try {
+            $c = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, [int]$p.Id)
+            foreach ($top in $AE::RootElement.FindAll($Scope::Children, $c)) { $out += (Dialogs $top) }
+        } catch { }
+    }
+    return $out
+}
+
+function Decide([hashtable]$ctl, [hashtable]$retries) {
+    # Which control to act on in this window: @{kind; name} or $null. Pure function of what is visible.
+    $m = $ctl.map; $t = $ctl.text
+    if ($t -match "restart|reboot") { if ($m.ContainsKey("no")) { return @{ kind = "press"; name = "no" } } }
+    if ($t -match "are you sure you want to cancel|cancel .*installation") {
+        if ($m.ContainsKey("no")) { return @{ kind = "press"; name = "no" } }
+    }
+    if ($m.ContainsKey("finish"))  { return @{ kind = "press"; name = "finish" } }
+    if ($m.ContainsKey("install")) { return @{ kind = "press"; name = "install" } }
+    $lic = "i accept the terms in the license agreement"
+    if ($m.ContainsKey($lic)) {
+        $h = Hwnd $m[$lic]
+        if ($h -ne [IntPtr]::Zero -and -not (Is-Checked $h)) { return @{ kind = "check"; name = $lic } }
+    }
+    if ($m.ContainsKey("next"))   { return @{ kind = "press"; name = "next" } }
+    if ($m.ContainsKey("retry")) {
+        $k = "retry:" + $t
+        if (-not $retries.ContainsKey($k)) { $retries[$k] = 0 }
+        if ($retries[$k] -lt 3) { $retries[$k]++; return @{ kind = "press"; name = "retry" } }
+    }
+    foreach ($n in @("ok", "ignore")) { if ($m.ContainsKey($n)) { return @{ kind = "press"; name = $n } } }
+    return $null
+}
+
+function Install-Confirmed([string]$exe, [string]$msiLog) {
+    if (-not (Test-Path -LiteralPath $exe)) { return $false }
+    try {
+        $tail = Get-Content -LiteralPath $msiLog -Tail 400 -ErrorAction Stop | Out-String
+        return ($tail -match "Installation (completed successfully|success or error status: 0)")
+    } catch { return $false }
+}
+
+# --- dot-sourced (tests): functions only ------------------------------------------------------------
+if ($MyInvocation.InvocationName -eq ".") { return }
+
+if (-not $Msi) { Say "Usage: -Msi <path.msi>"; exit 2 }
 if (-not (Test-Path -LiteralPath $Msi)) { Say "MSI not found: $Msi"; exit 2 }
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
-
+$MsiLog = [IO.Path]::ChangeExtension($Log, ".msi.log")
 $exe = Join-Path $env:ProgramFiles "VeraCrypt\VeraCrypt.exe"
 if (Test-Path -LiteralPath $exe) { Say "VeraCrypt already installed: $exe"; exit 0 }
 
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-$admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole(
-    [Security.Principal.WindowsBuiltInRole]::Administrator)
+$admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
     if ($NoElevate) { Say "Not elevated and -NoElevate given; cannot drive an elevated wizard."; exit 1 }
     Say "Requesting elevation (UAC) ..."
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
-              "-Msi", "`"$Msi`"", "-TimeoutSec", $TimeoutSec, "-Log", "`"$Log`"", "-NoElevate")
+              "-Msi", "`"$Msi`"", "-TimeoutSec", $TimeoutSec, "-HardCapSec", $HardCapSec, "-Log", "`"$Log`"", "-NoElevate")
     try {
         $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList $argv -Wait -PassThru
     } catch {
@@ -61,124 +281,77 @@ if (-not $admin) {
     exit $p.ExitCode
 }
 
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$AE  = [System.Windows.Automation.AutomationElement]
-$Scope = [System.Windows.Automation.TreeScope]
-
-function Norm([string]$s) { if ($null -eq $s) { return "" } ($s -replace "&", "").Trim().ToLowerInvariant() }
-
-# MSI dialogs are plain Win32 "Button" windows, but UIA often reports them as ControlType.Pane
-# (seen on the real wizard), so match by NAME only and click with whatever the control supports:
-# InvokePattern -> TogglePattern -> Win32 BM_CLICK on its window handle. Checkbox state comes from
-# TogglePattern if present, else BM_GETCHECK.
-Add-Type -Namespace SyncNote -Name Win32 -MemberDefinition @"
-[DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr h, int msg, System.IntPtr w, System.IntPtr l);
-"@
-$BM_GETCHECK = 0x00F0
-$BM_CLICK    = 0x00F5
-
-function Find-Control($Win, [string]$Name) {
-    # Visible + enabled element whose name (accelerator stripped) equals $Name.
-    foreach ($el in $Win.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
-        try {
-            $c = $el.Current
-            if ((Norm $c.Name) -eq (Norm $Name) -and $c.IsEnabled -and -not $c.IsOffscreen) { return $el }
-        } catch { }
-    }
-    return $null
-}
-
-function Get-Pattern($el, $Pattern) {
-    $o = $null
-    if ($el.TryGetCurrentPattern($Pattern, [ref]$o)) { return $o }
-    return $null
-}
-
-function Click-Element($el) {
-    $inv = Get-Pattern $el ([System.Windows.Automation.InvokePattern]::Pattern)
-    if ($inv) { $inv.Invoke(); return "invoke" }
-    $tog = Get-Pattern $el ([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($tog) { $tog.Toggle(); return "toggle" }
-    $h = [IntPtr]$el.Current.NativeWindowHandle
-    if ($h -ne [IntPtr]::Zero) { [void][SyncNote.Win32]::SendMessage($h, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero); return "bm_click" }
-    throw "no way to click '$($el.Current.Name)'"
-}
-
-function Is-Checked($el) {
-    $tog = Get-Pattern $el ([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($tog) { return $tog.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On }
-    $h = [IntPtr]$el.Current.NativeWindowHandle
-    if ($h -ne [IntPtr]::Zero) { return ([SyncNote.Win32]::SendMessage($h, $BM_GETCHECK, [IntPtr]::Zero, [IntPtr]::Zero)).ToInt64() -eq 1 }
-    return $false
-}
-
-function Invoke-Button($Win, [string]$Name) {
-    $el = Find-Control $Win $Name
-    if (-not $el) { return $false }
-    $how = Click-Element $el
-    Say "clicked [$Name] ($how)"
-    return $true
-}
-
-function Ensure-Checked($Win, [string]$Name) {
-    # Returns $true only when it changed the state (so the caller waits a beat before Next).
-    $el = Find-Control $Win $Name
-    if (-not $el) { return $false }
-    if (Is-Checked $el) { return $false }
-    $how = Click-Element $el
-    Say "checked [$Name] ($how)"
-    return $true
-}
-
-function Wizard-Windows([int]$ProcId) {
-    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $ProcId)
-    return $AE::RootElement.FindAll($Scope::Children, $cond)
-}
-
 Say "Launching the MSI wizard (full UI): $Msi"
-$proc = Start-Process msiexec.exe -PassThru -ArgumentList @(
-    "/i", "`"$Msi`"", "/norestart", "/l*v", "`"$MsiLog`"")
+$started = Get-Date
+$proc = Start-Process msiexec.exe -PassThru -ArgumentList @("/i", "`"$Msi`"", "/norestart", "/l*v", "`"$MsiLog`"")
 
-$License = "I accept the terms in the License Agreement"
-$deadline = (Get-Date).AddSeconds($TimeoutSec)
-$finished = $false
+$retries = @{}
+$reported = @{}
+$sig = ""
+$idleSince = Get-Date
+$hardEnd = (Get-Date).AddSeconds($HardCapSec)
 $seen = $false
 $lastErr = ""
-while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 500
-    foreach ($win in (Wizard-Windows $proc.Id)) {
-        try {
-            if (-not $seen) { Say "wizard window: '$($win.Current.Name)'"; $seen = $true }
-            # One action per tick, highest priority first; the page changes after each click.
-            if (Invoke-Button $win "Finish")  { $finished = $true; break }
-            if (Invoke-Button $win "Install") { break }
-            if (Ensure-Checked $win $License) { Start-Sleep -Milliseconds 300; break }
-            if (Invoke-Button $win "Next")    { break }
-            if (Invoke-Button $win "OK")      { break }   # MsiRMFilesInUse / info boxes
-        } catch {
-            # Usually the page was replaced while we looked at it -- look again next tick.
-            $msg = $_.Exception.Message
-            if ($msg -ne $lastErr) { Say "tick error (will retry): $msg"; $lastErr = $msg }
+while (-not $proc.HasExited) {
+    if ((Get-Date) -gt $hardEnd) { Say "hard time cap reached"; break }
+    if (((Get-Date) - $idleSince).TotalSeconds -gt $TimeoutSec) { Say "no change on screen for $TimeoutSec s"; break }
+    Start-Sleep -Milliseconds 400
+    # our msiexec + any msiexec started after it (custom-action hosts may own popups)
+    $procs = @($proc) + @(Get-Process msiexec -ErrorAction SilentlyContinue |
+                          Where-Object { $_.Id -ne $proc.Id -and $_.StartTime -ge $started.AddSeconds(-2) })
+    try {
+        $wins = @()
+        foreach ($win in (Setup-Windows $procs)) {
+            $h = Hwnd $win
+            $wins += @{ win = $win; ctl = (Controls $win); enabled = ($h -eq [IntPtr]::Zero -or $Win32::IsWindowEnabled($h)) }
         }
+        # Idle = nothing on ANY setup window changed (a popup + the wizard together form one signature).
+        $now = ($wins | ForEach-Object { "$($_.win.Current.Name)|$($_.ctl.text)" }) -join " || "
+        if ($now -ne $sig) { $sig = $now; $idleSince = Get-Date }
+        if (-not $seen -and $wins.Count) { Say "wizard window: '$($wins[0].win.Current.Name)'"; $seen = $true }
+        foreach ($w0 in $wins) {
+            if (-not $w0.enabled) { continue }      # blocked by a modal popup -- handle the popup first
+            $d = Decide $w0.ctl $retries
+            if (-not $d) {
+                if ($w0.ctl.map.Count -and -not $reported.ContainsKey($w0.ctl.text)) {
+                    $reported[$w0.ctl.text] = 1
+                    Say "window with nothing safe to press (left alone): '$($w0.win.Current.Name)' :: $($w0.ctl.text)"
+                }
+                continue
+            }
+            $el = $w0.ctl.map[$d.name]
+            $how = if ($d.kind -eq "check") { Check-Box $el } else { Press $el $d.name $proc }
+            if ($how) { Say "$($d.kind) [$($d.name)] -> $how" }
+            else { Say "$($d.kind) [$($d.name)] did not take effect (will retry)" }
+            break                                    # one action per tick; the page changes after it
+        }
+    } catch {
+        $msg = $_.Exception.Message
+        if ($msg -ne $lastErr) { Say "tick error (will retry): $msg"; $lastErr = $msg }
     }
-    if ($finished) { break }
 }
 
+$forced = $false
 if (-not $proc.HasExited) {
-    if (-not $proc.WaitForExit(30000)) { Say "msiexec still running after the wizard; leaving it." }
+    if (Install-Confirmed $exe $MsiLog) {
+        # Installed and committed, but the last page will not close: WM_CLOSE, then end the UI process.
+        foreach ($win in (Setup-Windows @($proc))) { [void]$Win32::PostMessage((Hwnd $win), $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) }
+        if (-not $proc.WaitForExit(5000)) { try { $proc.Kill(); $forced = $true } catch { } }
+        Say "installed, but the last page had to be closed by force (WM_CLOSE / end process)"
+    } else {
+        Say "setup still open and install not confirmed -- leaving it for a person"
+    }
 }
 $code = if ($proc.HasExited) { $proc.ExitCode } else { "running" }
 if (-not $seen) { Say "No wizard window appeared for msiexec pid $($proc.Id)." }
 
 if (Test-Path -LiteralPath $exe) {
     Say "Installed via the wizard (msiexec exit $code)."
-    # Already elevated here: also register the SYSTEM task that kills orphaned VeraCrypt
-    # error dialogs (no second UAC). Failure does not undo the install.
     try {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "vault_reaper_task.ps1") -NoElevate | Out-Null
         Say "VaultReaper task registered (exit $LASTEXITCODE)."
     } catch { Say "VaultReaper task not registered: $($_.Exception.Message)" }
+    if ($forced) { exit 4 }
     exit 0
 }
 Say "VeraCrypt was NOT installed (msiexec exit $code). MSI log: $MsiLog"
