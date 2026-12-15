@@ -52,6 +52,7 @@ class RealtimeTranscriber(threading.Thread):
         print_to_console: bool = True,
         max_queue: int = 64,
         cleaner: Cleaner | None = None,
+        gain_max_db: float = 0.0,
     ) -> None:
         super().__init__(name="realtime-stt", daemon=True)
         self.out_path = Path(out_path)
@@ -69,6 +70,11 @@ class RealtimeTranscriber(threading.Thread):
         self._stop_event = threading.Event()
         # 실시간은 짧은 조각을 자주 돌려서 환각이 더 잘 생깁니다.
         self.cleaner = cleaner or Cleaner()
+        # 마이크 쪽 트랙(mic·stereomix) 조각을 키울 최대 배율(dB, 0 = 끔). 녹화 영상의 자동 증폭
+        # (recorder/autogain.py)과 같은 값입니다. 강의실 마이크는 -58 ~ -79 dBFS 로 들어와,
+        # 그대로 넣으면 Whisper 의 VAD 가 말소리를 통째로 버립니다(2026-12-15 실측: -79 dBFS 말소리
+        # 18초 중 0초 남김, 키우면 17.8초).
+        self.gain_max_db = max(0.0, float(gain_max_db))
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -109,9 +115,23 @@ class RealtimeTranscriber(threading.Thread):
         dst_x = np.linspace(0, len(chunk) - 1, out_len)
         return np.interp(dst_x, src_x, chunk).astype(np.float32)
 
-    def _transcribe_chunk(self, model, chunk) -> str:
+    def _boost(self, chunk, track: str):
+        """마이크 쪽 조각만 최대치가 0.5(-6 dBFS)가 되게 키웁니다(gain_max_db 까지). 줄이지는 않습니다."""
+        import numpy as np
+
+        from ..recorder.autogain import GAIN_TRACKS
+
+        if self.gain_max_db <= 0 or track not in GAIN_TRACKS or chunk.size == 0:
+            return chunk
+        peak = float(np.max(np.abs(chunk)))
+        if peak <= 0.0:
+            return chunk
+        gain = min(10 ** (self.gain_max_db / 20), 0.5 / peak)
+        return chunk * np.float32(gain) if gain > 1.0 else chunk
+
+    def _transcribe_chunk(self, model, chunk, track: str = "") -> str:
         """조각 하나를 전사해 텍스트를 돌려줍니다. 실패하면 빈 문자열."""
-        audio16 = self._resample_to_16k(chunk)
+        audio16 = self._resample_to_16k(self._boost(chunk, track))
         started = time.time()
         try:
             segments, _ = model.transcribe(
@@ -146,9 +166,11 @@ class RealtimeTranscriber(threading.Thread):
                 )
         return text
 
-    def _emit(self, handle, text: str) -> None:
-        stamp = f"[{int(self._elapsed // 60):02d}:{int(self._elapsed % 60):02d}]"
-        line = f"{stamp} {text}"
+    def _emit(self, handle, text: str, track: str = "") -> None:
+        elapsed = self._elapsed.get(track, 0.0)
+        stamp = f"[{int(elapsed // 60):02d}:{int(elapsed % 60):02d}]"
+        # 트랙이 둘 이상 들어오면(source_track = "both") 어느 쪽 말인지 붙입니다.
+        line = f"{stamp} [{track}] {text}" if track and len(self._elapsed) > 1 else f"{stamp} {text}"
         self.lines.append(line)
         try:
             handle.write(line + "\n")
@@ -158,7 +180,7 @@ class RealtimeTranscriber(threading.Thread):
         if self.print_to_console:
             print(line, flush=True)
 
-    def _drain(self, buffer, model, handle, *, final: bool):
+    def _drain(self, buffer, model, handle, *, final: bool, track: str = ""):
         """처리할 수 있는 조각을 모두 전사하고 남은 버퍼를 돌려줍니다.
 
         final=True 는 정지 신호를 받은 마지막 호출입니다. 이때는 조각이
@@ -170,10 +192,10 @@ class RealtimeTranscriber(threading.Thread):
         while len(buffer) >= minimum:
             chunk = buffer[:target]
             buffer = buffer[min(self._advance, len(buffer)):]
-            text = self._transcribe_chunk(model, chunk)
+            text = self._transcribe_chunk(model, chunk, track)
             if text:
-                self._emit(handle, text)
-            self._elapsed += self._advance / self.samplerate
+                self._emit(handle, text, track)
+            self._elapsed[track] = self._elapsed.get(track, 0.0) + self._advance / self.samplerate
             if final and len(buffer) < minimum:
                 break
         return buffer
@@ -200,9 +222,12 @@ class RealtimeTranscriber(threading.Thread):
 
         self._target_frames = max(1, int(self.chunk_sec * self.samplerate))
         self._advance = max(1, self._target_frames - int(self.overlap_sec * self.samplerate))
-        self._elapsed = 0.0
+        self._elapsed: dict[str, float] = {}
         self._behind = 0
-        buffer = np.zeros((0,), dtype=np.float32)
+        # 트랙마다 따로 모읍니다. 녹음 스레드는 (트랙 이름, 블록) 을 넣습니다 — source_track = "both"
+        # 이면 시스템·마이크 블록이 한 큐에 번갈아 들어오는데, 예전처럼 한 버퍼에 이어 붙이면 두 소리가
+        # 85ms 마다 엇갈려 붙은(그리고 2배 빨리 흐르는) 소리를 전사했습니다.
+        buffers: dict[str, object] = {}
 
         try:
             while True:
@@ -211,12 +236,16 @@ class RealtimeTranscriber(threading.Thread):
                 except queue.Empty:
                     if self._stop_event.is_set():
                         # 큐가 비었고 정지 신호가 왔습니다. 남은 꼬리를 처리합니다.
-                        self._drain(buffer, model, handle, final=True)
+                        for track, buffer in buffers.items():
+                            self._drain(buffer, model, handle, final=True, track=track)
                         break
                     continue
 
+                track, block = block if isinstance(block, tuple) else ("", block)
+                self._elapsed.setdefault(track, 0.0)
+                buffer = buffers.get(track, np.zeros((0,), dtype=np.float32))
                 buffer = np.concatenate([buffer, self._to_mono(block).astype(np.float32)])
-                buffer = self._drain(buffer, model, handle, final=False)
+                buffers[track] = self._drain(buffer, model, handle, final=False, track=track)
 
         except Exception:
             log.exception("실시간 전사 루프 오류")
@@ -252,6 +281,8 @@ def maybe_start(cfg, out_dir: Path, label: str) -> RealtimeTranscriber | None:
         language=str(cfg.get("transcribe.language", "ko")),
         print_to_console=bool(cfg.get("transcribe.realtime.print_to_console", True)),
         cleaner=_cleaner_from_config(cfg),
+        gain_max_db=(float(cfg.get("recording.audio.mic_auto_gain_max_db", 40.0))
+                     if cfg.get("recording.audio.mic_auto_gain", True) else 0.0),
     )
     log.warning(
         "실시간 전사를 시작합니다(모델=%s). 녹화 품질이 떨어지면 "
