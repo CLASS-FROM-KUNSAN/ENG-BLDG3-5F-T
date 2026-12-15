@@ -431,6 +431,19 @@ def test_wizard_script_drives_the_real_wizard():
     for never in ("2726", "2766", "2793", "2914", "2915", "2920"):        # Cancel, Back, Yes, Change, Repair, Remove
         assert never in ps, f"절대 누르지 않을 id 빠짐: {never}"
     assert "DM_GETDEFID" in ps, "기본 단추를 맹목적으로 누르지 않는 이유(Progress/Prepare 의 기본=Cancel) 기록"
+    # Finish 빠른 경로: 400ms UIA 틱 사이를 25ms 조각으로 나눠 Win32 확인(0.017ms) — 보이면 바로 누름.
+    assert "Find-FinishFast" in ps and "Start-Sleep -Milliseconds 25" in ps
+    assert "Start-Sleep -Milliseconds 20 }" in ps, "확인 폴링 20ms"
+    assert "IsWindowEnabled($top)" in ps, "모달 팝업이 떠 있으면 Finish 를 누르지 않음"
+    # 모든 단추: 25ms 마다 Win32 빠른 처리(같은 Decide·id 대체), UIA 는 예비(빠른 처리가 움직이는 동안 손 안 댐)
+    assert "Fast-Pass" in ps and "Controls-Win32" in ps and "uiaMayAct" in ps
+    assert "Wait-Checked" in ps and "Start-Sleep -Milliseconds 300" not in ps, "체크박스도 고정 300ms 대신 폴링"
+    # X 버튼 전수조사: X = 그 화면의 취소 단추. WaitForCostingDlg·MsiRMFilesInUse 에서는 X 가 설치를 끝냄.
+    for never in ('"return"', '"exit"', '"yes"', '"cancel"', '"back"', '"remove"', '"repair"', '"change"'):
+        assert never in ps.split("$NeverPress = @(")[1].split(")")[0], f"누르지 않을 이름 빠짐: {never}"
+    assert "if ($NeverPress -contains" in ps, "Press 가 금지 이름을 거부"
+    wm_close = ps[ps.index("Installed and committed, but the last page will not close"):]
+    assert 'ContainsKey("finish")' in wm_close.split("Say ")[0], "WM_CLOSE(=X)는 Finish 가 보이는 화면에만"
 
 
 
