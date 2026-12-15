@@ -284,6 +284,8 @@ def _run_wizard(msi: Path, timeout: int) -> None:
         cmd += ["-StepDelayMs", demo]
     if os.environ.get("SYNCNOTE_WIZARD_FORCE_UID") == "1":   # 시험: 이름 찾기 없이 컨트롤 id 로만
         cmd += ["-ForceUidFallback"]
+    if os.environ.get("SYNCNOTE_WIZARD_CHAOS_X") == "1":     # 시험: 페이지마다 X 를 한 번 → 팝업 → 되돌아옴
+        cmd += ["-ChaosX"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout + 120, creationflags=_NO_WINDOW)
