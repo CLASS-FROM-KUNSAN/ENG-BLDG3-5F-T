@@ -31,7 +31,8 @@
 # whole script runs elevated (one UAC approval -- the secure desktop cannot be automated).
 #
 # Exit codes: 0 installed + wizard closed, 4 installed but the wizard had to be closed by force,
-#             1 not installed, 2 bad arguments.
+#             1 not installed, 2 bad arguments, 5 STUCK -- screenshots + window text left in -StuckDir,
+#             setup closed (the caller uploads them and opens a GitHub issue).
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\vault_wizard_install.ps1 -Msi <path.msi>
@@ -46,6 +47,11 @@ param(
     [switch]$KeepVendorPrompts,      # do NOT switch off VeraCrypt's own SYSTEM questions (see transform)
     [switch]$ForceUidFallback,       # test: skip the name search entirely, drive by control IDs only
     [switch]$ChaosX,                 # test: press X once on every new page -> popup -> back (see X survey)
+    [string]$StuckDir = "",          # where a stuck run leaves screenshots + window text (exit code 5)
+    [int]$UnknownStuckSec = 60,      # an unknown window (nothing safe to press) this long = stuck
+    [switch]$HiddenDesktop,          # run the whole wizard on a separate, invisible desktop
+    [switch]$OnHiddenDesktop,        # internal: this instance already runs on that desktop
+    [switch]$AllowInstalled,         # test only: run even if VeraCrypt is installed (maintenance UI)
     [switch]$NoElevate
 )
 
@@ -97,6 +103,20 @@ public static System.IntPtr[] TopWindows(uint pid) {
 public static string Text(System.IntPtr h) {
     var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString();
 }
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool PrintWindow(System.IntPtr h, System.IntPtr hdc, uint flags);
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct STARTUPINFO { public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+  public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public short wShowWindow, cbReserved2;
+  public System.IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }
+[StructLayout(LayoutKind.Sequential)] public struct PROCESS_INFORMATION { public System.IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern System.IntPtr CreateDesktop(string name, System.IntPtr dev, System.IntPtr mode, int flags, uint access, System.IntPtr sa);
+[DllImport("user32.dll")] public static extern bool CloseDesktop(System.IntPtr h);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateProcess(string app, string cmd, System.IntPtr pa, System.IntPtr ta, bool inherit, uint flags, System.IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+[DllImport("kernel32.dll")] public static extern uint WaitForSingleObject(System.IntPtr h, uint ms);
+[DllImport("kernel32.dll")] public static extern bool GetExitCodeProcess(System.IntPtr h, out uint code);
+[DllImport("kernel32.dll")] public static extern bool CloseHandle(System.IntPtr h);
 public static System.IntPtr[] Children(System.IntPtr p) {
     var list = new System.Collections.Generic.List<System.IntPtr>();
     EnumChildWindows(p, delegate (System.IntPtr h, System.IntPtr l) { list.Add(h); return true; }, System.IntPtr.Zero);
@@ -529,6 +549,93 @@ function Fast-Pass($procs, [hashtable]$retries, $proc) {
     return ""
 }
 
+# --- stuck: screenshot + window text, then close (user decision 2026-12-15) ------------------------------
+# A stuck run (no change for TimeoutSec, an unknown window for UnknownStuckSec, or the hard cap) saves a
+# picture of EACH setup window (PrintWindow -- only these windows, never the rest of the screen, and it
+# works on a hidden desktop too) plus all their text, ends the setup process we started (Windows
+# Installer rolls back a half-done install), and exits 5. The Python side uploads the pictures and
+# opens a GitHub issue (vault.report_stuck_install).
+function Save-Stuck($procs, [string]$dir, [string]$why) {
+    Add-Type -AssemblyName System.Drawing
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("reason: $why"); $lines.Add("desktop: " + $(if ($OnHiddenDesktop) { "hidden" } else { "user" }))
+    $n = 0
+    foreach ($p in $procs) {
+        foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$p.Id)) {
+            $r = New-Object SyncNote.Wiz+RECT
+            if (-not [SyncNote.Wiz]::GetWindowRect($top, [ref]$r)) { continue }
+            $w = $r.Right - $r.Left; $hgt = $r.Bottom - $r.Top
+            # msiexec keeps tiny untitled helper windows (measured on the hidden desktop) -- skip them
+            if ($w -lt 100 -or $hgt -lt 50) { continue }
+            if (-not [SyncNote.Wiz]::Text($top) -and -not (Controls-Win32 $top).text) { continue }
+            $n++
+            try {
+                $bmp = New-Object System.Drawing.Bitmap $w, $hgt
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $hdc = $g.GetHdc()
+                [void][SyncNote.Wiz]::PrintWindow($top, $hdc, 2)          # PW_RENDERFULLCONTENT
+                $g.ReleaseHdc($hdc); $g.Dispose()
+                $bmp.Save((Join-Path $dir ("window{0}.png" -f $n)), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+            } catch { $lines.Add("window ${n}: screenshot failed: $($_.Exception.Message)") }
+            $lines.Add(("window {0}: '{1}' enabled={2} :: {3}" -f $n, [SyncNote.Wiz]::Text($top),
+                        $Win32::IsWindowEnabled($top), (Controls-Win32 $top).text))
+        }
+    }
+    [IO.File]::WriteAllLines((Join-Path $dir "windows.txt"), $lines, (New-Object System.Text.UTF8Encoding($false)))
+    return $n
+}
+
+function Run-OnHiddenDesktop() {
+    # Create an invisible desktop, run THIS script there (it starts msiexec there too), wait, pass the
+    # exit code through. Measured 2026-12-15: the real MSI UI is driven there with nothing on the user's
+    # screen. Returns $null if the desktop could not be made (caller falls back to the user's desktop).
+    $name = "SyncNoteSetup" + $PID
+    $childStarted = $null
+    $desk = [SyncNote.Wiz]::CreateDesktop($name, [IntPtr]::Zero, [IntPtr]::Zero, 0, 0x10000000, [IntPtr]::Zero)
+    if ($desk -eq [IntPtr]::Zero) { return $null }
+    try {
+        $si = New-Object SyncNote.Wiz+STARTUPINFO
+        $si.cb = [Runtime.InteropServices.Marshal]::SizeOf($si); $si.lpDesktop = "WinSta0\$name"
+        $pi = New-Object SyncNote.Wiz+PROCESS_INFORMATION
+        $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $a = "-Msi '$Msi' -TimeoutSec $TimeoutSec -HardCapSec $HardCapSec -Log '$Log' -StepDelayMs $StepDelayMs " +
+             "-UnknownStuckSec $UnknownStuckSec -NoElevate -OnHiddenDesktop"
+        if ($StuckDir) { $a += " -StuckDir '$StuckDir'" }
+        if ($ForceUidFallback) { $a += " -ForceUidFallback" }
+        if ($ChaosX) { $a += " -ChaosX" }
+        if ($KeepVendorPrompts) { $a += " -KeepVendorPrompts" }
+        if ($AllowInstalled) { $a += " -AllowInstalled" }
+        # The child has no console on this screen: keep everything it prints (errors too) next to the log.
+        $childOut = [IO.Path]::ChangeExtension($Log, ".child.txt")
+        $cmd = "`"$ps`" -NoProfile -ExecutionPolicy Bypass -Command `"& '$PSCommandPath' $a *> '$childOut'; exit `$LASTEXITCODE`""
+        # lpCurrentDirectory must be a real folder: PowerShell turns $null into "" (measured: error 123)
+        $ok = [SyncNote.Wiz]::CreateProcess($ps, $cmd, [IntPtr]::Zero, [IntPtr]::Zero, $false, 0x08000000,
+                                            [IntPtr]::Zero, $PSScriptRoot, [ref]$si, [ref]$pi)
+        if (-not $ok) { return $null }
+        $childStarted = Get-Date
+        Say "running the setup on a hidden desktop ($name) -- nothing will show on this screen"
+        # INFINITE must be [uint32]::MaxValue: a bare 0xFFFFFFFF is Int32 -1 in PowerShell and the call
+        # throws (measured: the parent died at once and left the child running unseen).
+        [void][SyncNote.Wiz]::WaitForSingleObject($pi.hProcess, [uint32]::MaxValue)
+        [uint32]$code = 0
+        [void][SyncNote.Wiz]::GetExitCodeProcess($pi.hProcess, [ref]$code)
+        [void][SyncNote.Wiz]::CloseHandle($pi.hProcess); [void][SyncNote.Wiz]::CloseHandle($pi.hThread)
+        return [int]$code
+    } finally {
+        # Nothing may stay running where nobody can see it: end any setup we started there (msiexec /i
+        # of this MSI, started after the child) -- also when the parent failed half way.
+        $mine = Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Msi) -and $childStarted -and
+                               $_.CreationDate -ge $childStarted.AddSeconds(-2) }
+        foreach ($m in @($mine)) {
+            try { Stop-Process -Id $m.ProcessId -Force -ErrorAction Stop; Say "ended a setup left on the hidden desktop (pid $($m.ProcessId))" } catch { }
+        }
+        [void][SyncNote.Wiz]::CloseDesktop($desk)
+    }
+}
+
 function Install-Confirmed([string]$exe, [string]$msiLog) {
     if (-not (Test-Path -LiteralPath $exe)) { return $false }
     try {
@@ -545,11 +652,11 @@ if (-not (Test-Path -LiteralPath $Msi)) { Say "MSI not found: $Msi"; exit 2 }
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 $MsiLog = [IO.Path]::ChangeExtension($Log, ".msi.log")
 $exe = Join-Path $env:ProgramFiles "VeraCrypt\VeraCrypt.exe"
-if (Test-Path -LiteralPath $exe) { Say "VeraCrypt already installed: $exe"; exit 0 }
+if ((Test-Path -LiteralPath $exe) -and -not $AllowInstalled) { Say "VeraCrypt already installed: $exe"; exit 0 }
 
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin) {
+if (-not $admin -and -not ($AllowInstalled -and $NoElevate)) {      # test only: maintenance UI needs no admin
     if ($NoElevate) { Say "Not elevated and -NoElevate given; cannot drive an elevated wizard."; exit 1 }
     Say "Requesting elevation (UAC) ..."
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
@@ -558,6 +665,10 @@ if (-not $admin) {
     if ($ForceUidFallback) { $argv += "-ForceUidFallback" }
     if ($ChaosX) { $argv += "-ChaosX" }
     if ($KeepVendorPrompts) { $argv += "-KeepVendorPrompts" }
+    if ($HiddenDesktop) { $argv += "-HiddenDesktop" }
+    if ($AllowInstalled) { $argv += "-AllowInstalled" }
+    if ($StuckDir) { $argv += @("-StuckDir", "`"$StuckDir`"") }
+    $argv += @("-UnknownStuckSec", $UnknownStuckSec)
     try {
         $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList $argv -Wait -PassThru
     } catch {
@@ -566,6 +677,13 @@ if (-not $admin) {
     exit $p.ExitCode
 }
 
+if ($HiddenDesktop -and -not $OnHiddenDesktop) {
+    $hc = Run-OnHiddenDesktop
+    Say ("hidden desktop run ended: exit code [{0}] ({1})" -f ($hc -join ","), $(if ($null -ne $hc) { $hc.GetType().Name } else { "null" }))
+    if ($null -ne $hc) { exit $hc }
+    Say "could not create the hidden desktop -- running on this screen instead"
+}
+if (-not $StuckDir) { $StuckDir = Join-Path ([IO.Path]::GetTempPath()) ("syncnote_veracrypt_stuck_" + (Get-Date -Format "yyyyMMdd_HHmmss")) }
 $UidReady = ((Get-FileHash -LiteralPath $Msi -Algorithm SHA256).Hash.ToLower() -eq $UidTable.sha256)
 if (-not $UidReady) { Say "control-id fallback OFF: this MSI is not the one the id table was measured on (refresh `$UidTable)" }
 $msiArgs = @("/i", "`"$Msi`"", "/norestart", "/l*v", "`"$MsiLog`"")
@@ -591,9 +709,13 @@ $idleSince = Get-Date
 $hardEnd = (Get-Date).AddSeconds($HardCapSec)
 $seen = $false
 $lastErr = ""
+$stuck = ""
+$unknownSince = @{}
 while (-not $proc.HasExited) {
-    if ((Get-Date) -gt $hardEnd) { Say "hard time cap reached"; break }
-    if (((Get-Date) - $idleSince).TotalSeconds -gt $TimeoutSec) { Say "no change on screen for $TimeoutSec s"; break }
+    if ((Get-Date) -gt $hardEnd) { $stuck = "hard time cap ($HardCapSec s) reached"; Say $stuck; break }
+    if (((Get-Date) - $idleSince).TotalSeconds -gt $TimeoutSec) { $stuck = "no change on screen for $TimeoutSec s"; Say $stuck; break }
+    $old = @($unknownSince.Keys | Where-Object { ((Get-Date) - $unknownSince[$_]).TotalSeconds -gt $UnknownStuckSec })
+    if ($old.Count) { $stuck = "a window with nothing safe to press stayed $UnknownStuckSec s: $($old[0])"; Say $stuck; break }
     # our msiexec + any msiexec started after it (custom-action hosts may own popups)
     $procs = @($proc) + @(Get-Process msiexec -ErrorAction SilentlyContinue |
                           Where-Object { $_.Id -ne $proc.Id -and $_.StartTime -ge $started.AddSeconds(-2) })
@@ -625,6 +747,7 @@ while (-not $proc.HasExited) {
         # Idle = nothing on ANY setup window changed (a popup + the wizard together form one signature).
         $now = ($wins | ForEach-Object { "$($_.win.Current.Name)|$($_.ctl.text)" }) -join " || "
         if ($now -ne $sig) { $sig = $now; $idleSince = Get-Date }
+        $stillUnknown = @{}
         if (-not $seen -and $wins.Count) { Say "wizard window: '$($wins[0].win.Current.Name)'"; $seen = $true }
         foreach ($w0 in $wins) {
             if (-not $w0.enabled) { continue }      # blocked by a modal popup -- handle the popup first
@@ -648,6 +771,10 @@ while (-not $proc.HasExited) {
                     $reported[$w0.ctl.text] = 1
                     Say "window with nothing safe to press (left alone): '$($w0.win.Current.Name)' :: $($w0.ctl.text)"
                 }
+                if ($w0.ctl.map.Count) {
+                    $k = $w0.ctl.text
+                    $stillUnknown[$k] = if ($unknownSince.ContainsKey($k)) { $unknownSince[$k] } else { Get-Date }
+                }
                 continue
             }
             $el = $w0.ctl.map[$d.name]
@@ -661,6 +788,7 @@ while (-not $proc.HasExited) {
             else { Say "$($d.kind) [$($d.name)] did not take effect (will retry)" }
             break                                    # one action per tick; the page changes after it
         }
+        if ($uiaMayAct) { $unknownSince = $stillUnknown }      # only windows still unknown keep their clock
     } catch {
         $msg = $_.Exception.Message
         if ($msg -ne $lastErr) { Say "tick error (will retry): $msg"; $lastErr = $msg }
@@ -682,7 +810,15 @@ if (-not $proc.HasExited) {
         if (-not $proc.WaitForExit(5000)) { try { $proc.Kill(); $forced = $true } catch { } }
         Say "installed, but the last page had to be closed by force (WM_CLOSE / end process)"
     } else {
-        Say "setup still open and install not confirmed -- leaving it for a person"
+        # STUCK (user decision 2026-12-15): screenshot every setup window + text -> close the setup we
+        # started -> exit 5; the Python side uploads them and opens a GitHub issue.
+        $why = if ($stuck) { $stuck } else { "setup still open, install not confirmed" }
+        $n = Save-Stuck $procs $StuckDir $why
+        Say "STUCK: $why -- saved $n window screenshot(s) + text to $StuckDir"
+        try { $proc.Kill(); [void]$proc.WaitForExit(10000) } catch { }
+        Say "closed the setup window (Windows Installer rolls back anything half done)"
+        Say "STUCK_DIR=$StuckDir"
+        exit 5
     }
 }
 $code = if ($proc.HasExited) { $proc.ExitCode } else { "running" }

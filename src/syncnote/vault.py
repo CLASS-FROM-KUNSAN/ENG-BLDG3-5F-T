@@ -273,12 +273,21 @@ def wizard_script() -> Path:
     return Path(__file__).resolve().parents[2] / "scripts" / "vault_wizard_install.ps1"
 
 
+WIZARD_HARD_CAP_S = 2700              # 드라이버의 절대 상한(45분) — 파이썬은 이보다 오래 기다림
+
+
 def _run_wizard(msi: Path, timeout: int) -> None:
-    """실제 MSI 설치 마법사 창을 띄우고 UI Automation 으로 버튼을 눌러 설치(사용자 결정 2026-12-13,
-    /qn 무음 설치 안 씀). scripts/vault_wizard_install.ps1 이 관리자 아니면 스스로 UAC 승격합니다
-    (UIPI 때문에 승격된 마법사는 승격된 프로세스만 누를 수 있음). 성공은 find_tools() 로 판정."""
+    """실제 MSI 설치 마법사 창을 띄우고 버튼을 눌러 설치(사용자 결정 2026-12-13, /qn 무음 설치 안 씀).
+    scripts/vault_wizard_install.ps1 이 관리자 아니면 스스로 UAC 승격합니다. 성공은 find_tools() 로 판정.
+
+    멈추면(사용자 결정 2026-12-15) 드라이버가 설치 창마다 스크린샷·글자를 남기고 창을 닫은 뒤 종료 코드 5 —
+    여기서 올리고 이슈로(report_stuck_install). SYNCNOTE_WIZARD_HIDDEN_DESKTOP=1 이면 보이지 않는 데스크톱에서."""
+    import tempfile
+
+    stuck_dir = Path(tempfile.mkdtemp(prefix="vc-stuck-"))
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wizard_script()),
-           "-Msi", str(msi), "-TimeoutSec", str(max(60, int(timeout)))]
+           "-Msi", str(msi), "-TimeoutSec", str(max(60, int(timeout))),
+           "-HardCapSec", str(WIZARD_HARD_CAP_S), "-StuckDir", str(stuck_dir)]
     demo = os.environ.get("SYNCNOTE_WIZARD_STEP_DELAY_MS", "")
     if demo.isdigit() and int(demo) > 0:           # 보여 주기: 단계마다 기다림(사람이 보게)
         cmd += ["-StepDelayMs", demo]
@@ -286,18 +295,69 @@ def _run_wizard(msi: Path, timeout: int) -> None:
         cmd += ["-ForceUidFallback"]
     if os.environ.get("SYNCNOTE_WIZARD_CHAOS_X") == "1":     # 시험: 페이지마다 X 를 한 번 → 팝업 → 되돌아옴
         cmd += ["-ChaosX"]
+    if os.environ.get("SYNCNOTE_WIZARD_HIDDEN_DESKTOP") == "1":   # 보이지 않는 데스크톱에서(실측 2026-12-15)
+        cmd += ["-HiddenDesktop"]
     try:
+        # 드라이버는 스스로 끝남(멈춤 타이머·45분 상한) — 그보다 오래 기다려야 종료 코드 5 를 받음
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout + 120, creationflags=_NO_WINDOW)
+                           timeout=WIZARD_HARD_CAP_S + 300, creationflags=_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.error("VeraCrypt 설치 마법사 자동화가 끝나지 않았습니다: %s", exc)
         return
+    if r.returncode == 5:      # 멈춤: 스크린샷·글자를 남기고 창을 닫았음 → 올리고 이슈로
+        report_stuck_install(stuck_dir)
+        return
+    shutil.rmtree(stuck_dir, ignore_errors=True)
     if r.returncode == 4:      # 설치는 됐는데 마지막 화면이 안 닫혀 강제로 닫음(WM_CLOSE·프로세스 종료)
         log.warning("VeraCrypt 는 설치됐지만 마지막 설치 화면을 강제로 닫았습니다: %s",
                     (r.stdout or "").strip()[-400:])
     elif r.returncode != 0:
         log.error("VeraCrypt 설치 마법사 자동화 실패(code %s): %s", r.returncode,
                   (r.stdout or r.stderr or "").strip()[-800:])
+
+
+DIAG_TAG = "diagnostics"              # 멈춘 설치 창 스크린샷을 올리는 릴리스
+
+
+def report_stuck_install(stuck_dir: Path, *, uploader=None, cfg=None) -> str:
+    """멈춘 설치의 스크린샷(설치 창만)을 GitHub 릴리스(diagnostics)에 올리고 이슈(incident)로 알림.
+    올리기에 실패해도 이슈는 남김(로컬 경로와 창 글자로). 반환: 이슈 메시지(시험용)."""
+    stuck_dir = Path(stuck_dir)
+    try:
+        text = (stuck_dir / "windows.txt").read_text(encoding="utf-8")
+    except OSError:
+        text = "(창 글자를 못 읽음)"
+    pngs = sorted(stuck_dir.glob("window*.png"))
+    links: list[str] = []
+    up_err = ""
+    try:
+        if uploader is None or cfg is None:
+            from .config import load
+            from .release import ReleaseUploader
+
+            cfg = cfg or load(lenient=True)
+            spec = str(cfg.get("incidents.repo", "") or "").strip()
+            owner, repo = (spec.split("/", 1) if "/" in spec
+                           else (str(cfg.get("github.owner", "")), str(cfg.get("github.repo", ""))))
+            uploader = uploader or ReleaseUploader(owner=owner, repo=repo)
+        machine = str(getattr(cfg, "machine_label", "") or "pc")
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        for i, png in enumerate(pngs, 1):
+            res = uploader.upload(png, DIAG_TAG, prefix=f"{machine}_vcstuck_{stamp}_")
+            url = str((res.get("assets") or [{}])[0].get("browser_download_url") or "")
+            if url:
+                links.append(f"![설치 창 {i}]({url})")
+    except Exception as exc:  # noqa: BLE001 — 올리기 실패해도 이슈는 냄
+        up_err = str(exc)[:200]
+    nl = "\n"
+    shots = (nl.join(links) if links else
+             f"(스크린샷 올리기 실패: {up_err or '알 수 없음'} — PC 에 남김: {stuck_dir})")
+    msg = ("VeraCrypt 설치 창이 멈춰 스크린샷을 남기고 창을 닫았습니다(설치는 롤백, 다음 실행에서 다시)." + nl
+           + shots + nl + "창 글자:" + nl + text[:1200])
+    log.error(msg, extra={"incident": "SYS.DISK.VAULT_INSTALL_STUCK"})
+    if links:
+        shutil.rmtree(stuck_dir, ignore_errors=True)
+    return msg
 
 
 def local_msi() -> Path | None:
@@ -1958,6 +2018,15 @@ def main(argv: list[str] | None = None) -> int:
         return _cli_rescue(apply="--yes" in args)
     t = find_tools()
     if "--install" in args and t is None:
+        try:                                         # 멈춤 이슈(SYS.DISK.VAULT_INSTALL_STUCK)가 실제로 올라가게
+            from . import incidents
+            from .config import load as _load
+            from .paths import Layout as _Layout
+
+            _cfg = _load(lenient=True)
+            incidents.install(_cfg, _Layout(_cfg.data_dir))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("이슈 보고 없이 진행: %s", exc)
         live = live_capture()
         if live:
             # 드라이버 설치(MSI 약 55초 디스크·CPU + 커널 드라이버 적재)를 라이브 녹음과 겹치지 않게

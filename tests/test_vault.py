@@ -1701,3 +1701,82 @@ def test_prune_restores_from_external_source_instead_of_quarantining(tmp_path, m
     assert V.prune_orphans([base], state) == 1
     assert c.exists() and V.key_path(state, "n").exists() and V.keyring_get("n")["pw"] == "ext-pw"
     assert not (base / V.VAULT_DIR / V.QUARANTINE_DIR).exists(), "격리하지 않음"
+
+
+# ---------------------------------------------------------------------------
+#  멈춤 → 스크린샷 → 이슈 → 창 닫기 (사용자 결정 2026-12-15) + 보이지 않는 데스크톱
+# ---------------------------------------------------------------------------
+
+def _stuck_dir(tmp_path, n=2):
+    d = tmp_path / "stuck"
+    d.mkdir()
+    (d / "windows.txt").write_text("reason: a window with nothing safe to press stayed 60 s\nwindow 1: 'VeraCrypt Setup'", encoding="utf-8")
+    for i in range(1, n + 1):
+        (d / f"window{i}.png").write_bytes(b"\x89PNG fake")
+    return d
+
+
+class _UpOk:
+    def __init__(self):
+        self.calls = []
+
+    def upload(self, path, tag, prefix=""):
+        self.calls.append((Path(path).name, tag, prefix))
+        return {"assets": [{"browser_download_url": f"https://github.com/o/r/releases/download/{tag}/{prefix}{Path(path).name}"}]}
+
+
+def test_report_stuck_uploads_screenshots_and_opens_an_incident(tmp_path, caplog):
+    import logging
+
+    from syncnote import incidents
+    d = _stuck_dir(tmp_path)
+    up = _UpOk()
+    with caplog.at_level(logging.ERROR, logger="syncnote.vault"):
+        msg = V.report_stuck_install(d, uploader=up, cfg=_Cfg())
+    assert [c[1] for c in up.calls] == [V.DIAG_TAG] * 2 and all(c[2].startswith("PC-1_vcstuck_") for c in up.calls)
+    assert msg.count("![설치 창") == 2 and "nothing safe to press" in msg
+    codes = [incidents.classify(r)[0] for r in caplog.records if getattr(r, "incident", None)]
+    assert codes == ["SYS.DISK.VAULT_INSTALL_STUCK"]
+    assert not d.exists(), "올렸으면 PC 의 사본은 지움"
+    assert incidents.redact(msg).count("releases/download") == 2, "가리기가 링크를 망가뜨리지 않음"
+
+
+def test_report_stuck_still_reports_when_upload_fails(tmp_path, caplog):
+    import logging
+
+    class UpFail:
+        def upload(self, *a, **k):
+            raise RuntimeError("GitHub 401")
+
+    d = _stuck_dir(tmp_path)
+    with caplog.at_level(logging.ERROR, logger="syncnote.vault"):
+        msg = V.report_stuck_install(d, uploader=UpFail(), cfg=_Cfg())
+    assert "스크린샷 올리기 실패" in msg and "GitHub 401" in msg and str(d) in msg
+    assert d.exists(), "못 올렸으면 PC 에 남김"
+    assert any(getattr(r, "incident", None) == "SYS.DISK.VAULT_INSTALL_STUCK" for r in caplog.records)
+
+
+def test_run_wizard_reports_on_exit_code_5_and_passes_hidden_desktop(monkeypatch, tmp_path):
+    import types as _t
+    seen = {}
+    monkeypatch.setenv("SYNCNOTE_WIZARD_HIDDEN_DESKTOP", "1")
+    monkeypatch.setattr(V.subprocess, "run",
+                        lambda cmd, **kw: seen.update(cmd=cmd, timeout=kw.get("timeout")) or _t.SimpleNamespace(returncode=5, stdout="", stderr=""))
+    reported = []
+    monkeypatch.setattr(V, "report_stuck_install", lambda d: reported.append(Path(d)))
+    V._run_wizard(Path("x.msi"), 300)
+    cmd = seen["cmd"]
+    assert "-HiddenDesktop" in cmd and "-StuckDir" in cmd and "-HardCapSec" in cmd
+    assert seen["timeout"] > V.WIZARD_HARD_CAP_S, "드라이버의 상한보다 오래 기다려야 종료 코드 5 를 받음"
+    assert reported and reported[0] == Path(cmd[cmd.index("-StuckDir") + 1])
+
+
+def test_wizard_script_stuck_and_hidden_desktop_contract():
+    ps = V.wizard_script().read_text(encoding="utf-8")
+    code = chr(10).join(ln for ln in ps.splitlines() if not ln.lstrip().startswith("#"))
+    for needed in ("Save-Stuck", "PrintWindow", "windows.txt", "exit 5", "UnknownStuckSec",
+                   "Run-OnHiddenDesktop", "CreateDesktop", "lpDesktop", "[uint32]::MaxValue", ".child.txt"):
+        assert needed in ps, f"빠지면 안 되는 부분: {needed}"
+    assert "0xFFFFFFFF)" not in code, "PowerShell 에서 0xFFFFFFFF 는 Int32 -1 — uint 인자에 넣으면 예외(실측)"
+    assert "ended a setup left on the hidden desktop" in ps, "보이지 않는 데스크톱에 남은 설치는 끝냄"
+    assert "$w -lt 100 -or $hgt -lt 50" in ps, "작은 도움 창은 찍지 않음(설치 창만)"
