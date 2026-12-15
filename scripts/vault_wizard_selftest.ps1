@@ -261,5 +261,26 @@ try {
     if (-not $thief.HasExited) { $thief.Kill() }
 }
 
+# --- part 6: STUCK -> screenshots + window text -> setup closed -> exit 5 (user and hidden desktop) -------
+# The maintenance page has nothing safe to press, so the real driver (main flow) declares it stuck.
+foreach ($mode in @("user desktop", "hidden desktop")) {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("vc-selftest-stuck-" + [Guid]::NewGuid().ToString("N"))
+    $logf = "$dir.log"
+    $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $PSScriptRoot 'vault_wizard_install.ps1')`"",
+              "-Msi", "`"$TestMsi`"", "-AllowInstalled", "-NoElevate", "-KeepVendorPrompts", "-UnknownStuckSec", "8",
+              "-TimeoutSec", "120", "-StuckDir", "`"$dir`"", "-Log", "`"$logf`"")
+    if ($mode -eq "hidden desktop") { $argv += "-HiddenDesktop" }
+    $p = Start-Process powershell.exe -ArgumentList $argv -PassThru -Wait -WindowStyle Hidden
+    $pngs = @(Get-ChildItem -LiteralPath $dir -Filter "window*.png" -ErrorAction SilentlyContinue)
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($TestMsi) })
+    Check ($p.ExitCode -eq 5) "[$mode] stuck -> exit code 5 (got $($p.ExitCode))"
+    Check ($pngs.Count -ge 1 -and ($pngs | Where-Object { $_.Length -gt 10000 })) "[$mode] a real screenshot of the setup window ($($pngs.Count) png)"
+    Check (Test-Path (Join-Path $dir "windows.txt")) "[$mode] window text saved"
+    Check ($left.Count -eq 0) "[$mode] the setup was closed -- nothing left running"
+    foreach ($m in $left) { Stop-Process -Id $m.ProcessId -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path "$dir.*" -Force -ErrorAction SilentlyContinue
+}
+
 if ($fail) { Write-Host "$fail check(s) FAILED"; exit 1 }
 Write-Host "all checks passed"; exit 0
