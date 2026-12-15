@@ -82,6 +82,20 @@ if (-not ("SyncNote.Wiz" -as [type])) {
 [DllImport("user32.dll")] public static extern System.IntPtr GetDlgItem(System.IntPtr h, int id);
 public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, EnumProc f, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, System.IntPtr l);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+public static System.IntPtr[] TopWindows(uint pid) {
+    var list = new System.Collections.Generic.List<System.IntPtr>();
+    EnumWindows(delegate (System.IntPtr h, System.IntPtr l) {
+        uint p; GetWindowThreadProcessId(h, out p);
+        if (p == pid && IsWindowVisible(h)) { list.Add(h); }
+        return true;
+    }, System.IntPtr.Zero);
+    return list.ToArray();
+}
+public static string Text(System.IntPtr h) {
+    var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString();
+}
 public static System.IntPtr[] Children(System.IntPtr p) {
     var list = new System.Collections.Generic.List<System.IntPtr>();
     EnumChildWindows(p, delegate (System.IntPtr h, System.IntPtr l) { list.Add(h); return true; }, System.IntPtr.Zero);
@@ -119,7 +133,7 @@ function Class-Of([IntPtr]$h) {
 
 function Canonical($el, [string]$n) {
     try {
-        $h = [IntPtr]$el.Current.NativeWindowHandle
+        $h = Hwnd $el
         if ($h -ne [IntPtr]::Zero) {
             $parent = $Win32::GetParent($h)
             if ($parent -ne [IntPtr]::Zero -and (Class-Of $parent) -eq "#32770") {
@@ -132,7 +146,22 @@ function Canonical($el, [string]$n) {
     return $n
 }
 
-function Hwnd($el) { try { return [IntPtr]$el.Current.NativeWindowHandle } catch { return [IntPtr]::Zero } }
+function Hwnd($el) {
+    # Works for a UIA element or a raw window handle (the fast Win32 pass passes handles).
+    if ($el -is [IntPtr]) { return $el }
+    try { return [IntPtr]$el.Current.NativeWindowHandle } catch { return [IntPtr]::Zero }
+}
+
+function Uia-Of($el, [IntPtr]$h) {
+    if ($el -isnot [IntPtr]) { return $el }
+    try { return $AE::FromHandle($h) } catch { return $null }
+}
+
+function Wait-Checked([IntPtr]$h, [int]$ms = 1000) {
+    $end = (Get-Date).AddMilliseconds($ms)
+    while ((Get-Date) -lt $end) { if (Is-Checked $h) { return $true }; Start-Sleep -Milliseconds 20 }
+    return (Is-Checked $h)
+}
 
 function Gone([IntPtr]$h, $proc) {
     # The press took effect: the button's window was destroyed/hidden (page changed) or setup exited.
@@ -143,7 +172,7 @@ function Gone([IntPtr]$h, $proc) {
 
 function Wait-Gone([IntPtr]$h, $proc, [int]$ms = 4000) {
     $end = (Get-Date).AddMilliseconds($ms)
-    while ((Get-Date) -lt $end) { if (Gone $h $proc) { return $true }; Start-Sleep -Milliseconds 150 }
+    while ((Get-Date) -lt $end) { if (Gone $h $proc) { return $true }; Start-Sleep -Milliseconds 20 }   # IsWindow is cheap
     return (Gone $h $proc)
 }
 
@@ -168,8 +197,20 @@ function Bring-ToFront([IntPtr]$h) {
     return ($Win32::GetForegroundWindow() -eq $top)
 }
 
+# X-button survey (2026-12-14, MSI Dialog + ControlEvent tables, verified live in maintenance mode):
+# X / Alt+F4 / WM_CLOSE on a page fires that page's Control_Cancel. On every wizard page (Welcome,
+# License, InstallDir, VerifyReady, Progress, Prepare, Resume, Maintenance*) that is "Cancel" ->
+# SpawnDialog CancelDlg ("Are you sure you want to cancel?"): No = EndDialog Return (back to the same
+# page -- measured), Yes = Exit. On CancelDlg itself X = No (back). OutOfDisk/InvalidDir/DiskCost: X = OK
+# (back). BrowseDlg: X = Cancel (back). FilesInUse: X = Retry. ExitDialog/UserExit/FatalError: X = Finish.
+# TRAPS: WaitForCostingDlg X = "Return" = EndDialog EXIT (ends the install, no confirmation), and
+# MsiRMFilesInUse X = Cancel = EXIT. So these names are never pressed, and WM_CLOSE is only ever sent
+# to a page that shows Finish. Full table: docs/TROUBLESHOOTING.md (VeraCrypt setup window).
+$NeverPress = @("return", "exit", "yes", "cancel", "back", "remove", "repair", "change")
+
 function Press($el, [string]$what, $proc) {
     # Press a Win32 button down the ladder; returns the method that took effect, or "" if none did.
+    if ($NeverPress -contains ($what -replace "\(uid\)$", "")) { return "" }      # defense in depth
     $h = Hwnd $el
     if ($h -eq [IntPtr]::Zero) { return "" }
     # Already gone before we pressed (closed by a person, or the page moved on): NOT our press -- do not
@@ -191,7 +232,8 @@ function Press($el, [string]$what, $proc) {
     if (Wait-Gone $h $proc) { return "front+bm_click(front=$front)" }
     $o = $null
     try {
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$o)) {
+        $u = Uia-Of $el $h
+        if ($u -and $u.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$o)) {
             $o.Invoke(); if (Wait-Gone $h $proc) { return "uia_invoke" }
         }
     } catch { }
@@ -208,16 +250,15 @@ function Check-Box($el) {
     $parent = $Win32::GetParent($h); $id = $Win32::GetDlgCtrlID($h)
     $front = Bring-ToFront $h
     [void]$Win32::SendMessage($h, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 300
-    if (Is-Checked $h) { return "front+bm_click(front=$front)" }
+    if (Wait-Checked $h 600) { return "front+bm_click(front=$front)" }      # polled, not a fixed 300 ms
     [void]$Win32::SendMessage($h, $BM_SETCHECK, [IntPtr]1, [IntPtr]::Zero)  # set the state, then tell MSI
-    if ($parent -ne [IntPtr]::Zero -and $id) { [void]$Win32::PostMessage($parent, $WM_COMMAND, [IntPtr]$id, $h) }
-    Start-Sleep -Milliseconds 300
-    if (Is-Checked $h) { return "bm_setcheck+wm_command" }
+    if ($parent -ne [IntPtr]::Zero) { [void]$Win32::PostMessage($parent, $WM_COMMAND, [IntPtr]$id, $h) }
+    if (Wait-Checked $h 600) { return "bm_setcheck+wm_command" }
     $o = $null
     try {
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$o)) {
-            $o.Toggle(); Start-Sleep -Milliseconds 300; if (Is-Checked $h) { return "uia_toggle" }
+        $u = Uia-Of $el $h
+        if ($u -and $u.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$o)) {
+            $o.Toggle(); if (Wait-Checked $h 600) { return "uia_toggle" }
         }
     } catch { }
     return ""
@@ -398,6 +439,77 @@ function Act-ById([IntPtr]$dlg, [hashtable]$d, $proc) {
     return (Press $el $d.name $proc)
 }
 
+# --- Finish fast path --------------------------------------------------------------------------------
+# Measured on the real Finish page: one UIA tick (enumerate + read every control) = 40 ms, while a Win32
+# check GetDlgItem(dialog, 2764) = 0.017 ms; WM_COMMAND Finish -> msiexec gone = 43 ms. The main loop
+# used to sleep 400 ms between UIA ticks, so Finish waited up to ~0.4 s just to be NOTICED. Now the
+# sleep is cut into 25 ms slices and each slice runs this cheap check; Finish is pressed as soon as it
+# shows. Identity: the measured control id (pinned MSI) or, otherwise, its label read via Win32 text.
+function Find-FinishFast($proc) {
+    foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$proc.Id)) {
+        if (-not $Win32::IsWindowEnabled($top)) { continue }           # a modal popup is up -- not now
+        if ($UidReady) {
+            $h = $Win32::GetDlgItem($top, $UidTable.finish)
+            if ($h -ne [IntPtr]::Zero -and $Win32::IsWindowVisible($h) -and $Win32::IsWindowEnabled($h)) { return $h }
+        }
+        foreach ($h in [SyncNote.Wiz]::Children($top)) {
+            if (-not ($Win32::IsWindowVisible($h) -and $Win32::IsWindowEnabled($h))) { continue }
+            $n = Norm ([SyncNote.Wiz]::Text($h))
+            if ($n -eq "finish" -or ($Words.ContainsKey($n) -and $Words[$n] -eq "finish")) { return $h }
+        }
+    }
+    return [IntPtr]::Zero
+}
+
+# --- fast Win32 pass: every page and popup, every 25 ms ----------------------------------------------
+# Same policy (Decide) and the same id fallback (Decide-ByUid), but the page is read with Win32 only
+# (child ids, text, state -- hundredths of a ms) instead of a 40 ms UIA tick every 400 ms. Each press
+# used to wait for the next UIA tick to even notice the next page; now the next page is acted on within
+# ~25 ms. The UIA pass stays as a backup (and for the idle timer / logging unknown windows) and does not
+# act while the fast pass is acting -- two actors on one page could press Next twice.
+function Controls-Win32([IntPtr]$top) {
+    $map = @{}; $text = New-Object System.Collections.Generic.List[string]
+    foreach ($h in [SyncNote.Wiz]::Children($top)) {
+        if (-not $Win32::IsWindowVisible($h)) { continue }
+        $n = Norm ([SyncNote.Wiz]::Text($h))
+        if ($n) { $text.Add($n) }
+        $k = if ($n) { Canonical $h $n } else { "" }
+        if ($k -and $Win32::IsWindowEnabled($h) -and -not $map.ContainsKey($k)) { $map[$k] = $h }
+    }
+    return @{ map = $map; text = (($text | Sort-Object) -join " | ") }
+}
+
+function Fast-Pass($procs, [hashtable]$retries, $proc) {
+    # Act on the first actionable setup window. Returns "<what> -> <how>" or "" when nothing to do.
+    foreach ($p in $procs) {
+        foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$p.Id)) {
+            if (-not $Win32::IsWindowEnabled($top)) { continue }       # a modal popup is up: it goes first
+            $ctl = Controls-Win32 $top
+            $d = if ($ForceUidFallback) { $null } else { Decide $ctl $retries }
+            if ($d) {
+                $label = "$($d.kind) [$($d.name)]"
+                $target = $ctl.map[$d.name]
+            } else {
+                $u = Decide-ByUid $top
+                if (-not $u) { continue }
+                $d = $u
+                $label = "$($u.kind) id=$($u.id) [$($u.name)]"
+                $target = $Win32::GetDlgItem($top, [int]$u.id)
+            }
+            if ($StepDelayMs -gt 0) {
+                Say "page: $($ctl.text.Substring(0, [Math]::Min(110, $ctl.text.Length)))"
+                Say "  -> next action: $label in $([Math]::Round($StepDelayMs / 1000, 1)) s"
+                Start-Sleep -Milliseconds $StepDelayMs
+            }
+            $t0 = Get-Date
+            $how = if ($d.kind -eq "check") { Check-Box $target } else { Press $target ([string]$d.name) $proc }
+            if (-not $how) { return "$label did not take effect (will retry)" }
+            return ("{0} -> {1} [{2:N0} ms]" -f $label, $how, ((Get-Date) - $t0).TotalMilliseconds)
+        }
+    }
+    return ""
+}
+
 function Install-Confirmed([string]$exe, [string]$msiLog) {
     if (-not (Test-Path -LiteralPath $exe)) { return $false }
     try {
@@ -452,6 +564,7 @@ $started = Get-Date
 $proc = Start-Process msiexec.exe -PassThru -ArgumentList $msiArgs
 
 $retries = @{}
+$lastAct = [datetime]::MinValue
 $reported = @{}
 $sig = ""
 $idleSince = Get-Date
@@ -461,10 +574,28 @@ $lastErr = ""
 while (-not $proc.HasExited) {
     if ((Get-Date) -gt $hardEnd) { Say "hard time cap reached"; break }
     if (((Get-Date) - $idleSince).TotalSeconds -gt $TimeoutSec) { Say "no change on screen for $TimeoutSec s"; break }
-    Start-Sleep -Milliseconds 400
     # our msiexec + any msiexec started after it (custom-action hosts may own popups)
     $procs = @($proc) + @(Get-Process msiexec -ErrorAction SilentlyContinue |
                           Where-Object { $_.Id -ne $proc.Id -and $_.StartTime -ge $started.AddSeconds(-2) })
+    # 400 ms between UIA ticks, in 25 ms slices running the fast Win32 pass (every page and popup)
+    $sliceEnd = (Get-Date).AddMilliseconds(400)
+    while ((Get-Date) -lt $sliceEnd -and -not $proc.HasExited) {
+        try {
+            $r = Fast-Pass $procs $retries $proc
+            if ($r) {
+                Say "$r (fast)"
+                $lastAct = Get-Date; $idleSince = Get-Date
+                if (-not $seen) { $seen = $true }
+                continue                                       # next page usually shows within ms
+            }
+        } catch {
+            $msg = $_.Exception.Message
+            if ($msg -ne $lastErr) { Say "fast pass error (will retry): $msg"; $lastErr = $msg }
+        }
+        Start-Sleep -Milliseconds 25
+    }
+    if ($proc.HasExited) { break }
+    $uiaMayAct = (((Get-Date) - $lastAct).TotalMilliseconds -gt 2000)    # backup only
     try {
         $wins = @()
         foreach ($win in (Setup-Windows $procs)) {
@@ -477,6 +608,7 @@ while (-not $proc.HasExited) {
         if (-not $seen -and $wins.Count) { Say "wizard window: '$($wins[0].win.Current.Name)'"; $seen = $true }
         foreach ($w0 in $wins) {
             if (-not $w0.enabled) { continue }      # blocked by a modal popup -- handle the popup first
+            if (-not $uiaMayAct) { break }          # the fast pass is acting -- never two actors on one page
             $d = if ($ForceUidFallback) { $null } else { Decide $w0.ctl $retries }
             if (-not $d) {
                 # Name search found nothing to do -> fall back to the controls' real ids (code-based).
@@ -519,7 +651,14 @@ $forced = $false
 if (-not $proc.HasExited) {
     if (Install-Confirmed $exe $MsiLog) {
         # Installed and committed, but the last page will not close: WM_CLOSE, then end the UI process.
-        foreach ($win in (Setup-Windows @($proc))) { [void]$Win32::PostMessage((Hwnd $win), $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) }
+        # WM_CLOSE = the X button: only to a page that shows Finish (elsewhere X can END the install --
+        # WaitForCostingDlg, MsiRMFilesInUse; see the X survey above).
+        foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$proc.Id)) {
+            if ((Controls-Win32 $top).map.ContainsKey("finish") -or
+                ($UidReady -and $Win32::GetDlgItem($top, $UidTable.finish) -ne [IntPtr]::Zero)) {
+                [void]$Win32::PostMessage($top, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+        }
         if (-not $proc.WaitForExit(5000)) { try { $proc.Kill(); $forced = $true } catch { } }
         Say "installed, but the last page had to be closed by force (WM_CLOSE / end process)"
     } else {
