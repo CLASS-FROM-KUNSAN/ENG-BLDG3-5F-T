@@ -444,6 +444,11 @@ def test_wizard_script_drives_the_real_wizard():
     assert "if ($NeverPress -contains" in ps, "Press 가 금지 이름을 거부"
     wm_close = ps[ps.index("Installed and committed, but the last page will not close"):]
     assert 'ContainsKey("finish")' in wm_close.split("Say ")[0], "WM_CLOSE(=X)는 Finish 가 보이는 화면에만"
+    # 누르기 직전 재확인: 그 사이 모달 팝업이 떴으면(페이지 비활성) 누르지 않음(실기 혼돈 시험에서 Install 을 막음)
+    press = ps[ps.index("function Press($el"):]
+    assert "IsWindowEnabled($root)" in press.split("$parent = ")[0]
+    # 시험용 혼돈 X: 함정 화면(Return·Finish·Yes 가 있는 화면)에는 X 를 누르지 않음
+    assert "ChaosX" in ps and 'ContainsKey("return")' in ps
 
 
 

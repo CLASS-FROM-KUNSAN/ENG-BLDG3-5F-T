@@ -45,6 +45,7 @@ param(
     [int]$StepDelayMs = 0,           # demo: wait before each action so a person can watch (0 = normal)
     [switch]$KeepVendorPrompts,      # do NOT switch off VeraCrypt's own SYSTEM questions (see transform)
     [switch]$ForceUidFallback,       # test: skip the name search entirely, drive by control IDs only
+    [switch]$ChaosX,                 # test: press X once on every new page -> popup -> back (see X survey)
     [switch]$NoElevate
 )
 
@@ -213,6 +214,11 @@ function Press($el, [string]$what, $proc) {
     if ($NeverPress -contains ($what -replace "\(uid\)$", "")) { return "" }      # defense in depth
     $h = Hwnd $el
     if ($h -eq [IntPtr]::Zero) { return "" }
+    # A modal popup opened since we decided (e.g. someone pressed X): its page is now disabled. A posted
+    # WM_COMMAND can still reach a disabled window, so do not press -- the next pass handles the popup.
+    $root = $Win32::GetAncestor($h, 2)
+    if ($root -ne [IntPtr]::Zero -and -not $Win32::IsWindowEnabled($root)) { return "" }
+    if (-not $Win32::IsWindowEnabled($h)) { return "" }
     # Already gone before we pressed (closed by a person, or the page moved on): NOT our press -- do not
     # take credit (seen in a demo log: "finish: parent=0 id=0" yet reported as pressed).
     if (-not $Win32::IsWindow($h) -or -not $Win32::IsWindowVisible($h)) { return "already-closed(not pressed by us)" }
@@ -479,12 +485,25 @@ function Controls-Win32([IntPtr]$top) {
     return @{ map = $map; text = (($text | Sort-Object) -join " | ") }
 }
 
+$ChaosDone = @{}
+
 function Fast-Pass($procs, [hashtable]$retries, $proc) {
     # Act on the first actionable setup window. Returns "<what> -> <how>" or "" when nothing to do.
     foreach ($p in $procs) {
         foreach ($top in [SyncNote.Wiz]::TopWindows([uint32]$p.Id)) {
             if (-not $Win32::IsWindowEnabled($top)) { continue }       # a modal popup is up: it goes first
             $ctl = Controls-Win32 $top
+            if ($ChaosX) {
+                # TEST: press X once per page. Only where X = Cancel -> "are you sure?" (has Cancel, no
+                # Return/Finish/Yes) -- never on WaitForCostingDlg or MsiRMFilesInUse (X ends the install).
+                $pageKey = (($ctl.text -split " \| ") | Where-Object { $_ -notmatch "status:|copying|updating|validating|creating|registering|writing|removing|starting|stopping|generating|publishing|installing new|computing" }) -join "|"
+                $m = $ctl.map
+                if (-not $ChaosDone.ContainsKey($pageKey) -and $m.ContainsKey("cancel") -and -not ($m.ContainsKey("return") -or $m.ContainsKey("finish") -or $m.ContainsKey("yes"))) {
+                    $ChaosDone[$pageKey] = 1
+                    [void]$Win32::PostMessage($top, 0x0112, [IntPtr]0xF060, [IntPtr]::Zero)   # WM_SYSCOMMAND SC_CLOSE
+                    return "chaos: pressed X on '$($ctl.text.Substring(0, [Math]::Min(60, $ctl.text.Length)))'"
+                }
+            }
             $d = if ($ForceUidFallback) { $null } else { Decide $ctl $retries }
             if ($d) {
                 $label = "$($d.kind) [$($d.name)]"
@@ -537,6 +556,7 @@ if (-not $admin) {
               "-Msi", "`"$Msi`"", "-TimeoutSec", $TimeoutSec, "-HardCapSec", $HardCapSec, "-Log", "`"$Log`"",
               "-StepDelayMs", $StepDelayMs, "-NoElevate")
     if ($ForceUidFallback) { $argv += "-ForceUidFallback" }
+    if ($ChaosX) { $argv += "-ChaosX" }
     if ($KeepVendorPrompts) { $argv += "-KeepVendorPrompts" }
     try {
         $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList $argv -Wait -PassThru
