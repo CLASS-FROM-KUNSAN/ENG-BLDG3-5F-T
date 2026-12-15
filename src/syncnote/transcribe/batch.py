@@ -265,6 +265,36 @@ class Result:
         return self.seconds_audio / self.seconds_spent if self.seconds_spent else 0.0
 
 
+def _gained_audio(audio: Path, gain_filter: str):
+    """ffmpeg 로 증폭 필터를 거친 16kHz 모노 float32 배열. 못 하면 None(원본 파일로 전사).
+
+    임시 파일을 쓰지 않습니다 — 암호 컨테이너 안의 녹음이 평문으로 디스크에 남지 않게 메모리로만
+    받습니다. 크기는 faster-whisper 가 파일을 직접 디코딩할 때와 같습니다(16kHz float32).
+    """
+    import subprocess
+
+    import numpy as np
+
+    from ..recorder.ffmpeg_util import find_ffmpeg
+
+    try:
+        exe = find_ffmpeg()
+        proc = subprocess.run(
+            [exe, "-nostdin", "-v", "error", "-i", str(audio), "-af", gain_filter,
+             "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+            capture_output=True, check=False,
+        )
+    except Exception as exc:  # noqa: BLE001 — ffmpeg 가 없으면 원본으로
+        log.warning("  마이크 증폭 없이 전사합니다(ffmpeg 실행 실패: %s)", exc)
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        tail = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+        log.warning("  마이크 증폭 없이 전사합니다(ffmpeg 코드 %s: %s)", proc.returncode, tail)
+        return None
+    log.info("  마이크 트랙 자동 증폭 후 전사: %s", gain_filter)
+    return np.frombuffer(proc.stdout, dtype="<f4")
+
+
 def transcribe_file(
     audio: Path,
     out_stem: Path,
@@ -281,8 +311,14 @@ def transcribe_file(
     decode: DecodeOptions | None = None,
     vad: VadOptions | None = None,
     review_max: int = 200,
+    gain_filter: str = "",
 ) -> Result:
-    """오디오 하나를 전사해 결과 파일들을 씁니다."""
+    """오디오 하나를 전사해 결과 파일들을 씁니다.
+
+    gain_filter: 마이크 쪽 트랙이면 녹화 영상과 같은 자동 증폭 필터(recorder/autogain.py).
+      녹음 WAV 는 증폭 전 원본이라, 조용한 강의실 마이크(-79 dBFS)는 Whisper 의 VAD 가 말소리를
+      통째로 버렸습니다(2026-12-15 실측: 18초 중 0초 → 증폭하면 17.8초).
+    """
     audio = Path(audio)
     if not audio.exists():
         raise FileNotFoundError(audio)
@@ -297,8 +333,9 @@ def transcribe_file(
     log.info("  언어: %s", describe_language(candidates))
     if vad_filter:
         vadreset.install(vad.reset_s)
+    source = _gained_audio(audio, gain_filter) if gain_filter else None
     segments_iter, info = model.transcribe(
-        str(audio),
+        source if source is not None else str(audio),
         language=whisper_argument(candidates),
         vad_filter=vad_filter,
         vad_parameters=vad.as_parameters() if vad_filter else None,
@@ -480,6 +517,13 @@ def _vault_audio(item: dict, mounted: dict, layout: Layout) -> Path | None:
     return (v.mounted_root / item.get("vault_rel", "")) if v is not None else None
 
 
+def _gain_for(cfg, track: str) -> str:
+    """마이크 쪽 트랙(mic·stereomix)이면 녹화 영상과 같은 자동 증폭 필터, 아니면 ""."""
+    from ..recorder import autogain
+
+    return autogain.from_config(cfg) if track in autogain.GAIN_TRACKS else ""
+
+
 def _run_items(items, queue, mounted, layout, counts, results, spec, language, default_language,
                output_formats, vad, model, cfg, perf, device, decode_opts, vad_opts, review_max):
     for item in items:
@@ -515,6 +559,7 @@ def _run_items(items, queue, mounted, layout, counts, results, spec, language, d
                     cleaner=cleaner_from_config(cfg),
                     perf=perf, device=device,
                     decode=decode_opts, vad=vad_opts, review_max=review_max,
+                    gain_filter=_gain_for(cfg, item.get("track", "")),
                 )
             )
             queue.remove(item["audio"])
