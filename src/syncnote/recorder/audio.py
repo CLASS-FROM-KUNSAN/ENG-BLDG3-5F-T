@@ -23,6 +23,7 @@ from pathlib import Path
 
 from ..logging_setup import get as get_logger
 from . import devices
+from .autogain import GAIN_TRACKS
 
 log = get_logger("recorder.audio")
 
@@ -196,8 +197,10 @@ class AudioTrack(threading.Thread):
                     is_silent = (peak < self.silence_peak)
                     if (not is_silent and self.vad_detector is not None
                             and getattr(self.vad_detector, "available", False)):
-                        # 진폭은 임계값을 넘었지만 VAD 가 음성이 아니라고 판단하면 무음으로 취급 (에어컨/팬 소음 필터링)
-                        is_speech = self.vad_detector.is_speech_present(data, self.samplerate)
+                        # 진폭은 임계값을 넘었지만 VAD 가 음성이 아니라고 판단하면 무음으로 취급 (에어컨/팬 소음 필터링).
+                        # feed 는 블록 사이로 상태를 이어 가는 스트리밍 판정입니다 — 블록(85ms)마다
+                        # 상태를 지우고 '청크 5개' 를 요구하던 예전 방식은 말소리도 전부 무음으로 봤습니다.
+                        is_speech = self.vad_detector.feed(data, self.samplerate)
                         is_silent = not is_speech
 
                     if is_silent:
@@ -225,7 +228,8 @@ class AudioTrack(threading.Thread):
 
                     if self.tap is not None:
                         try:
-                            self.tap.put_nowait(clipped.copy())
+                            # 트랙 이름을 붙여 보냅니다 — 'both' 면 두 트랙이 한 큐를 씁니다.
+                            self.tap.put_nowait((self.track_name, clipped.copy()))
                         except queue.Full:
                             pass  # 실시간 전사가 밀리면 버립니다. 녹음이 우선입니다.
 
@@ -380,7 +384,11 @@ class AudioRecorder:
                 silence_peak=self.silence_peak,
                 device_label=_source_name(source, device_name),
                 tap=tap,
-                vad_detector=self.vad_detector,
+                # VAD 는 마이크 쪽에만, 그리고 트랙마다 상태를 따로(fork). 시스템 소리(루프백)는 음악·영상
+                # 소리도 '장치가 살아 있다' 는 뜻이라 말소리가 아니어도 무음이 아닙니다.
+                vad_detector=(self.vad_detector.fork()
+                              if name in GAIN_TRACKS and hasattr(self.vad_detector, "fork")
+                              else None),
                 prefer_dshow=(name == "mic" and self.backend == "dshow"),
             )
             if name == "mic":
