@@ -91,6 +91,12 @@ class SessionResult:
                 f"총 {mins:.1f}분, 폴더 {self.directory}")
 
 
+def _dsp_or_raw(track) -> Path:
+    """합칠 마이크 소리: 프로그램이 처리한 것(micdsp)이 있으면 그것, 없으면 원본 WAV."""
+    dsp = getattr(track, "dsp_path", None)
+    return Path(dsp) if dsp and Path(dsp).exists() else track.path
+
+
 def _join_vault_threads(threads, wait_s: float = 300.0) -> None:
     """프로세스가 끝날 때(녹화는 이미 멈춤): 암호 컨테이너 만들기·해제 뒷정리를 잠시 기다림."""
     deadline = time.time() + wait_s
@@ -142,6 +148,11 @@ class RecordingSession:
         # 세그먼트마다 다시 시험해 그때마다 1.5초씩 소리가 빕니다.
         self._mic_source: object = _UNSET
         self._mic_fallback_count = 0
+        # 마이크 소리 처리: "program"(기본) = 장치 처리를 끄고(RAW) 프로그램이 모든 장치에 똑같이
+        # (micdsp.py), "device" = 예전처럼 장치(제조사 APO) 처리를 그대로 녹음.
+        from . import micdsp, wasapi_mode
+        self.mic_dsp = micdsp.from_config(cfg)
+        wasapi_mode.set_raw(self.mic_dsp is not None)
         self.use_vad = bool(cfg.get("recording.audio.use_vad", False))
         self._vad_detector = None
         if self.use_vad:
@@ -957,6 +968,7 @@ class RecordingSession:
                 backend=str(cfg.get("recording.audio.backend", "soundcard")),
                 stereo_mix_enabled=bool(cfg.get("recording.audio.stereo_mix_enabled", True)),
                 stereo_mix_device=str(cfg.get("recording.audio.stereo_mix_device", "")),
+                mic_dsp=self.mic_dsp,
             )
             audio_rec.start(stem)
         # 녹화 일지: 컴퓨터가 녹화 중에 꺼지면 다음 시작 때 이것으로 조각을 합쳐 올립니다.
@@ -1070,8 +1082,10 @@ class RecordingSession:
             log.debug("비상 공간 확인 생략: %s", exc)
 
         # --- 합치기: 모니터마다 독립 파일 ---
+        # 마이크는 프로그램이 처리한 소리(micdsp)가 있으면 그것으로 합칩니다. 전사는 원본 WAV 를 씁니다.
         mux_inputs = [
-            MuxInput(t.path, t.name, t.started_at or audio_started)
+            MuxInput(_dsp_or_raw(t),
+                     t.name, t.started_at or audio_started)
             for t in audio_results if t.path.exists() and not t.error
         ]
         wav_copies = {t.name: t.path for t in audio_results if t.path.exists()}
@@ -1105,6 +1119,15 @@ class RecordingSession:
                 log.error("합치기 실패%s: %s", f" (모니터{sfx})" if multi else "", exc)
                 result.warnings.append(f"세그먼트 {index} 합치기 실패{sfx}: {exc}")
                 mux_failed.append((video_path, sfx, final, video_started, str(exc)))
+
+        # 처리본(micdsp)은 합치기에만 씁니다 — 다 합쳤으면(실패했어도: 그땐 원본 WAV 가 기록) 지웁니다.
+        for t in audio_results:
+            dsp = getattr(t, "dsp_path", None)
+            if dsp:
+                try:
+                    Path(dsp).unlink(missing_ok=True)
+                except OSError as exc:
+                    log.debug("처리본 삭제 실패(무시): %s", exc)
 
         # WAV 삭제 (전사 불필요) or 이동. 소리만 녹음했으면 그 WAV 가 유일한 기록이라
         # 전사 설정과 상관없이 남깁니다(파일을 만든 뒤 지울지는 pending 에 적어 둠).
