@@ -27,6 +27,8 @@ from .autogain import GAIN_TRACKS
 
 log = get_logger("recorder.audio")
 
+HOP_SEC = 512 / 48000           # micdsp 블록 길이(로그용 근사)
+
 # 한 번에 읽어올 프레임 수. 작을수록 지연이 짧고 CPU 를 더 씁니다.
 BLOCK_FRAMES = 4096
 
@@ -67,6 +69,8 @@ class TrackResult:
     # 녹음 중 방법을 바꾼 기록(soundcard → ffmpeg → SoX …)과 끊긴 동안 채운 무음(초)
     events: list = field(default_factory=list)
     filled_sec: float = 0.0
+    # 프로그램이 처리한 마이크 소리(micdsp.py). 없거나 처리 중 실패했으면 None — 합칠 때 원본을 씁니다.
+    dsp_path: Path | None = None
 
     @property
     def seconds(self) -> float:
@@ -94,6 +98,8 @@ class AudioTrack(threading.Thread):
         tap: queue.Queue | None = None,
         vad_detector=None,
         prefer_dshow: bool = False,
+        dsp=None,
+        ref_out=None,
     ) -> None:
         super().__init__(name=f"audio-{name}", daemon=True)
         # 주의: 이 필드 이름을 `_stop` 으로 바꾸지 마세요.
@@ -120,11 +126,78 @@ class AudioTrack(threading.Thread):
         self.vad_detector = vad_detector
         # recording.audio.backend = "dshow": 녹음 장치를 처음부터 ffmpeg DirectShow 로
         self.prefer_dshow = bool(prefer_dshow)
+        # 마이크 소리 처리(micdsp.MicDSP) — 원본 WAV 옆에 처리본(<이름>.dsp.wav)을 함께 씁니다.
+        self.dsp = dsp
+        # 시스템 소리를 에코 제거 기준으로 넘기는 통로(micdsp.RefBuffer) — 시스템 트랙만
+        self.ref_out = ref_out
         self._stop_event = threading.Event()
         self.result = TrackResult(name=name, path=self.out_path, samplerate=self.samplerate)
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    # -- 마이크 소리 처리본(micdsp) ---------------------------------------
+    # 처리는 '덤' 입니다. 무엇이 실패하든 원본 녹음은 계속하고, 처리본만 버립니다(합칠 때 원본을 씀).
+    @property
+    def dsp_out_path(self) -> Path:
+        return self.out_path.with_suffix(".dsp.wav")
+
+    def _open_dsp_wav(self):
+        if self.dsp is None:
+            return None
+        try:
+            self.dsp.t0 = self.result.started_at
+            w = wave.open(str(self.dsp_out_path), "wb")  # noqa: SIM115 — finally 에서 닫음
+            w.setnchannels(self.channels)
+            w.setsampwidth(2)
+            w.setframerate(self.samplerate)
+            return w
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[%s] 소리 처리본을 만들지 못해 원본만 녹음합니다: %s", self.track_name, exc)
+            self.dsp = None
+            return None
+
+    def _dsp_write(self, w, block):
+        import numpy as np
+
+        try:
+            y = self.dsp.process(block)
+            if len(y):
+                pcm = (np.clip(y, -1.0, 1.0) * 32767.0).astype("<i2")
+                w.writeframes(np.repeat(pcm[:, None], self.channels, axis=1).tobytes())
+            return w
+        except Exception as exc:  # noqa: BLE001 — 처리 실패로 녹음을 끊지 않음
+            log.warning("[%s] 소리 처리 중 오류 — 이 세그먼트는 원본만 씁니다: %s", self.track_name, exc)
+            self._discard_dsp(w)
+            return None
+
+    def _discard_dsp(self, w) -> None:
+        self.dsp = None
+        try:
+            w.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self.dsp_out_path.unlink(missing_ok=True)
+
+    def _close_dsp_wav(self, w) -> None:
+        if w is None or self.dsp is None:
+            return
+        import numpy as np
+
+        try:
+            y = self.dsp.flush()
+            if len(y):
+                pcm = (np.clip(y, -1.0, 1.0) * 32767.0).astype("<i2")
+                w.writeframes(np.repeat(pcm[:, None], self.channels, axis=1).tobytes())
+            w.close()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[%s] 소리 처리본 마무리 실패 — 원본을 씁니다: %s", self.track_name, exc)
+            self._discard_dsp(w)
+            return
+        self.result.dsp_path = self.dsp_out_path
+        st = getattr(self.dsp, "stats", {})
+        log.info("[%s] 소리 처리본: %s (에코 기준 소리가 있던 구간 %.0f초)", self.track_name,
+                 self.dsp_out_path.name, st.get("echo_frames", 0) * HOP_SEC)
 
     def run(self) -> None:  # noqa: C901 - 스트리밍 루프라 분기가 많습니다
         import numpy as np
@@ -132,6 +205,7 @@ class AudioTrack(threading.Thread):
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
         silent_for = 0.0
         warned = False
+        dsp_wav = None
 
         try:
             # 녹음이 끝날 때까지 열어 두는 핸들입니다(finally 에서 닫습니다).
@@ -181,6 +255,7 @@ class AudioTrack(threading.Thread):
                 self.result.started_at = time.time()
                 log.info("[%s] 녹음 시작: %s -> %s",
                          self.track_name, self.device_label, self.out_path.name)
+                dsp_wav = self._open_dsp_wav()
 
                 while not self._stop_event.is_set():
                     data = rec.record(numframes=BLOCK_FRAMES)
@@ -221,6 +296,11 @@ class AudioTrack(threading.Thread):
                     pcm = (clipped * 32767.0).astype("<i2")
                     wav.writeframes(pcm.tobytes())
                     self.result.frames += len(data)
+                    if self.ref_out is not None:
+                        self.ref_out.push(clipped, t_end=self.result.started_at
+                                          + self.result.frames / self.samplerate)
+                    if dsp_wav is not None:
+                        dsp_wav = self._dsp_write(dsp_wav, clipped)
                     # 주기적 fsync: 세그먼트 중단 시 손실을 ~30초로 제한
                     if time.time() >= next_fsync_at:
                         _flush_wav()
@@ -252,6 +332,7 @@ class AudioTrack(threading.Thread):
                 wav.close()
             except Exception:
                 pass
+            self._close_dsp_wav(dsp_wav)
             # 전원손실에도 완성된 조각이 디스크에 남게 강제 플러시(핫루프가 아니라 조각 닫을 때
             # 1회). r+b 로 열어 쓰기권한 핸들을 얻어야 Windows FlushFileBuffers 가 실제로 동작한다
             # (내용은 바꾸지 않음). journal/state 는 이미 _atomic_write 로 fsync 됨.
@@ -338,11 +419,18 @@ class AudioRecorder:
     # mux 가 마이크 트랙에 겹쳐 섞습니다. 장치가 없으면 이 트랙만 없음(devices.find_mix_source).
     stereo_mix_enabled: bool = True
     stereo_mix_device: str = ""
+    # 마이크 소리 처리(micdsp.MicDSP 의 인자: highpass_hz·aec·ns_db). None 이면 처리하지 않음.
+    # 시스템 트랙이 있으면 그 소리를 에코 제거 기준으로 씁니다.
+    mic_dsp: dict | None = None
 
     tracks: list[AudioTrack] = field(default_factory=list)
 
     def start(self, stem: str) -> None:
         self.tracks = []
+        ref = None
+        if self.mic_dsp is not None and self.mic_enabled and self.system_enabled                 and self.mic_dsp.get("aec", True):
+            from .micdsp import RefBuffer
+            ref = RefBuffer(self.samplerate)
         specs = []
         if self.system_enabled:
             # 설정한 시스템 장치가 사라져도(이름 변경·교체) 침묵으로 잃지 말고 기본 루프백으로 폴백.
@@ -389,6 +477,8 @@ class AudioRecorder:
                 vad_detector=(self.vad_detector.fork()
                               if name in GAIN_TRACKS and hasattr(self.vad_detector, "fork")
                               else None),
+                dsp=self._make_dsp(ref) if name == "mic" else None,
+                ref_out=ref if name == "system" else None,
                 prefer_dshow=(name == "mic" and self.backend == "dshow"),
             )
             if name == "mic":
@@ -398,6 +488,16 @@ class AudioRecorder:
 
         if not self.tracks:
             log.error("오디오 트랙을 하나도 시작하지 못했습니다. 영상만 녹화됩니다.")
+
+    def _make_dsp(self, ref):
+        if self.mic_dsp is None:
+            return None
+        try:
+            from .micdsp import MicDSP
+            return MicDSP(self.samplerate, ref=ref, **self.mic_dsp)
+        except Exception as exc:  # noqa: BLE001 — 처리 없이 원본만
+            log.warning("[mic] 소리 처리를 준비하지 못해 원본만 녹음합니다: %s", exc)
+            return None
 
     def stop(self, timeout: float = 10.0) -> list[TrackResult]:
         for track in self.tracks:
