@@ -154,6 +154,11 @@ DEFAULTS: dict[str, Any] = {
             "mic_gain_db": 0.0,
             "stereo_mix_enabled": True,
             "stereo_mix_device": "",
+            # 마이크 소리 처리(recorder/micdsp.py): "program" = 장치 처리 끄고(RAW) 프로그램이 똑같이
+            "mic_processing": "program",
+            "mic_dsp_highpass_hz": 90,
+            "mic_dsp_aec": True,
+            "mic_dsp_ns_db": 20,
             "mic_auto_gain": True,
             "mic_auto_gain_max_db": 40.0,
             "track_layout": "separate",
