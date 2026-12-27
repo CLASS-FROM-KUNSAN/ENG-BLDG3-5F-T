@@ -1886,7 +1886,7 @@ def _admin_sweep(cfg, layout) -> None:
 
 
 def cmd_admin_totp(args) -> int:
-    """관리 서버 인증 앱 등록 · 보안 질문 · 경보 해제(서버 PC 에서만)."""
+    """관리 서버 인증 앱 등록 · 보안 질문(서버 PC 에서만)."""
     import time
 
     from .admin_server import alarm, control, enroll, local, recovery
@@ -3356,7 +3356,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
     p.set_defaults(func=cmd_admin_server, lenient_config=True)   # 설정이 틀려도 관리 서버는 뜸
 
-    p = sub.add_parser("admin-totp", help="관리 서버 인증 앱(TOTP) 등록 · 경보 해제")
+    p = sub.add_parser("admin-totp", help="관리 서버 인증 앱(TOTP) 등록(경보는 scripts\\admin_unlock.bat)")
     p.add_argument("--offer", action="store_true", help="setup·doctor 용: 등록할지 먼저 물음")
     p.add_argument("--reset", action="store_true", help="폰을 바꿀 때: 지금 코드를 넣고 새로 등록(잃어버렸으면 admin-totp-reset)")
     p.set_defaults(func=cmd_admin_totp, lenient_config=True)

@@ -100,6 +100,7 @@
 | 잠금 | 정상 웹이 만들 수 없는 요청, 웹 파일 변조, 긴급 잠금, remote-ops `admin.lockdown` | 안 됨 | **서버 PC 의 `scripts\admin_unlock.bat` 만** |
 
 - 인증 앱 전용: 경보 해제, 기기 차단·차단 해제. 작업마다 새 코드 하나, 한 번 쓴 코드는 다시 못 씀. 5번 틀리면(모두 합쳐) 5분 잠김.
+- 경보를 끄는 곳은 웹과 `admin_unlock.bat` 둘뿐이고 모두 활동 기록에 남음. `doctor.bat`·`setup.bat` 은 끄지 않고 순서만 알려 줌.
 - 긴급 잠금은 코드 없이 누를 수 있음(잠그기는 쉽게, 풀기는 어렵게).
 - 등록(서버 PC): `scripts\setup.bat`·`scripts\doctor.bat` 이 물어봄. **보안 질문 5개 이상을 먼저 정해야** 등록됨. 예전에 질문 없이
   등록했으면 doctor.bat 이 인증 앱 코드를 확인하고 질문을 정하게 함. 폰을 바꿀 때는 `python -m syncnote admin-totp --reset`(지금 코드 필요).

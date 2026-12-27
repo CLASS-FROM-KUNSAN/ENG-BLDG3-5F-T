@@ -28,8 +28,8 @@ def _alarm_of(state: Path, mine: bool, **kw) -> Alarm:
     return Alarm(path_of(state), **kw) if mine else StreamAlarm(state, **kw)
 
 
-def alarm_steps(state: Path, alarm: Alarm, *, mine: bool = True, menu: bool = False, used: bool = False) -> list[str]:
-    """경보가 울리는 중이면 이유와 끄는 순서. 아니면 빈 목록. menu: admin_unlock.bat 안에서 봄 · used: 방금 코드를 하나 썼음."""
+def alarm_steps(state: Path | None, alarm: Alarm, *, mine: bool = True, menu: bool = False, used: bool = False) -> list[str]:
+    """경보가 울리는 중이면 이유와 끄는 순서. 아니면 빈 목록. state 가 None 이면 잠금은 안 봄. menu: admin_unlock.bat 안에서 봄 · used: 방금 코드를 하나 썼음."""
     from .manage import ITEMS                                # manage 가 이 파일을 불러와 여기서 늦게
 
     a, name = alarm.public(), "관리 서버" if mine else "중계"

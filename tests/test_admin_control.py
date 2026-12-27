@@ -264,6 +264,27 @@ def test_enrolment_saves_only_after_the_app_shows_the_right_code(tmp_path, monke
     assert saved2 == []
 
 
+def test_registering_never_turns_the_alarm_off(tmp_path, monkeypatch):
+    """doctor.bat 에서 끄면 접속과 기록을 보지 않고 지나가고 활동 기록에도 안 남음 — 순서만 알려 줌."""
+    monkeypatch.setattr(enroll.recovery, "challenge", lambda *a, **k: True)
+    for secret in (RFC, ""):
+        w, says, asked = World(secret=secret), [], []
+        key = [secret]
+        monkeypatch.setattr(w.alarm, "secret", lambda key=key: key[0])
+        w.alarm.ring("시험 이유")
+
+        def ask(q, w=w, says=says, asked=asked):
+            asked.append(q)
+            made = next(s for s in says if "설정 키" in s).splitlines()[-1].replace(" ", "")
+            return totp.code_at(made, int(w.t // 30))
+        rc = enroll.run(w.alarm, control.Control(None), Kept(), _tries(w, tmp_path), ask=ask, say=says.append,
+                        save=lambda s, key=key: key.__setitem__(0, s), interactive=True)
+        text = "\n".join(says)
+        assert w.alarm.on and "시험 이유" in text and "admin_unlock.bat" in text and "끄는 순서" in text
+        assert (rc, len(asked)) == ((1, 0) if secret else (0, 1))                       # 등록돼 있으면 코드도 묻지 않음
+        assert ("방금 쓴 코드는 안 됩니다" in text) is (not secret)
+
+
 def test_offer_never_waits_for_input_without_a_person(tmp_path):
     def ask(q):
         raise AssertionError(q)
