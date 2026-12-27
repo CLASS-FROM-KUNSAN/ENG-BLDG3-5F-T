@@ -1027,3 +1027,14 @@ def test_the_web_login_opens_the_chosen_browser(tmp_path):
             r._argv("login", {"browser": bad}, ctx)
     html = (Path(apps.__file__).parent / "static" / "alfred.html").read_text(encoding="utf-8")
     assert tuple(re.findall(r'name="browser" value="(\w+)"', html)) == ag.BROWSER_ITEMS == viewer.BROWSER_CHOICES
+
+
+def test_the_own_browser_can_be_deleted_from_the_web(web):
+    import json as _json
+    c, d = enter(web), web.x["session"].parent
+    assert c.req("GET", "/api/alfred").json["own"] == []
+    (d / "alfred_browser" / "chrome").mkdir(parents=True)
+    assert c.req("GET", "/api/alfred").json["own"] == ["Chrome"]
+    assert run(c, "forget").status == 202 and web.x["calls"][-1][-2:] == ["login", "--forget"]      # 승인 코드 없이
+    settle(c)
+    assert "전용 브라우저 삭제" in _json.dumps(c.req("GET", "/api/overview").json, ensure_ascii=False)   # 활동 기록에 남음

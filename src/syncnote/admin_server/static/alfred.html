@@ -41,7 +41,7 @@
     <li class="step" id="s3" data-state="todo">
       <h2><button type="button" class="step-head" aria-expanded="false" aria-controls="b3"><span class="badge" aria-hidden="true">3</span><span class="step-name">시크릿 업로드<span class="tag" data-tone="warn">승인 필요</span></span><span class="step-sum"></span></button></h2>
       <div class="step-body acts" id="b3" hidden>
-        <div class="stack"><p class="sub">점검을 통과한 세션을 GitHub에 올립니다. 값은 화면에 나오지 않습니다.</p>
+        <div class="stack"><p class="sub">점검을 통과한 세션을 GitHub에 올립니다. 값은 화면에 나오지 않습니다. 올린 뒤 서버 PC의 Alfred 전용 브라우저를 자동으로 지웁니다.</p>
           <p class="sub" id="why3" hidden></p></div>
         <button type="button" class="btn" data-act="secret" aria-describedby="why3">시크릿 업로드</button>
       </div></li>
@@ -57,6 +57,10 @@
   <section class="stack">
     <div class="section-head"><h2>실행 로그</h2><button type="button" class="btn btn-danger" id="stop" disabled>중지</button><button type="button" class="btn" id="copylog">복사</button></div>
     <div class="log" id="log" tabindex="0" role="log" aria-label="실행 로그"></div>
+  </section>
+  <section class="stack">
+    <div class="section-head"><h2>Alfred 전용 브라우저</h2><button type="button" class="btn btn-danger" id="forget" aria-describedby="own" disabled>삭제</button></div>
+    <p class="sub" id="own">상태를 읽는 중…</p>
   </section>
   <section class="stack">
     <div class="section-head"><h2>도구</h2></div>

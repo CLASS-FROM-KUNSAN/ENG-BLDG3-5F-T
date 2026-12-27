@@ -1,7 +1,7 @@
 /* GET /api/alfred?since=N[&poll] · POST /api/alfred/run {action,opts} · POST /api/alfred/stop */
 "use strict";
 let S=null,seq=0,timer=0,lost=false,turn=0;
-const WHAT={login:"서버 PC에서 로그인 창을 열고 세션을 새로 저장합니다.",secret:"카메라 세션을 GitHub 시크릿으로 보냅니다.",
+const WHAT={login:"서버 PC에서 로그인 창을 열고 세션을 새로 저장합니다.",secret:"카메라 세션을 GitHub 시크릿으로 보내고, 서버 PC의 Alfred 전용 브라우저를 지웁니다.",
   cloud:"클라우드에서 녹화하고 결과를 릴리스에 올립니다.",upload:"쌓인 녹화 조각을 릴리스에 올립니다."};
 const btn=a=>$(`[data-act=${a}]`);
 const WORD={todo:"대기",next:"다음 할 일",running:"실행 중",done:"완료",failed:"실패"},MARK={running:"…",done:"✓",failed:"!"};
@@ -41,7 +41,16 @@ function draw(){
   up.className="btn"+(dry?"":" btn-warn");if(!dry)btn("cloud").className="btn btn-warn";
   $("#cloud-tag").hidden=dry;$("#cloud-desc").textContent=dry?"녹화만 해 보고 업로드하지 않습니다.":"녹화한 뒤 릴리스에 올립니다.";
   $("#stop").disabled=!run;
+  $("#forget").disabled=run||!s.own.length;
+  $("#own").textContent=s.own.length?`서버 PC에 남아 있습니다(${s.own.join(", ")}). 그 안에 Google 로그인이 있습니다. 시크릿으로 올리면 자동으로 지워집니다.`:"없습니다. 평소 브라우저에서 로그인을 가져오지 못했을 때만 만들어집니다.";
 }
+/* 되돌릴 수 없는 일을 하기 전에 한 번 더 물음 */
+function sure(title,text,label,go){
+  const d=el("dialog"),f=el("div","dialog-body"),h=el("h2","",title),a=el("div","dialog-acts"),no=el("button","btn","취소"),yes=el("button","btn btn-danger",label);
+  h.id="sure-h";d.setAttribute("aria-labelledby",h.id);no.type=yes.type="button";a.append(no,yes);f.append(h,el("p","sub",text),a);d.append(f);document.body.append(d);
+  no.addEventListener("click",()=>d.close());yes.addEventListener("click",()=>{d.close();go()});d.addEventListener("close",()=>d.remove());d.showModal();no.focus();
+}
+$("#forget").addEventListener("click",()=>sure("Alfred 전용 브라우저 삭제","서버 PC에 있는 전용 브라우저를 그 안의 로그인과 함께 지웁니다. 되돌릴 수 없습니다. 저장된 세션과 GitHub 시크릿은 그대로입니다. 다음 로그인 때는 그 PC 앞에서 직접 로그인해야 합니다.","삭제",()=>run("forget")));
 document.querySelectorAll(".step-head").forEach((h,i)=>h.addEventListener("click",()=>{if(!S)return;const n=i+1;if(!open.delete(n))open.add(n);draw()}));
 setInterval(()=>{if(S&&S.running)draw()},1000);
 async function load(poll){

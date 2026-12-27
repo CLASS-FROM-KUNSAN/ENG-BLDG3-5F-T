@@ -239,11 +239,14 @@ def cmd_view(args) -> int:
 
 def cmd_session_secret(args) -> int:
     """저장된 세션을 base64 로 GitHub 시크릿에 올림(값은 stdin — argv/로그에 안 남음)."""
-    from . import viewer
+    from . import login, viewer
     cfg, layout, ac = _load(args)
     repo = args.repo or (f"{ac.owner}/{ac.repo}" if ac.owner and ac.repo else "")
-    viewer.session_to_secret(state_path=_session_path(args, layout), name=args.name,
-                             repo=repo, do_set=args.set)
+    state = _session_path(args, layout)
+    viewer.session_to_secret(state_path=state, name=args.name, repo=repo, do_set=args.set)      # 실패하면 여기서 예외
+    if args.set and not args.keep_browser and login.leftovers(state):
+        ok, text = login.clear(state)                 # 올린 뒤에는 이 PC 에 로그인을 남겨 둘 까닭이 없음
+        print(f"[alfred] {'[OK]' if ok else '[!] 시크릿은 올렸지만 전용 폴더가 남았습니다.'} {text}", flush=True)
     return 0
 
 
@@ -354,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("session-secret", help="저장된 세션을 GitHub 시크릿으로 올림")
     sp.set_defaults(func=cmd_session_secret)
+    sp.add_argument("--keep-browser", action="store_true", help="올린 뒤에도 Alfred 전용 브라우저 폴더를 지우지 않음")
     sp.add_argument("--state", default="")
     sp.add_argument("--name", default="ALFRED_SESSION_B64")
     sp.add_argument("--repo", default="", help="owner/repo (비우면 alfred/github 설정에서)")

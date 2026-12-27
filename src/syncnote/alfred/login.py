@@ -8,7 +8,8 @@
 (Google 은 자동화된 창의 로그인을 막음). 사람이 창을 닫은 뒤에만 Playwright 로 열어 Alfred 것만 꺼냅니다.
 
 - 확인된 세션만 저장합니다. 실패하면 **예전 세션 파일은 그대로** 두고 0 이 아닌 코드로 끝납니다.
-- 전용 폴더에는 Google 로그인이 남습니다. 데이터 폴더 안이라 홈 백업(backup.home)에 들어가지 않습니다. 지우기: login --forget
+- 전용 폴더에는 Google 로그인이 남습니다. 데이터 폴더 안이라 홈 백업(backup.home)에 들어가지 않습니다.
+  시크릿으로 올리면 자동으로 지우고(session-secret --set), 관리 창·관리 화면의 버튼이나 login --forget 으로도 지웁니다.
 """
 
 from __future__ import annotations
@@ -203,15 +204,50 @@ def save(state_path: Path, state: dict) -> None:
     tmp.replace(state_path)
 
 
+def leftovers(state_path: Path) -> list[Path]:
+    """이 PC 에 남은, 로그인이 든 브라우저 폴더: 전용 폴더, 지우다 만 것, 중지돼 남은 프로필 사본, 예전 판의 폴더."""
+    d = Path(state_path).parent
+    return sorted(p for pat in (OWN, OWN + ".deleting*", "alfred_chrome_copy", "alfred_chrome_profile") for p in d.glob(pat))
+
+
+def owned(state_path: Path) -> list[str]:
+    """화면에 보일 이름. 없으면 빈 목록."""
+    out = []
+    for p in leftovers(state_path):
+        kids = [b for b in viewer.BROWSERS if (p / b).is_dir()] if p.name == OWN else []
+        out += [viewer.BROWSERS[b]["name"] for b in kids] or ["남은 사본"]
+    return list(dict.fromkeys(out))
+
+
+def clear(state_path: Path, *, sleep: Callable[[float], None] = time.sleep) -> tuple[bool, str]:
+    """전용 폴더와 남은 사본을 지움 → (다 지웠나, 한 줄). 세션 파일은 건드리지 않음."""
+    found = leftovers(state_path)
+    if not found:
+        return True, "지울 Alfred 전용 브라우저 폴더가 없습니다."
+    if any(in_use(p) for f in found for p in (f, *f.glob("*")) if p.is_dir()):
+        return False, "Alfred 전용 창이 열려 있어 지우지 않았습니다. 창을 닫은 뒤 다시 하세요."
+    for p in found:
+        try:                                              # 이름부터 바꿈: 반만 지워진 폴더를 다음 로그인이 쓰지 않게
+            gone = p if ".deleting" in p.name else p.rename(p.with_name(f"{OWN}.deleting-{time.time_ns()}"))
+        except OSError as exc:
+            return False, f"다른 프로그램이 쓰고 있어 지우지 못했습니다({exc.strerror or exc}). 잠시 뒤 다시 하세요."
+        for _ in range(6):                                # 닫은 직후에는 백신·브라우저가 파일을 잠깐 쥐고 있음
+            shutil.rmtree(gone, ignore_errors=True)
+            if not gone.exists():
+                break
+            sleep(0.5)
+    left = leftovers(state_path)
+    if left:
+        return False, "일부 파일이 남았습니다. 잠시 뒤 다시 지우세요: " + ", ".join(p.name for p in left)
+    return True, "Alfred 전용 브라우저 폴더(그 안의 로그인 포함)를 지웠습니다."
+
+
 def forget(state_path: Path) -> int:
-    base = Path(state_path).parent / OWN
-    if any(in_use(p) for p in base.glob("*")):
-        _say("[X] 전용 창이 열려 있습니다. 닫은 뒤 다시 하세요.")
-        return 1
-    shutil.rmtree(base, ignore_errors=True)
-    _say("[X] 전용 폴더를 다 지우지 못했습니다: " + str(base) if base.exists() else
-         "Alfred 전용 브라우저 폴더(로그인 포함)를 지웠습니다. 저장된 세션 파일은 그대로입니다.")
-    return int(base.exists())
+    ok, text = clear(state_path)
+    _say(("[OK] " if ok else "[X] ") + text)
+    if ok and Path(state_path).exists():
+        _say("저장된 세션 파일은 그대로입니다. 다음에 다시 로그인하면 전용 창이 새로 열립니다.")
+    return 0 if ok else 1
 
 
 def run(want: Want, state_path: Path, *, wait: float | None = None, profile: str = "Default", copy: bool = False,

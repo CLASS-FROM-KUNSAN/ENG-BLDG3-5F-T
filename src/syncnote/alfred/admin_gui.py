@@ -67,6 +67,8 @@ def alfred_argv(action: str, *, config: str | None = None, state: str | None = N
             argv += ["--browser", browser]
         if wait:
             argv += ["--wait", str(wait)]
+    elif action == "forget":
+        argv += ["login", "--forget"]
     elif action == "verify-session":
         argv += ["verify-session"]
         if state:
@@ -138,7 +140,7 @@ PREFERRED_SIZE_WH = (920, 820)      # 원하는 크기 — 실제로는 작업 �
 
 # admin_window.ui 에서 찾는 위젯. 이름을 바꾸면 창이 동작하지 않습니다(테스트가 확인).
 ACTION_BUTTONS = ("login_btn", "verify_btn", "secret_btn", "cloud_btn",
-                  "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn")
+                  "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn", "forget_btn")
 # 브라우저 선택 칸의 항목 순서(admin_window.ui 의 browser_box 와 같아야 함) → --browser 값
 BROWSER_ITEMS = ("auto", "chrome", "edge")
 
@@ -160,11 +162,11 @@ def next_step(done: set[int]) -> int | None:
     return next((n for n in STEPS if n not in done), None)
 
 
-def button_enabled(name: str, *, running: bool, session: bool, verified: bool) -> bool:
+def button_enabled(name: str, *, running: bool, session: bool, verified: bool, own: bool = True) -> bool:
     """버튼을 켤지(순수 함수 — Qt 없이 테스트)."""
     if running:
         return False
-    if name in NEEDS_SESSION and not session:
+    if name in NEEDS_SESSION and not session or name == "forget_btn" and not own:
         return False
     return not (name in NEEDS_VERIFIED and not verified)
 
@@ -201,6 +203,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
     from .. import qt_theme
     from ..qt_screen import ScreenKeeper
+    from . import login
 
     PREFERRED_SIZE = QSize(*PREFERRED_SIZE_WH)
     ac, session_path, repo, cfg_display, data_dir = _load_config(config_path)
@@ -298,7 +301,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 ("secret_btn", self.on_secret), ("cloud_btn", self.on_cloud),
                 ("doctor_btn", self.on_doctor), ("view_btn", self.on_view),
                 ("upload_btn", self.on_upload), ("settings_btn", self.on_settings),
-                ("folder_btn", self.on_folder),
+                ("folder_btn", self.on_folder), ("forget_btn", self.on_forget),
             ):
                 b: QPushButton = f(QPushButton, name)
                 b.clicked.connect(slot)
@@ -389,8 +392,12 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 set_prop(self.cards[n], "state", state)
                 self.badges[n].setText(mark)
 
+            own = login.owned(session_path)
             for name, b in self.actions_.items():
-                b.setEnabled(button_enabled(name, running=running, session=exists, verified=verified))
+                b.setEnabled(button_enabled(name, running=running, session=exists, verified=verified, own=bool(own)))
+            self.actions_["forget_btn"].setToolTip(
+                f"이 PC 에 남은 Alfred 전용 브라우저({', '.join(own)})를 그 안의 로그인과 함께 지웁니다." if own
+                else "지울 전용 브라우저가 없습니다. 시크릿으로 올리면 자동으로 지워집니다.")
             secret = self.actions_["secret_btn"]
             secret.setToolTip("gh 로 세션 시크릿을 설정합니다(외부 전송 — 확인 후 실행)." if verified
                               else "2단계 세션 점검을 통과해야 올릴 수 있습니다(신원 게이트).")
@@ -489,7 +496,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 self.append("[관리] 레포가 설정되지 않았습니다(alfred.owner/repo 또는 github).")
                 return
             if not self._confirm(f"세션을 GitHub 시크릿(ALFRED_SESSION_B64)으로 올립니다.\n"
-                                 f"레포: {repo}\n계속할까요?"):
+                                 f"레포: {repo}\n올린 뒤 이 PC 의 Alfred 전용 브라우저 폴더를 지웁니다.\n계속할까요?"):
                 return
             self._start(self._av("session-secret", repo=repo), "시크릿 업로드", step=3)
 
@@ -509,6 +516,11 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
         def on_settings(self) -> None:
             self._start(timetable_edit_argv(), "설정 편집기 열기")
+
+        def on_forget(self) -> None:
+            if self._confirm("Alfred 전용 브라우저 폴더를 그 안의 로그인과 함께 지웁니다. 되돌릴 수 없습니다.\n"
+                             "저장된 세션과 GitHub 시크릿은 그대로입니다. 다음 로그인 때는 직접 로그인해야 합니다.\n지울까요?"):
+                self._start(self._av("forget"), "전용 브라우저 삭제")
 
         def on_folder(self) -> None:
             folder = session_path.parent

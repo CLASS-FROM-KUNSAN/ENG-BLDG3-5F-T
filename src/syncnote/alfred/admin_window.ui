@@ -1437,6 +1437,25 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
       </widget>
      </item>
      <item>
+      <widget class="QPushButton" name="forget_btn">
+       <property name="text">
+        <string>전용 브라우저 삭제</string>
+       </property>
+       <property name="toolTip">
+        <string>이 PC 에 남은 Alfred 전용 브라우저를 지웁니다.</string>
+       </property>
+       <property name="cursor">
+        <cursorShape>PointingHandCursor</cursorShape>
+       </property>
+       <property name="minimumSize">
+        <size>
+         <width>0</width>
+         <height>30</height>
+        </size>
+       </property>
+      </widget>
+     </item>
+     <item>
       <spacer name="spacer8">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>
@@ -1595,6 +1614,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
   <tabstop>upload_btn</tabstop>
   <tabstop>settings_btn</tabstop>
   <tabstop>folder_btn</tabstop>
+  <tabstop>forget_btn</tabstop>
   <tabstop>stop_btn</tabstop>
   <tabstop>clear_btn</tabstop>
   <tabstop>copy_btn</tabstop>

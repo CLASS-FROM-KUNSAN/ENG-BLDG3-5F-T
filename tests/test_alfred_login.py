@@ -234,3 +234,57 @@ def test_with_a_real_browser_the_session_survives_closing_the_window(tmp_path, m
     # 평소 브라우저에서 복사해 가져오기(이 폴더를 평소 폴더로 삼아)
     monkeypatch.setattr(V, "user_data_dir", lambda b="chrome": tmp_path / L.OWN / "chrome")
     assert L.run(want, state, source="usual", copy=True, wait=5) == 0
+
+
+# -- 전용 폴더 지우기 ------------------------------------------------------------------
+@pytest.fixture
+def left(tmp_path):
+    state = tmp_path / "alfred_session.json"
+    state.write_text("{}", encoding="utf-8")
+    for p in (f"{L.OWN}/edge/Default/Cookies", "alfred_chrome_copy/Default/Cookies", "alfred_chrome_profile/x", "other/keep"):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_bytes(b"x")
+    return state
+
+
+def test_clearing_takes_every_browser_folder_and_nothing_else(left):
+    assert L.owned(left) == ["Edge", "남은 사본"]
+    assert L.clear(left)[0] and L.owned(left) == []
+    assert sorted(p.name for p in left.parent.iterdir()) == ["alfred_session.json", "other"]
+    assert L.clear(left)[0] and L.forget(left) == 0                      # 없어도 실패가 아님
+
+
+def test_an_open_window_or_a_stuck_file_is_reported_not_hidden(left, monkeypatch):
+    monkeypatch.setattr(L, "in_use", lambda p: p.name == "edge")
+    ok, text = L.clear(left)
+    assert not ok and "닫은 뒤" in text and "Edge" in L.owned(left)
+    monkeypatch.setattr(L, "in_use", lambda p: False)
+    real = shutil.rmtree
+    monkeypatch.setattr(L.shutil, "rmtree", lambda *a, **k: None)
+    ok, text = L.clear(left, sleep=lambda s: None)
+    assert not ok and "남았습니다" in text and not (left.parent / L.OWN).exists()      # 반만 지워진 것을 다시 쓰지 않음
+    monkeypatch.setattr(L.shutil, "rmtree", real)
+    assert L.clear(left)[0] and L.owned(left) == []                      # 다음에 마저 지움
+
+
+def test_uploading_the_secret_clears_only_after_success(left, monkeypatch, capsys):
+    import subprocess
+    from types import SimpleNamespace as NS
+
+    from syncnote.alfred import __main__ as m
+    monkeypatch.setattr(m, "_load", lambda a: ({}, NS(state=left.parent), NS(owner="o", repo="r")))
+    go = lambda *a: m.cmd_session_secret(m.build_parser().parse_args(["session-secret", *a]))  # noqa: E731
+
+    def fail(*a, **k):
+        raise subprocess.CalledProcessError(1, "gh")
+    monkeypatch.setattr(V.subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        go("--set")
+    assert L.owned(left)                                                  # 못 올렸으면 그대로
+    monkeypatch.setattr(V.subprocess, "run", lambda *a, **k: None)
+    assert go() == 0 and L.owned(left)                                    # 올리지 않고 파일로만
+    assert go("--set", "--keep-browser") == 0 and L.owned(left)
+    monkeypatch.setattr(L, "in_use", lambda p: True)
+    assert go("--set") == 0 and "시크릿은 올렸지만" in capsys.readouterr().out and L.owned(left)
+    monkeypatch.setattr(L, "in_use", lambda p: False)
+    assert go("--set") == 0 and not L.owned(left) and left.exists()

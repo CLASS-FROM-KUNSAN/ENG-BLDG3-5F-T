@@ -20,6 +20,7 @@ from datetime import date
 from pathlib import Path
 
 from ..alfred import admin_gui as ag
+from ..alfred import login
 from ..incidents import redact
 from ..logging_setup import get as get_logger
 from . import errors
@@ -30,7 +31,8 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _PROFILE = re.compile(r"[\w가-힣][\w가-힣 .-]{0,39}")
 STEP_OF = {"login": 1, "verify": 2, "secret": 3, "cloud": 4}
 TITLES = {"login": "로그인 · 세션 저장", "verify": "세션 점검", "secret": "시크릿 업로드",
-          "cloud": "클라우드 녹화 실행", "doctor": "설정 점검", "upload": "조각 업로드"}
+          "cloud": "클라우드 녹화 실행", "doctor": "설정 점검", "upload": "조각 업로드",
+          "forget": "전용 브라우저 삭제"}
 
 
 class AppError(Exception):
@@ -48,7 +50,7 @@ def needs_approval(action: str, opts: dict) -> bool:
     """승인 코드가 필요한 작업인가. 모호하면 필요하다고 봅니다."""
     if action in ("cloud", "upload"):
         return opts.get("dry_run") is not True
-    return action not in ("verify", "doctor")
+    return action not in ("verify", "doctor", "forget")      # forget 은 이 PC 의 로그인을 줄이는 쪽. 화면이 한 번 더 물음
 
 
 def _int(opts: dict, key: str, lo: int, hi: int, default: int) -> int:
@@ -124,7 +126,7 @@ class AlfredRunner:
                     "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
-                    "expect_ready": ctx.expect_ready, "seq": self._seq,
+                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "seq": self._seq,
                     "log": [t for n, t in self._lines if n > since]}
 
     def _argv(self, action: str, opts: dict, ctx: AlfredContext) -> list[str]:
@@ -142,6 +144,8 @@ class AlfredRunner:
             return ag.alfred_argv("verify-session", **base) + ["--require"]
         if action == "doctor":
             return ag.alfred_argv("doctor", **base)
+        if action == "forget":
+            return ag.alfred_argv("forget", **base)
         if action == "upload":
             return ag.alfred_argv("upload", dry_run=opts.get("dry_run") is True, **base)
         if not ctx.repo:

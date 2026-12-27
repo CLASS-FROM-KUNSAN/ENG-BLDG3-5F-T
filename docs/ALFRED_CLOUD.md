@@ -70,7 +70,9 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
    - 계정(`expect_account`)·기기(`expect_device`)를 적어 뒀으면 그것까지 같아야 저장. 실패하면 **예전 세션 파일은 그대로** 두고 코드 1.
    - 왜 전용 폴더: Chrome 136 부터 평소 폴더는 자동화로 못 열고, 다른 폴더는 암호화 열쇠가 다름
      (https://developer.chrome.com/blog/remote-debugging-port). ①은 그래서 안 될 수 있음.
-   - 전용 폴더에는 Google 로그인이 남음. 데이터 폴더 안이라 `backup.home` 에는 안 들어감. 지우기: `login --forget`.
+   - 전용 폴더에는 Google 로그인이 남음. 데이터 폴더 안이라 `backup.home` 에는 안 들어감.
+   - 지우기: 시크릿으로 올리면(`session-secret --set`) **자동**(올리기에 실패하면 그대로, 남기려면 `--keep-browser`). 직접은 관리 창·
+     관리 화면의 "전용 브라우저 삭제" 또는 `login --forget`. 세션 파일·시크릿은 그대로이고, 다음 로그인은 ②부터.
    - `--source own` 처음부터 전용 창 · `--source usual` 평소 브라우저만 · `--browser auto|chrome|edge`
      (auto: 되는 전용 폴더 → alfred.camera 쿠키 → 쓴 흔적 → Windows 기본 브라우저 → Chrome).
 2. **세션을 GitHub 시크릿으로:**
