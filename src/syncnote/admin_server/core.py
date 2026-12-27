@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import threading
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -96,6 +97,7 @@ class Reply:
     type: str
     cookie: str = ""
     location: str = ""
+    keep: bool = False      # 브라우저가 오래 갖고 있어도 됨(주소에 해시가 든 화면 파일만)
 
 
 ConnCheck = Callable[[dict, "int | None"], "str | None"]
@@ -186,7 +188,7 @@ class Core:
         if rule is None:
             return _fail("not_found")
         if rule == OPEN:
-            return _open(url.path)
+            return _open(url.path, url.query)
         call = _Call(self, ip, cookie)
         if method == "GET":
             if url.path in APPS:
@@ -323,17 +325,32 @@ def _parse(body: str, limit: int) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _open(path: str) -> Reply:
+def _static(name: str) -> bytes:
+    if name == "tokens.css":
+        return tokens_css().encode("utf-8")            # 기기의 라이트·다크 규칙을 덧붙여
+    return (STATIC / name).read_bytes()
+
+
+def _mark(name: str) -> str:
+    return hashlib.sha256(_static(name)).hexdigest()[:16]
+
+
+def _page(name: str) -> Reply:
+    """화면 한 장. 파일 주소에 내용의 해시를 붙여, 브라우저가 한 번 받은 파일을 다시 받지 않게(바뀌면 주소가 달라져 새로 받음)."""
+    text = (STATIC / name).read_bytes().decode("utf-8")
+    return Reply(200, re.sub(r'(?<=")/static/([\w.]+)(?=")', lambda m: f"{m[0]}?v={_mark(m[1])}", text).encode("utf-8"), _HTML)
+
+
+def _open(path: str, query: str = "") -> Reply:
     if path == "/healthz":
         return Reply(200, b"ok", _TEXT)
     if path == "/favicon.ico":
         return Reply(204, b"", "image/x-icon")
     if path == "/":
-        return Reply(200, (STATIC / "gate.html").read_bytes(), _HTML)
+        return _page("gate.html")
     name = path[len("/static/"):]
-    if name == "tokens.css":
-        return Reply(200, tokens_css().encode("utf-8"), _CSS)      # 기기의 라이트·다크 규칙을 덧붙여
-    return Reply(200, (STATIC / name).read_bytes(), STATIC_FILES[name])
+    body = _static(name)
+    return Reply(200, body, STATIC_FILES[name], keep=query == "v=" + hashlib.sha256(body).hexdigest()[:16])
 
 
 class _Call:
@@ -417,7 +434,7 @@ class _Call:
         new = self._new(s)
         if not d.ok or self._step(s) != "done":
             return Reply(303, b"", _TEXT, cookie=new, location=f"/?expired={self.ended}" if new and self.cookie else "/")
-        return Reply(200, (STATIC / APPS[path]).read_bytes(), _HTML, cookie=new)
+        return replace(_page(APPS[path]), cookie=new)
 
     def get(self, path: str, query: dict) -> Reply:
         s, d, no = self._enter(touch="poll" not in query)

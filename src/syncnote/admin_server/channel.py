@@ -95,7 +95,7 @@ class Channel:
                     body = json.dumps(e, ensure_ascii=False).encode("utf-8") if api else web.error_page(status, e)
                 else:
                     r = self._handle(req, self.peer_pid(peer))
-                    head = {"status": r.status, "type": r.type, "cookie": r.cookie, "location": r.location}
+                    head = {"status": r.status, "type": r.type, "cookie": r.cookie, "location": r.location, "keep": r.keep}
                     body = r.body
                 conn.send_bytes(json.dumps(head).encode("utf-8"))
                 conn.send_bytes(body)

@@ -66,5 +66,5 @@ q("#more").addEventListener("click",()=>{all=!all;draw(last)});
 q("#revoke").addEventListener("click",async()=>{const b=q("#revoke");b.disabled=true;const r=await net.api("/api/sessions/revoke",{});b.disabled=false;if(r.ok)load();else trouble({...r,title:"다른 접속을 끊지 못했습니다. "+r.title})});
 q("#home-fail button").addEventListener("click",()=>load());
 new MutationObserver(()=>load()).observe(q("#home"),{attributes:true,attributeFilter:["hidden"]});
-setInterval(()=>{if(!document.hidden)load(true)},15000);load();
+setInterval(()=>{if(!document.hidden)load(true)},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)load(true)});load();
 })();

@@ -29,6 +29,10 @@
 - 태일넷 IPv4 에만 바인딩(0.0.0.0 아님). 포트가 이미 쓰이면 "실행 중" 으로 보고 끝냄.
 - 쿠키 HttpOnly·SameSite=Strict(https 면 Secure). POST 는 `application/json` + 같은 Origin 만.
 - CSP `default-src 'self'`(인라인 스크립트 없음), X-Frame-Options DENY, no-store, no-referrer.
+  no-store 의 예외는 주소에 내용의 해시가 든 화면 파일(`/static/ui.css?v=…`)뿐. 비밀이 없는 파일이고, 내용이 바뀌면 주소가 바뀜.
+- 한 연결을 이어 씀(HTTP/1.1, 쉬면 75초 뒤 끊음). 권한은 연결이 아니라 **요청마다** 다시 봄. 읽지 않은 본문이 남은 연결은 끊어
+  다음 요청으로 읽히지 않게 하고, 서버를 닫거나 열쇠를 바꾸면 열린 연결도 같이 끊음.
+- gzip: 쿠키가 SameSite=Strict 라 다른 사이트가 로그인된 요청을 보내 압축 크기를 재어 볼 수 없음(BREACH).
 - 비밀번호는 비교만 하고 로그·이슈에 남기지 않음(통과·실패·잠김만 IP·기기 이름과 함께 기록).
 - https = true 면 `tailscale cert` 로 받은 인증서(TLS 1.3).
 

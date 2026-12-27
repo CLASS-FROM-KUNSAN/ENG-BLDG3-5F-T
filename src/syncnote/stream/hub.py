@@ -9,6 +9,11 @@ mp3 / aac(ADTS) 는 프레임마다 동기 신호가 있어서, 청취자가 중
 두고, 큐가 가득 차면(=client_buffer_kb 만큼 밀리면) 그 청취자만
 끊습니다. 송출은 계속됩니다.
 
+회선이 달라도 기다리는 시간이 비슷하도록:
+- 들어오면 방금 나간 소리(BURST 초)를 한꺼번에 줘서 브라우저가 바로 재생을 시작함
+- 큐에서 LAG 초 넘게 밀린 소리는 버리고 지금 소리로 건너뜀
+- 보내는 쪽 버퍼를 작게 둠. 크면 밀린 것이 운영체제 안에 쌓여 위의 규칙이 보지 못함
+
 로그인 방식(auth = "login", 기본): 게이트를 모두 지난 접속만(gate.py). 주소에는 아무 비밀도 없습니다.
 
   GET  /                 게이트 화면 또는 재생 페이지
@@ -26,12 +31,16 @@ from __future__ import annotations
 import hmac
 import json
 import queue
+import select
+import socket
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 
+from ..admin_server.web import Lines, Talk
 from ..logging_setup import get as get_logger
 from . import pages
 from .gate import COOKIE_SEC, STEPS
@@ -42,6 +51,10 @@ CONTENT_TYPES = {"mp3": "audio/mpeg", "aac": "audio/aac"}
 CHUNK = 4096
 COOKIE = "syncnote_stream"
 MAX_BODY = 4096
+BURST = 8.0                       # 들어오자마자 한꺼번에 주는 지난 소리(초)
+LAG = 6.0                         # 이보다 밀리면 지금 소리로 건너뜀(초)
+SOUND_BUF, SCREEN_BUF = 32 * 1024, 128 * 1024      # 보내는 버퍼(바이트)
+STILL = 10.0                      # 화면이 그대로일 때 다시 보내는 간격(초)
 RECHECK = 5.0                     # 듣거나 보는 중에도 이 간격으로 접속을 다시 확인
 
 
@@ -51,6 +64,15 @@ class _Listener:
     q: queue.Queue
     since: float = field(default_factory=time.time)
     dropped: bool = False
+    skipped: int = 0
+
+    def get(self) -> bytes | None:
+        """다음에 보낼 소리. 너무 밀렸으면 쌓인 것을 버리고 가장 새것. 끝이면 None."""
+        got = self.q.get()
+        while got is not None and time.monotonic() - got[0] > LAG and not self.q.empty():
+            got = self.q.get()
+            self.skipped += 1
+        return None if got is None else got[1]
 
 
 class Hub:
@@ -62,6 +84,7 @@ class Hub:
         self.slots = max(4, int(client_buffer_kb) * 1024 // CHUNK)
         self._lock = threading.Lock()
         self._listeners: list[_Listener] = []
+        self._recent: deque[tuple[float, bytes]] = deque()
         self.bytes_in = 0
         self.closed = False
         self.total_listeners = 0
@@ -74,6 +97,10 @@ class Hub:
             if self.max_listeners > 0 and len(self._listeners) >= self.max_listeners:
                 return None
             lst = _Listener(addr=addr, q=queue.Queue(maxsize=self.slots))
+            now = time.monotonic()
+            old = b"".join(c for at, c in self._recent if now - at < BURST)
+            if old:
+                lst.q.put_nowait((now, old))
             self._listeners.append(lst)
             self.total_listeners += 1
         log.info("청취자 접속: %s (현재 %d명)", addr, self.count)
@@ -96,13 +123,17 @@ class Hub:
         if not chunk:
             return
         self.bytes_in += len(chunk)
+        now = time.monotonic()
         with self._lock:
+            self._recent.append((now, chunk))
+            while now - self._recent[0][0] > BURST:
+                self._recent.popleft()
             listeners = list(self._listeners)
         for lst in listeners:
             if lst.dropped:
                 continue
             try:
-                lst.q.put_nowait(chunk)
+                lst.q.put_nowait((now, chunk))
             except queue.Full:
                 lst.dropped = True
                 try:
@@ -137,21 +168,20 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
     # __Host- : 같은 이름의 다른 주소가 이 쿠키를 심거나 바꾸지 못함(HTTPS 에서만 쓸 수 있는 이름)
     cookie = "__Host-" + COOKIE if https else COOKIE
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(Talk):
         server_version = "syncnote-stream"
         sys_version = ""
-        timeout = 30                      # 보내다 만 요청·받지 않는 접속이 스레드를 계속 잡지 못하게
+        idle = 120                        # tailscale serve 는 쉬는 연결을 90초 갖고 있음. 이쪽이 먼저 끊으면 그 순간의 요청이 실패함
 
         def log_message(self, fmt, *args):  # noqa: A003 - http.server 의 이름
             log.debug("%s %s", self.address_string(), fmt % args)
 
         def _deny(self, code: int, msg: str) -> None:
             body = msg.encode("utf-8")
+            if self.command == "POST":
+                self.close_connection = True      # 본문을 읽지 않고 거절
             self.send_response(code)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.end(body, "text/plain; charset=utf-8")
 
         # -- 로그인 방식 --------------------------------------------------
         def _who(self) -> str:
@@ -176,23 +206,19 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
             self.send_response(code)
             if ticket:
                 self._set_cookie(ticket)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy", pages.CSP)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(body)
+            self.end(body, "text/html; charset=utf-8")
 
         def _home(self, ticket: str = "", *, forget: bool = False) -> None:
             self.send_response(303)
             if ticket or forget:
                 self._set_cookie(ticket, 0 if forget else COOKIE_SEC)
             self.send_header("Location", "/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self.end(b"")
 
         def _same_site(self) -> bool:
             """다른 사이트가 대신 보낸 요청인지."""
@@ -271,38 +297,54 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 info |= {"viewers": screen.viewers, "screen_error": bool(screen.error)}
             body = json.dumps(info).encode()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.end(body, "application/json")
+
+        def _flow(self, ctype: str, buf: int) -> None:
+            """끝없이 보내는 답의 머리글."""
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, buf)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.flush()                # 보낼 것이 아직 없어도 연결됐음을 바로 알림
+
+        def _push(self, data: bytes) -> None:
+            self.wfile.write(data)
+            self.wfile.flush()
+
+        def _gone(self) -> bool:
+            """보는 사람이 창을 닫았는지. 보낼 것이 없는 동안에도 자리를 바로 비우려고."""
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
 
         def _screen(self) -> None:
             if screen is None:
                 self._deny(404, "화면 중계가 꺼져 있습니다([stream.screen] enabled).")
                 return
-            if not screen.join():
+            view = screen.watch()
+            if view is None:
                 self._deny(503, "보는 사람이 가득 찼거나 송출이 끝났습니다.")
                 return
             log.info("화면 보기 시작: %s (현재 %d명)", self._who(), screen.viewers)
-            still, seen = self._watching(), 0
+            still, seen, sent = self._watching(), 0, 0.0
             try:
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(b"--frame\r\n")
-                while still() and (got := screen.next(seen)) is not None:
-                    seen, frame = got
-                    if frame:                      # 경계를 바로 뒤에 붙여야 크롬이 이 그림을 곧바로 그림
-                        self.wfile.write(b"Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame)
-                                         + frame + b"\r\n--frame\r\n")
+                self._flow("multipart/x-mixed-replace; boundary=frame", SCREEN_BUF)
+                self._push(b"--frame\r\n")
+                while still() and not self._gone() and (got := view.next(1.0)) is not None:
+                    n, frame = got
+                    began = time.monotonic()
+                    if not frame or n == seen and began - sent < STILL:
+                        continue
+                    self._push(b"Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame)
+                               + frame + b"\r\n--frame\r\n")      # 경계를 바로 뒤에 붙여야 크롬이 이 그림을 곧바로 그림
+                    seen, sent = n, time.monotonic()
+                    view.took(sent - began)
             except OSError:                        # 끊김 · 30초 동안 받지 않음
                 pass
             finally:
-                screen.leave()
+                view.close()
                 log.info("화면 보기 끝: %s (현재 %d명)", self._who(), screen.viewers)
 
         def do_GET(self):  # noqa: N802 - http.server 의 이름
@@ -331,22 +373,18 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self._deny(503, "청취자 수가 가득 찼거나 송출이 끝났습니다.")
                 return
             try:
-                self.send_response(200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Cache-Control", "no-cache, no-store")
-                self.send_header("Connection", "close")
-                self.end_headers()
+                self._flow(ctype, SOUND_BUF)
                 while True:
-                    chunk = lst.q.get()
+                    chunk = lst.get()
                     if chunk is None or not still():
                         break                      # 송출 끝 · 나가기 · 기기가 빠짐 · 경보
-                    self.wfile.write(chunk)
+                    self._push(chunk)
             except OSError:                        # 끊김 · 30초 동안 받지 않음
                 pass
             finally:
                 hub.leave(lst)
 
-    class Server(ThreadingHTTPServer):
+    class Server(Lines, ThreadingHTTPServer):
         def handle_error(self, request, client_address):
             """끊긴 접속의 긴 오류 자취를 화면에 쏟지 않게."""
             log.debug("요청 처리 중 끊김: %s", client_address, exc_info=True)

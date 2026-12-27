@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import html
 import json
@@ -31,6 +32,9 @@ COOKIE = "sn_admin"
 MAX_BODY = 128 * 1024
 MAX_TARGET = 2048
 MAX_REPLY = 8 * 1024 * 1024
+IDLE_SEC = 75                      # 답한 뒤 이만큼은 연결을 열어 둠. 화면이 스스로 다시 읽는 간격(15초)보다 길어야 새로 맺지 않음
+ZIP_MIN = 1000                     # 이보다 작으면 압축해도 한 묶음(패킷)이라 이득이 없음
+KEEP = "private, max-age=31536000, immutable"      # 주소에 내용의 해시가 든 파일만. 내용이 바뀌면 주소가 바뀜
 REPLY_SEC = 180                    # GitHub 에 코드를 올리는 요청이 가장 오래 걸림
 # 본체 없이도 보여야 하는 오류 화면의 모양(값은 static/tokens.css 와 같아야 함 — 시험이 확인). 이 글만 CSP 에서 허용
 ERROR_CSS = ("*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#181817;color:#f3ece1;font:16px/1.5 "
@@ -55,7 +59,7 @@ ERRORS = {
     "too_big": (413, "보낸 내용이 너무 큽니다", "내용을 줄여 다시 보내세요.", False),
     "method": (405, "쓸 수 없는 요청입니다", "홈에서 다시 들어가세요.", False),
 }
-Forward = Callable[[dict], dict]   # 요청 → {status, type, body(bytes), cookie, location}
+Forward = Callable[[dict], dict]   # 요청 → {status, type, body(bytes), cookie, location, keep}
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +158,87 @@ class ChannelClient:
             raise CoreDown(type(exc).__name__) from exc
 
 
-class _Server(ThreadingHTTPServer):
+class Lines:
+    """열린 연결을 기억했다가 서버를 닫을 때 같이 끊음. 끊지 않으면 이어 쓰는 연결이 예전 열쇠를 든 채 계속 답함."""
+
+    def __init__(self, *args, **kw) -> None:
+        self._open, self._guard = set(), threading.Lock()
+        super().__init__(*args, **kw)
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self._guard:
+            left = list(self._open)
+        for sock in left:
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)      # TLS 라도 바로 끊음
+            except OSError:
+                pass
+
+    def process_request_thread(self, request, client_address) -> None:
+        with self._guard:
+            self._open.add(request)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._guard:
+                self._open.discard(request)
+
+    def handle_error(self, request, client_address) -> None:
+        if not isinstance(sys.exc_info()[1], OSError):               # 상대가 끊은 것은 오류가 아님
+            super().handle_error(request, client_address)
+
+
+class Talk(BaseHTTPRequestHandler):
+    """관리 서버와 중계가 같이 쓰는 연결 방식. 느린 회선에서는 연결을 새로 맺는 왕복이 가장 비싸므로 한 연결을 이어 씀."""
+
+    protocol_version = "HTTP/1.1"
+    timeout = 30                                      # 요청을 보내다 멈춘 연결을 붙잡아 두지 않음
+    idle = IDLE_SEC
+    wbufsize = 64 * 1024                              # 머리글과 본문을 한 번에 보냄
+    disable_nagle_algorithm = True                    # 앞의 답을 받았다는 신호를 기다리지 않고 바로 보냄
+    _used = False
+
+    def handle_one_request(self) -> None:
+        if self._used:
+            self.connection.settimeout(self.idle)     # 다음 요청을 기다리는 동안만
+        self._used = True
+        super().handle_one_request()
+
+    def parse_request(self) -> bool:
+        self.connection.settimeout(self.timeout)
+        if not super().parse_request():
+            return False
+        if self.command != "POST" and (self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers):
+            self.close_connection = True              # 읽지 않은 본문이 다음 요청으로 읽히지 않게
+        return True
+
+    def handle_expect_100(self) -> bool:
+        ok = super().handle_expect_100()
+        self.wfile.flush()                            # 모아 보내므로, 상대가 기다리는 이 답은 바로
+        return ok
+
+    def _accepts(self) -> str:
+        return (getattr(self, "headers", None) or {}).get("Accept-Encoding", "")      # 요청 줄이 깨졌으면 머리글이 없음
+
+    def end(self, body: bytes, ctype: str = "") -> None:
+        """본문까지 보내고 끝냄. 글이면 압축."""
+        if ctype.startswith(("text/", "application/json")) and len(body) >= ZIP_MIN:
+            self.send_header("Vary", "Accept-Encoding")
+            if re.search(r"\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))", self._accepts()):
+                body = gzip.compress(body, 6, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+
+class _Server(Lines, ThreadingHTTPServer):
     daemon_threads = True
 
     def server_bind(self) -> None:
@@ -168,19 +252,17 @@ class _Server(ThreadingHTTPServer):
 def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | None = None) -> ThreadingHTTPServer:
     secure = ssl_ctx is not None
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(Talk):
         server_version = "sync-note-admin"
         sys_version = ""
-        timeout = 30                                  # 요청을 보내다 멈춘 연결을 붙잡아 두지 않음
 
         def log_message(self, fmt, *args):            # 주소만 있는 요청 줄도 남기지 않음(기록은 본체의 활동 기록)
             pass
 
-        def _send(self, status: int, body: bytes, ctype: str, *, cookie: str = "", location: str = "") -> None:
+        def _send(self, status: int, body: bytes, ctype: str, *, cookie: str = "", location: str = "",
+                  keep: bool = False) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", KEEP if keep and status == 200 and not cookie else "no-store")
             self.send_header("Content-Security-Policy", CSP)
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -190,9 +272,7 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
                                  + ("; Secure" if secure else ""))
             if location:
                 self.send_header("Location", location)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            self.end(body, ctype)
 
         def _error(self, code: str) -> None:
             status, title, message, retry = ERRORS[code]
@@ -231,9 +311,10 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
                              "port": int(self.client_address[1]), "local": f"{local[0]}:{local[1]}",
                              "cookie": normalize_cookie(self._cookie()), "body": body})
             except CoreDown:
+                self.close_connection = True          # 본체가 다시 뜨면 새 열쇠를 쓰는 연결로 오게
                 return self._error("core_down")
             return self._send(r["status"], r["body"], r["type"], cookie=r.get("cookie", ""),
-                              location=r.get("location", ""))
+                              location=r.get("location", ""), keep=r.get("keep") is True)
 
         def do_GET(self):  # noqa: N802
             return self._pass("GET")
@@ -249,11 +330,14 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
                 n = int(self.headers.get("Content-Length", "0"))
                 if ctype != "application/json" or not origin or urlsplit(origin).netloc != self.headers.get("Host", ""):
                     n = 0
+                if n <= 0:
+                    self.close_connection = True      # 본문이 있어도 읽지 않으므로 이 연결은 더 쓰지 않음
                 if n > MAX_BODY:
                     self.close_connection = True      # 본문을 읽지 않고 답함
                     return self._error("too_big")
                 body = self.rfile.read(n).decode("utf-8") if 0 < n <= MAX_BODY else ""
             except ValueError:                        # 숫자가 아닌 길이 · UTF-8 아님
+                self.close_connection = True
                 body = ""
             return self._pass("POST", body) if body else self._error("bad_request")
 

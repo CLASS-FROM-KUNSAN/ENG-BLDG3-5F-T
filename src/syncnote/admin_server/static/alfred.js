@@ -46,7 +46,7 @@ document.querySelectorAll(".step-head").forEach((h,i)=>h.addEventListener("click
 setInterval(()=>{if(S&&S.running)draw()},1000);
 async function load(poll){
   clearTimeout(timer);
-  const my=++turn,r=await call(`/api/alfred?since=${seq}${poll?"&poll":""}`);
+  const my=++turn,at=Date.now(),r=await call(`/api/alfred?since=${seq}${poll?"&poll":""}`);
   if(my!==turn)return;                    // 겹쳐 읽으면 로그가 두 번 붙고 반복 읽기가 계속 늘어남
   if(r.ok){
     if(poll&&r.data.seq<seq){seq=0;$("#log").textContent="";return load(false)}   // 서버가 다시 켜짐
@@ -54,8 +54,10 @@ async function load(poll){
     if(S.log.length){const L=$("#log"),end=L.scrollHeight-L.scrollTop-L.clientHeight<40;L.append(S.log.join("\n")+"\n");if(end)L.scrollTop=L.scrollHeight}
     seq=S.seq;draw();
   }else{lost=true;msg(failText(r),["다시 연결",()=>load(false)]);status("연결 끊김","bad")}
-  timer=setTimeout(()=>load(true),S&&S.running?1500:8000);
+  /* 느린 회선에서는 덜 자주 읽고, 화면이 가려진 동안은 읽지 않음 */
+  if(!document.hidden)timer=setTimeout(()=>load(true),Math.max(S&&S.running?1500:8000,(Date.now()-at)*3));
 }
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)load(true)});
 const num=(id,lo,hi,name)=>{const v=Number($(id).value);if(!Number.isInteger(v)||v<lo||v>hi){msg(`${name}: ${lo}~${hi} 사이로 입력하세요.`);$(id).focus();return null}return v};
 async function run(action){
   msg("");let opts={};
