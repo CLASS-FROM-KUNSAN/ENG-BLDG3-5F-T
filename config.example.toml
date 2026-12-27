@@ -736,7 +736,7 @@ watch = true
 # 감지할 프로세스 이름 (확장자 포함, 대소문자 무시, 이름 전체가 같아야 함).
 # 문자열 목록. 예: ["Zoom.exe"]. 비우면 프로세스로는 감지하지 않습니다.
 # watch_processes 와 watch_window_titles 가 둘 다 비면 감시가 바로 끝납니다.
-watch_processes = ["Zoom.exe", "Webex.exe", "Teams.exe"]
+watch_processes = ["Zoom.exe", "POWERPNT.EXE", "EXCEL.EXE", "chrome.exe", "msedge.exe", "WINWORD.EXE", "rstudio.exe", "stats.exe", "Hwp.exe", "Hpdf.exe", "idle.pyw", "Code.exe", "notepad.exe"]
 # 감지할 창 제목 부분 문자열 (대소문자 무시, Windows 에서만).
 # 문자열 목록. 예: ["회의 중"]. 비우면 창 제목으로는 감지하지 않습니다.
 # 너무 흔한 단어를 넣으면 계속 감지돼 녹화가 끝나지 않고 이어집니다(max_duration_minutes 마다

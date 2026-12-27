@@ -193,7 +193,8 @@ DEFAULTS: dict[str, Any] = {
             # 예시 파일(config.example.toml)과 같은 값이어야 합니다.
             # 다르면 사용자가 이 줄을 지웠을 때 감시가 조용히 아무것도
             # 하지 않게 됩니다. tests/test_config.py 가 둘을 대조합니다.
-            "watch_processes": ["Zoom.exe", "Webex.exe", "Teams.exe"],
+            "watch_processes": ["Zoom.exe", "POWERPNT.EXE", "EXCEL.EXE", "chrome.exe", "msedge.exe", "WINWORD.EXE",
+                                "rstudio.exe", "stats.exe", "Hwp.exe", "Hpdf.exe", "idle.pyw", "Code.exe", "notepad.exe"],
             "watch_window_titles": [],
             "watch_interval_sec": 15,
             "watch_stop_grace_sec": 60,
