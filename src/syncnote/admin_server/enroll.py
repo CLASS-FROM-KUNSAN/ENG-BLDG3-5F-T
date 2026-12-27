@@ -86,7 +86,7 @@ def _code(g: Alarm, tries: Tries, text: str, *, ask, say) -> bool:
 
 
 def _tell_alarm(g: Alarm, say, *, used: bool) -> None:
-    from .audit_check import alarm_steps                     # audit_check → unlock → 이 파일 순으로 불러와 여기서 늦게
+    from .audit_check import alarm_steps  # audit_check → unlock → 이 파일 순으로 불러와 여기서 늦게
     for line in alarm_steps(None, g, used=used):
         say(line)
 

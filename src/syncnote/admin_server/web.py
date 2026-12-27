@@ -249,10 +249,12 @@ class _Server(Lines, ThreadingHTTPServer):
                 request.settimeout(Talk.timeout)
                 if request.recv(1, socket.MSG_PEEK) != b"\x16":
                     self._point(request)
-                    return self.shutdown_request(request)
+                    self.shutdown_request(request)
+                    return
                 request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
             except OSError:
-                return self.shutdown_request(request)
+                self.shutdown_request(request)
+                return
         super().process_request_thread(request, client_address)
 
     def _point(self, sock: socket.socket) -> None:
@@ -356,14 +358,15 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
             origin = self.headers.get("Origin", "")
             try:
                 n = int(self.headers.get("Content-Length", "0"))
-                if ctype != "application/json" or not origin or urlsplit(origin).netloc != self.headers.get("Host", ""):
-                    n = 0
-                if n <= 0:
-                    self.close_connection = True      # 본문이 있어도 읽지 않으므로 이 연결은 더 쓰지 않음
                 if n > MAX_BODY:
                     self.close_connection = True      # 본문을 읽지 않고 답함
                     return self._error("too_big")
-                body = self.rfile.read(n).decode("utf-8") if 0 < n <= MAX_BODY else ""
+                # 거절할 요청이라도 한도 안의 본문은 읽어 버림. 읽지 않은 채 닫으면 Windows 가 연결을 리셋해 답이 지워질 수 있음
+                raw = self.rfile.read(n) if n > 0 else b""
+                if n <= 0 or ctype != "application/json" or not origin or urlsplit(origin).netloc != self.headers.get("Host", ""):
+                    self.close_connection = True      # 거절한 요청 뒤로는 이 연결을 더 쓰지 않음
+                    raw = b""
+                body = raw.decode("utf-8")
             except ValueError:                        # 숫자가 아닌 길이 · UTF-8 아님
                 self.close_connection = True
                 body = ""

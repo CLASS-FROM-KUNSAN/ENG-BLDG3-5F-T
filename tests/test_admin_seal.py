@@ -440,7 +440,7 @@ def test_the_steps_match_the_real_menu(tmp_path):
         text = "\n".join(audit_check.alarm_steps(tmp_path, alarm, mine=mine))
         says, now[0] = [], now[0] + 60
         answers = [re.search(r"(\d+)번\(경보\)", text)[1], "Y", totp.code_at(KEY, int(now[0]) // 30), ""]
-        rc = unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda _q: answers.pop(0), say=says.append, secret=lambda: KEY,
+        rc = unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda _q, answers=answers: answers.pop(0), say=says.append, secret=lambda: KEY,
                              now=lambda: now[0], talk=off, talk_stream=off, notify=lambda *_: None).run()
         done = re.search(r"'(되돌렸습니다: [^']+)'", text)[1]
         assert rc == 0 and done in says and not alarm.on, says
