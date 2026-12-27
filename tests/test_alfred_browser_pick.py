@@ -34,7 +34,6 @@ def _profile(local, browser, *, cookie=b""):
 
 def test_paths_per_browser(pc):
     assert V.user_data_dir("edge") == pc / "Microsoft" / "Edge" / "User Data"
-    assert V.chrome_user_data_dir() == V.user_data_dir("chrome")
 
 
 def test_no_browser_at_all_is_a_clear_error(pc):

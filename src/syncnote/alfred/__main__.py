@@ -163,14 +163,20 @@ def _viewer_url(args, cfg) -> str:
 
 
 def cmd_login(args) -> int:
-    """창 있는 브라우저로 alfred.camera 를 열고 세션을 저장. --real-chrome 면 평소 Chrome 프로필 재사용."""
-    from . import viewer
-    cfg, layout, _ac = _load(args)
-    viewer.save_session(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
-                        wait=(args.wait or None), use_real_chrome=args.real_chrome,
-                        chrome_profile=args.chrome_profile, copy_profile=args.copy_profile,
-                        browser=getattr(args, "browser", "auto"))
-    return 0
+    """평소 브라우저에서 Alfred 로그인을 가져와 세션을 저장. 안 되면 전용 창에서 사람이 로그인(login.py)."""
+    from . import login
+    cfg, layout, ac = _load(args)
+    state = _session_path(args, layout)
+    if args.forget:
+        return login.forget(state)
+    acc, dev = _resolve_expect(args, ac)
+    source = args.source or ("auto" if args.real_chrome else "own")
+    try:
+        return login.run(login.Want(_viewer_url(args, cfg), acc, dev), state, wait=(args.wait or None),
+                         profile=args.chrome_profile, copy=args.copy_profile, browser=args.browser, source=source)
+    except RuntimeError as exc:                       # 브라우저가 없음 등 — 무엇을 할지 적혀 있음
+        print(f"[alfred] [X] {exc}", flush=True)
+        return 1
 
 
 def _resolve_expect(args, ac) -> tuple[str, str]:
@@ -308,14 +314,16 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--dry-run", action="store_true")
 
     # 웹뷰어(Google 로그인 세션) 명령 — Alfred 클라우드 녹화용(docs/ALFRED_CLOUD.md)
-    sp = sub.add_parser("login", help="창 브라우저로 alfred.camera 로그인 후 세션 저장")
+    sp = sub.add_parser("login", help="alfred.camera 로그인을 가져와 세션 저장(안 되면 전용 창에서 직접 로그인)")
     sp.set_defaults(func=cmd_login)
     sp.add_argument("--url", default="")
     sp.add_argument("--state", default="")
-    sp.add_argument("--wait", type=float, default=0.0, help="무인: N초 뒤 저장(없으면 Enter 대기)")
+    sp.add_argument("--wait", type=float, default=0.0, help="평소 브라우저에서 가져올 때 라이브뷰를 기다릴 시간(초). 없으면 Enter 대기")
     sp.add_argument("--real-chrome", action="store_true",
-                    help="평소 쓰는 Chrome 프로필 재사용(이미 로그인됨 — Google OAuth 건너뜀). "
-                         "기본은 프로필을 직접 열므로 Chrome 을 완전히 닫고 실행하세요.")
+                    help="평소 쓰는 브라우저에서 먼저 가져와 보고, 안 되면 전용 창. 없으면 처음부터 전용 창.")
+    sp.add_argument("--source", choices=("auto", "usual", "own"), default="",
+                    help="auto: 위와 같음 · usual: 평소 브라우저만 · own: 전용 창만(다시 로그인할 때)")
+    sp.add_argument("--forget", action="store_true", help="전용 폴더(그 안의 로그인)를 지우고 끝냄")
     sp.add_argument("--copy-profile", action="store_true",
                     help="(--real-chrome 와 함께) Chrome 을 안 닫아도 되게 프로필을 임시 복사해 사용"
                          "(실행 중 잠금이면 세션이 빠질 수 있음).")

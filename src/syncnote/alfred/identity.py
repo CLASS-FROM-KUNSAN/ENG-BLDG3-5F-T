@@ -63,8 +63,10 @@ def _alfred_local_storage(state: dict) -> dict[str, str]:
 
 def session_identity(state_path: Path) -> SessionIdentity:
     """저장된 세션(storage_state JSON)에서 계정/기기 신원을 뽑습니다."""
-    state_path = Path(state_path)
-    data = json.loads(state_path.read_text(encoding="utf-8"))
+    return of_state(json.loads(Path(state_path).read_text(encoding="utf-8")))
+
+
+def of_state(data: dict) -> SessionIdentity:
     ls = _alfred_local_storage(data)
     email = next((v for k, v in ls.items() if k.endswith(".email")), "")
     user_id = next((v for k, v in ls.items() if k.endswith(".appUserId")), "")

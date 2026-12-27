@@ -502,7 +502,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
             <property name="toolTip">
              <string>평소 alfred.camera 에 로그인해 둔 브라우저.
 자동: alfred.camera 를 쓴 흔적이 있는 쪽, 없으면 Windows 기본 브라우저.
-다른 쪽이 열리면 직접 고르세요.</string>
+다른 쪽이 열리면 직접 고르세요.
+로그인을 가져오지 못하면 Alfred 전용 창이 열립니다. 거기서 로그인하고 라이브뷰를 확인한 뒤 창을 닫으면 저장됩니다.</string>
             </property>
             <property name="minimumSize">
              <size>
