@@ -2870,7 +2870,8 @@ def _stream_alarm(cfg):
     """중계 경보를 관리 서버와 같은 비공개 알림으로. 실패해도 중계와 경보는 그대로."""
     def tell(why: str) -> None:
         try:
-            _admin_notifier(cfg)("alarm", f"중계(stream): {why}. 듣는 접속은 모두 인증 앱 코드까지 확인합니다.")
+            _admin_notifier(cfg)("alarm", f"중계(stream): {why}. 듣는 접속은 모두 인증 앱 코드까지 확인합니다. "
+                                          "끄려면 서버 PC 의 `scripts\\admin_unlock.bat` 에서 중계의 '경보' 를 고르거나 중계 페이지의 [경보 끄기].")
         except Exception as exc:  # noqa: BLE001
             log.warning("중계 경보를 알리지 못했습니다: %s", type(exc).__name__)
     return tell

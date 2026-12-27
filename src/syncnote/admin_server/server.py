@@ -163,7 +163,10 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         "alarm": Alarm(alarm_path(state)),
         "split": split, "allowed": allowed, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
         "on_alarm": lambda why: notifier("alarm", f"관리 서버 경보가 울렸습니다.\n\n- 사유: {why}\n- 이제 들어오기·승인은 "
-                                                  "인증 앱 코드로만 됩니다. 확인한 뒤 관리 화면이나 서버 PC 의 doctor.bat 에서 해제하세요."),
+                                                  "인증 앱 코드로만 됩니다.\n- 활동 기록이 어긋난 경보면 서버 PC 에서 "
+                                                  "`scripts\\admin_audit.bat` 부터 실행하세요.\n- 끄기: 접속과 활동 기록에 모르는 기기가 "
+                                                  "없는지 본 뒤, 서버 PC 의 `scripts\\admin_unlock.bat` 에서 관리 서버의 '경보' 를 고르거나 "
+                                                  "관리 화면의 [경보 해제]. 둘 다 인증 앱 코드가 필요합니다."),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}
     if control.active() is not None:
         log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 이 PC 에서 scripts\\admin_unlock.bat",

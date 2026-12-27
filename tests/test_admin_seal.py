@@ -391,6 +391,61 @@ def test_check_reads_only_and_new_chain_needs_the_app(kept, tmp_path):
     assert not Alarm(path_of(tmp_path), secret=lambda: KEY).verify(code)              # 쓴 코드
 
 
+def test_the_alarm_is_explained_step_by_step_only_when_it_rings(kept, tmp_path):
+    from syncnote.admin_server.control import Control
+    from syncnote.admin_server.manage import ITEMS
+    a, git, *_ = kept
+    alarm = Alarm(path_of(tmp_path), secret=lambda: KEY)
+    assert "경보" not in _cli(tmp_path, git)[1]
+    alarm.ring("시험 이유")
+    out = _cli(tmp_path, git)[1]
+    assert "이어져" in out and "시험 이유" in out and "admin_unlock.bat" in out and "python -m" not in out
+    assert f"{ITEMS.index('경보') + 1}번(경보)" in out and "방금 쓴 코드" not in out
+
+    a.path.write_bytes(b"".join(_lines(a)[:-1]))
+    out = _cli(tmp_path, git)[1]
+    assert "새로 시작한 다음에 끄세요" in out and "끄는 순서" not in out              # 순서를 바꿔 하지 않게
+    code = totp.code_at(KEY, int(time.time()) // 30)
+    rc, out = _cli(tmp_path, git, new_chain=True, codes=[code])
+    assert rc == 0 and "끄는 순서" in out and "방금 쓴 코드는 안 됩니다" in out and alarm.on
+    assert "1. scripts" not in _cli(tmp_path, git, menu=True)[1]                      # 이미 그 화면 안
+
+    assert "doctor.bat" in _cli(tmp_path, git, secret=lambda: "")[1]
+    Control(tmp_path).engage("emergency", "시험")
+    out = _cli(tmp_path, git)[1]
+    assert "잠겨 있어" in out and "끄는 순서" not in out
+    alarm.clear()
+    assert "경보" not in _cli(tmp_path, git)[1]
+
+
+def test_a_new_chain_without_an_alarm_says_there_is_nothing_left(kept, tmp_path):
+    a, git, *_ = kept
+    a.path.write_bytes(b"".join(_lines(a)[:-1]))
+    rc, out = _cli(tmp_path, git, new_chain=True, codes=[totp.code_at(KEY, int(time.time()) // 30)])
+    assert rc == 0 and "울리는 경보는 없습니다" in out and "끄는 순서" not in out
+
+
+def test_the_steps_match_the_real_menu(tmp_path):
+    """안내한 번호를 그대로 누르면 정말 꺼지는지(관리 서버 · 중계)."""
+    import re
+
+    from syncnote.admin_server import unlock
+    from syncnote.stream.gate import StreamAlarm
+
+    def off(req):
+        raise ConnectionError("꺼짐")
+    now = [time.time()]
+    for mine, alarm in ((True, Alarm(path_of(tmp_path), secret=lambda: KEY)), (False, StreamAlarm(tmp_path, secret=lambda: KEY))):
+        alarm.ring("시험")
+        text = "\n".join(audit_check.alarm_steps(tmp_path, alarm, mine=mine))
+        says, now[0] = [], now[0] + 60
+        answers = [re.search(r"(\d+)번\(경보\)", text)[1], "Y", totp.code_at(KEY, int(now[0]) // 30), ""]
+        rc = unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda _q: answers.pop(0), say=says.append, secret=lambda: KEY,
+                             now=lambda: now[0], talk=off, talk_stream=off, notify=lambda *_: None).run()
+        done = re.search(r"'(되돌렸습니다: [^']+)'", text)[1]
+        assert rc == 0 and done in says and not alarm.on, says
+
+
 def test_offline_check_says_what_it_cannot_know(kept, tmp_path):
     rc, out = _cli(tmp_path, kept[1], offline=True)
     assert rc == 0 and "알 수 없습니다" in out
