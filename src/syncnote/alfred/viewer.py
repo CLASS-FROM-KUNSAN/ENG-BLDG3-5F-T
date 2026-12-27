@@ -157,14 +157,16 @@ def pick_browser(choice: str = "auto", profile: str = "Default") -> str:
     if not found:
         raise RuntimeError(NO_BROWSER)
     usual = default_browser()
-    for why, hit in (("alfred.camera 쿠키 있음", lambda b: has_alfred_login(b, profile)),
-                     ("alfred.camera 를 쓴 흔적 있음", lambda b: visited_alfred(b, profile)),
-                     ("Windows 기본 브라우저", lambda b: b == usual), ("설치된 것 중 먼저", lambda b: True)):
-        hits = [b for b in found if hit(b)]
-        if hits:                                         # 둘 다 해당하면 기본 브라우저를 먼저
-            pick = usual if usual in hits else hits[0]
+    rules = (("alfred.camera 쿠키 있음", lambda b: has_alfred_login(b, profile)),
+             ("alfred.camera 를 쓴 흔적 있음", lambda b: visited_alfred(b, profile)),
+             ("Windows 기본 브라우저", lambda b: b == usual))
+    reason, hits = "설치된 것 중 먼저", found               # 아무 규칙에도 안 맞으면
+    for why, hit in rules:
+        if got := [b for b in found if hit(b)]:
+            reason, hits = why, got
             break
-    print(f"[alfred] 브라우저 자동 선택: {BROWSERS[pick]['name']} ({why})")
+    pick = usual if usual in hits else hits[0]           # 둘 다 해당하면 기본 브라우저를 먼저
+    print(f"[alfred] 브라우저 자동 선택: {BROWSERS[pick]['name']} ({reason})")
     return pick
 
 
