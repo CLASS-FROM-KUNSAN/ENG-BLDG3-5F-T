@@ -66,6 +66,10 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
    #
    # Chrome 을 닫기 싫으면(프로필 복사본, 세션이 빠질 수 있음):
    #   python -m syncnote.alfred login --real-chrome --copy-profile
+   # 브라우저: --browser auto|chrome|edge. auto 는 alfred.camera 쿠키 → 쓴 흔적 → Windows 기본 브라우저 → Chrome 순.
+   #   관리 창과 관리 화면(/alfred)의 1단계에서도 고름.
+   # 주의: Chrome 136 부터 평소 데이터 폴더는 자동화로 열 수 없고, 다른 폴더는 암호화 열쇠가 다름
+   #   (https://developer.chrome.com/blog/remote-debugging-port). 쿠키가 0개로 저장되면 이 때문일 수 있음.
    # 평소 프로필이 아닌 전용 프로필로 새로 로그인(대개 Google 이 자동화 브라우저를 막음):
    #   python -m syncnote.alfred login
    ```

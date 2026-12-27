@@ -321,8 +321,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "(실행 중 잠금이면 세션이 빠질 수 있음).")
     sp.add_argument("--chrome-profile", default="Default", help="브라우저 서브프로필(기본 Default)")
     sp.add_argument("--browser", choices=("auto", "chrome", "edge"), default="auto",
-                    help="평소 프로필을 열 브라우저(auto: alfred.camera 로그인 흔적이 있는 쪽 → 설치된 쪽, "
-                         "Chrome 먼저). 기본 브라우저가 Edge 인 PC 는 edge.")
+                    help="평소 프로필을 열 브라우저(auto: alfred.camera 를 쓴 흔적이 있는 쪽 → "
+                         "Windows 기본 브라우저 → Chrome).")
 
     sp = sub.add_parser("view", help="(CI) 저장된 세션으로 라이브뷰 유지")
     sp.set_defaults(func=cmd_view)

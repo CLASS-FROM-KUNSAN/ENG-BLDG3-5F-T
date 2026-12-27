@@ -91,12 +91,11 @@ def chrome_user_data_dir() -> Path:
 
 
 def installed(browser: str) -> bool:
-    """그 브라우저가 이 PC 에 있는가. 실행 파일(Program Files·사용자 설치) 또는 사용자 데이터 폴더로 봄."""
+    """그 브라우저가 이 PC 에 있는가. 실행 파일로만 봄(Playwright 가 찾는 곳과 같음).
+    사용자 데이터 폴더는 브라우저를 지워도 남으므로 보지 않음."""
     spec = BROWSERS[browser]
     roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")] + [str(_local())]
-    if any(r and Path(r, rel).exists() for r in roots for rel in spec["installed"]):
-        return True
-    return user_data_dir(browser).is_dir()
+    return any(r and Path(r, rel).exists() for r in roots for rel in spec["installed"])
 
 
 def has_alfred_login(browser: str, profile: str = "Default") -> bool:
@@ -113,8 +112,37 @@ def has_alfred_login(browser: str, profile: str = "Default") -> bool:
     return False
 
 
+def visited_alfred(browser: str, profile: str = "Default") -> bool:
+    """그 프로필로 alfred.camera 를 쓴 흔적(사이트 설정·로컬 저장소)이 있는가. 쿠키 파일과 달리 실행 중에도 읽힘.
+    로그인돼 있다는 뜻은 아니라, 쿠키로 알 수 없을 때만 봄."""
+    base = user_data_dir(browser) / profile
+    try:
+        files = [base / "Preferences", *sorted((base / "Local Storage" / "leveldb").glob("*.l*"))]
+    except OSError:
+        files = [base / "Preferences"]
+    for p in files:
+        try:
+            if b"alfred.camera" in p.read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def default_browser() -> str:
+    """Windows 의 기본 브라우저가 Chrome·Edge 면 그 이름, 아니거나 모르면 빈 글."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice") as k:
+            prog = str(winreg.QueryValueEx(k, "ProgId")[0]).lower()
+    except (ImportError, OSError):
+        return ""
+    return "chrome" if prog.startswith("chromehtml") else "edge" if prog.startswith("msedgehtm") else ""
+
+
 def pick_browser(choice: str = "auto", profile: str = "Default") -> str:
-    """쓸 브라우저 이름(chrome|edge). auto: Alfred 로그인 흔적이 있는 쪽 → 설치된 쪽(Chrome 먼저).
+    """쓸 브라우저 이름(chrome|edge). auto: Alfred 쿠키가 있는 쪽 → 쓴 흔적이 있는 쪽 → Windows 기본 브라우저 → Chrome.
     직접 고른 것이 없으면 그 이유로 RuntimeError."""
     choice = (choice or "auto").strip().lower()
     if choice in BROWSERS:
@@ -128,10 +156,15 @@ def pick_browser(choice: str = "auto", profile: str = "Default") -> str:
     found = [b for b in BROWSERS if installed(b)]
     if not found:
         raise RuntimeError(NO_BROWSER)
-    logged = [b for b in found if has_alfred_login(b, profile)]
-    pick = (logged or found)[0]
-    log.info("브라우저 자동 선택: %s (%s)", BROWSERS[pick]["name"],
-             "alfred.camera 로그인 흔적 있음" if logged else "설치된 것 중 먼저")
+    usual = default_browser()
+    for why, hit in (("alfred.camera 쿠키 있음", lambda b: has_alfred_login(b, profile)),
+                     ("alfred.camera 를 쓴 흔적 있음", lambda b: visited_alfred(b, profile)),
+                     ("Windows 기본 브라우저", lambda b: b == usual), ("설치된 것 중 먼저", lambda b: True)):
+        hits = [b for b in found if hit(b)]
+        if hits:                                         # 둘 다 해당하면 기본 브라우저를 먼저
+            pick = usual if usual in hits else hits[0]
+            break
+    print(f"[alfred] 브라우저 자동 선택: {BROWSERS[pick]['name']} ({why})")
     return pick
 
 
@@ -221,8 +254,8 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
       로그인 화면이 뜰 수 있습니다(그때는 copy_profile 없이 Chrome 닫고 다시 하세요).
     use_real_chrome=False 면 전용 프로필에서 직접 로그인(대개 Google 이 막음 — 되면 좋고).
     wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
-    browser: auto|chrome|edge — 평소 프로필을 열 브라우저. auto 는 Alfred 로그인 흔적이 있는 쪽,
-      없으면 설치된 쪽(Chrome 먼저). 기본 브라우저가 Edge 인 PC 를 위해 있습니다.
+    browser: auto|chrome|edge — 평소 프로필을 열 브라우저. auto 는 Alfred 를 쓴 흔적이 있는 쪽,
+      없으면 Windows 기본 브라우저. 기본 브라우저가 Edge 인 PC 를 위해 있습니다.
     """
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)

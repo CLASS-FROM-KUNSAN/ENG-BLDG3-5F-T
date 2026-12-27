@@ -501,8 +501,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
            <widget class="QComboBox" name="browser_box">
             <property name="toolTip">
              <string>평소 alfred.camera 에 로그인해 둔 브라우저.
-자동: 로그인 흔적이 있는 쪽, 없으면 설치된 쪽(Chrome 먼저).
-기본 브라우저가 Edge 인 PC 는 Edge 를 고르세요.</string>
+자동: alfred.camera 를 쓴 흔적이 있는 쪽, 없으면 Windows 기본 브라우저.
+다른 쪽이 열리면 직접 고르세요.</string>
             </property>
             <property name="minimumSize">
              <size>

@@ -61,7 +61,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)load(true)
 const num=(id,lo,hi,name)=>{const v=Number($(id).value);if(!Number.isInteger(v)||v<lo||v>hi){msg(`${name}: ${lo}~${hi} 사이로 입력하세요.`);$(id).focus();return null}return v};
 async function run(action){
   msg("");let opts={};
-  if(action==="login"){const w=num("#wait",10,600,"로그인 대기");if(w===null)return;opts={profile:$("#profile").value.trim()||"Default",wait:w,copy_profile:$("#copy").checked}}
+  if(action==="login"){const w=num("#wait",10,600,"로그인 대기");if(w===null)return;opts={browser:$("[name=browser]:checked").value,profile:$("#profile").value.trim()||"Default",wait:w,copy_profile:$("#copy").checked}}
   if(action==="cloud"){const m=num("#minutes",1,350,"녹화 길이");if(m===null)return;opts={minutes:m,dry_run:$("#dry").checked}}
   if(action==="upload")opts={dry_run:$("#dry").checked};
   const r=await guarded("/api/alfred/run",{action,opts},WHAT[action]);

@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import re
 import threading
 
 import pytest
@@ -1009,3 +1010,20 @@ def test_static_files_exist_and_have_no_inline_script():
         text = (core.STATIC / name).read_text(encoding="utf-8")
         if name.endswith(".html"):                                # CSP default-src 'self'
             assert not re.search(r"<script(?![^>]*src=)|<style|\sstyle=|\son\w+=", text), name
+
+
+def test_the_web_login_opens_the_chosen_browser(tmp_path):
+    """화면의 고르기 → 명령줄의 --browser. 화면·서버·명령줄이 같은 값을 씀."""
+    from pathlib import Path
+
+    from syncnote.alfred import admin_gui as ag
+    from syncnote.alfred import viewer
+    r, ctx = apps.AlfredRunner(lambda: None), apps.AlfredContext(tmp_path / "s.json", "o/r", True)
+    assert "--browser" not in r._argv("login", {}, ctx) and "--browser" not in r._argv("login", {"browser": "auto"}, ctx)
+    argv = r._argv("login", {"browser": "edge"}, ctx)
+    assert argv[argv.index("--browser") + 1] == "edge"
+    for bad in ("firefox", "", None, ["edge"], "edge --wait 1"):
+        with pytest.raises(apps.AppError):
+            r._argv("login", {"browser": bad}, ctx)
+    html = (Path(apps.__file__).parent / "static" / "alfred.html").read_text(encoding="utf-8")
+    assert tuple(re.findall(r'name="browser" value="(\w+)"', html)) == ag.BROWSER_ITEMS == viewer.BROWSER_CHOICES

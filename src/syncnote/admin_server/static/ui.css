@@ -68,6 +68,7 @@ button.step-head:hover{background:var(--raised)}
 .step-sum{margin-left:auto;font-weight:400;min-width:0;text-align:right;font-size:var(--fs-s);color:var(--text-2);overflow-wrap:anywhere}
 .step-sum b{display:block;color:var(--text)}
 .step-body{display:grid;gap:var(--s3);padding:0 var(--s4) var(--s4)}
+.step-body.acts{padding-top:var(--s3)}
 .badge{flex:none;display:grid;place-items:center;width:var(--badge);height:var(--badge);border-radius:var(--r-full);background:var(--raised);color:var(--text-2);font-size:var(--fs-s);font-weight:700}
 .step[data-state=next]{border-color:var(--info-line);background:var(--info-bg)}
 .step[data-state=next] .badge{background:var(--info-fill);color:var(--on-primary)}

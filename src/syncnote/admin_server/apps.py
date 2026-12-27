@@ -132,9 +132,12 @@ class AlfredRunner:
         if action == "login":
             profile = opts.get("profile", "Default")
             if not isinstance(profile, str) or not _PROFILE.fullmatch(profile) or ".." in profile:
-                raise AppError("bad_value", "Chrome 프로필 이름을 확인하세요.")
+                raise AppError("bad_value", "브라우저 프로필 이름을 확인하세요.")
+            browser = opts.get("browser", "auto")
+            if browser not in ag.BROWSER_ITEMS:
+                raise AppError("bad_value", "브라우저는 자동, Chrome, Edge 가운데서 고르세요.")
             return ag.alfred_argv("login", copy_profile=opts.get("copy_profile") is not False,
-                                  chrome_profile=profile, wait=_int(opts, "wait", 10, 600, 45), **base)
+                                  chrome_profile=profile, browser=browser, wait=_int(opts, "wait", 10, 600, 45), **base)
         if action == "verify":
             return ag.alfred_argv("verify-session", **base) + ["--require"]
         if action == "doctor":
