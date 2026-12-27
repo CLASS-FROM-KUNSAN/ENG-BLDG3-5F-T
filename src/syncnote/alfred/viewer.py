@@ -14,6 +14,7 @@ Alfred 계정은 Google 로그인이라 CI 에서 이메일/비번 자동입력�
 from __future__ import annotations
 
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -209,16 +210,33 @@ def copy_chrome_profile(user_data: Path, profile: str, dest_user_data: Path) -> 
 # 세션에 담을 도메인 — Alfred 만. 실제 Chrome 프로필을 쓰면 storage_state 가 '모든 사이트' 쿠키를
 # 담으므로(은행·구글 등), Alfred 관련만 남겨 시크릿에 올립니다(프라이버시).
 SESSION_DOMAINS = ("alfred.camera",)
+# Alfred 의 로그인 토큰은 쿠키·localStorage 가 아니라 IndexedDB(Firebase)에 있음(2026-12-28 실측: 이것 없이 연
+# 새 브라우저는 로그인 화면으로 감). 로그인에 필요한 것만 담음 — 전부 담으면 firebase_remote_config(약 50KB)
+# 때문에 GitHub 시크릿 한도(48KB)를 넘음.
+SESSION_IDB = ("firebaseLocalStorageDb", "firebase-installations-database", "firebase-app-check-database")
+AUTH_IDB = "firebaseLocalStorageDb"
+SECRET_MAX = 48 * 1024              # GitHub 시크릿 한 개의 최대 크기(바이트)
 
 
 def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
-    """storage_state 를 지정 도메인(기본 alfred.camera)만 남깁니다."""
+    """storage_state 를 지정 도메인(기본 alfred.camera)만, IndexedDB 는 로그인에 필요한 것만 남깁니다."""
     def keep(val: str) -> bool:
         v = str(val or "").lower()
         return any(n in v for n in needles)
     cookies = [c for c in state.get("cookies", []) if keep(c.get("domain", ""))]
-    origins = [o for o in state.get("origins", []) if keep(o.get("origin", ""))]
+    origins = []
+    for o in state.get("origins", []):
+        if keep(o.get("origin", "")):
+            o = dict(o)
+            if "indexedDB" in o:
+                o["indexedDB"] = [d for d in o["indexedDB"] if d.get("name") in SESSION_IDB]
+            origins.append(o)
     return {"cookies": cookies, "origins": origins}
+
+
+def has_auth_token(state: dict) -> bool:
+    """새 브라우저에서도 로그인돼 있을 만큼 담겼는지(Alfred 로그인 토큰 IndexedDB)."""
+    return any(d.get("name") == AUTH_IDB for o in state.get("origins", []) for d in o.get("indexedDB", []))
 
 
 def _running(browser: str = "chrome") -> bool:
@@ -266,6 +284,12 @@ def session_to_secret(*, state_path: Path, name: str = SECRET_NAME, repo: str = 
     if not state_path.exists():
         raise FileNotFoundError(f"세션 파일이 없습니다: {state_path} (먼저 'alfred login')")
     b64 = base64.b64encode(state_path.read_bytes()).decode("ascii")
+    if len(b64) > SECRET_MAX:
+        raise ValueError(f"세션이 GitHub 시크릿 한도를 넘습니다({len(b64)} > {SECRET_MAX} 바이트). "
+                         "'alfred login' 으로 다시 저장하세요(필요한 것만 담음).")
+    if not has_auth_token(json.loads(state_path.read_bytes())):
+        print("[alfred] [!] 세션에 로그인 토큰(IndexedDB)이 없습니다 — 클라우드에서 로그인 화면이 뜹니다. "
+              "'alfred login' 으로 다시 저장하세요.", flush=True)
     if do_set:
         cmd = ["gh", "secret", "set", name]
         if repo:

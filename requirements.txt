@@ -26,7 +26,8 @@ tomli>=2.0 ; python_version < "3.11"
 #  오류를 내, 수집이 조용히 0건이 됩니다. 자세한 경위와 가드는
 #  tests/test_eclass_message.py 의 evaluate 관련 테스트에 있습니다.
 #  playwright 가 고쳐지면 이 상한과 그 가드 테스트를 함께 풉니다.
-playwright>=1.44,<1.65
+#  하한(>=1.51): Alfred 세션에 IndexedDB(로그인 토큰)를 담는 storage_state(indexed_db=True).
+playwright>=1.51,<1.65
 
 # ---------------------------------------------------------------------
 #  녹화

@@ -285,3 +285,36 @@ def test_uploading_the_secret_clears_only_after_success(left, monkeypatch, capsy
     assert go("--set") == 0 and "시크릿은 올렸지만" in capsys.readouterr().out and L.owned(left)
     monkeypatch.setattr(L, "in_use", lambda p: False)
     assert go("--set") == 0 and not L.owned(left) and left.exists()
+
+
+# -- IndexedDB(로그인 토큰) — 2026-12-28 실측: 없으면 새 브라우저가 로그인 화면으로 감 ---------------------------
+def _idb_state(*names, big=0):
+    dbs = [{"name": n, "version": 1, "stores": [{"name": "s", "records": [{"value": "x" * big}]}]} for n in names]
+    return {"cookies": [{"name": "c", "domain": ".alfred.camera"}, {"name": "g", "domain": ".google.com"}],
+            "origins": [{"origin": "https://alfred.camera", "localStorage": [], "indexedDB": dbs},
+                        {"origin": "https://bank.example", "localStorage": [], "indexedDB": dbs}]}
+
+
+def test_only_the_login_databases_are_kept():
+    st = V._filter_state(_idb_state("firebaseLocalStorageDb", "firebase_remote_config", "AMP_diagnostics_x",
+                                    "firebase-installations-database", "firebase-app-check-database"))
+    assert [c["domain"] for c in st["cookies"]] == [".alfred.camera"] and len(st["origins"]) == 1
+    assert [d["name"] for d in st["origins"][0]["indexedDB"]] == list(V.SESSION_IDB)
+    assert V.has_auth_token(st) and not V.has_auth_token(V._filter_state(_idb_state("firebase_remote_config")))
+    assert V._filter_state({"cookies": [], "origins": [{"origin": "https://alfred.camera", "localStorage": []}]})["origins"]
+
+
+def test_the_secret_refuses_an_oversized_session_and_warns_without_the_token(tmp_path, capsys, monkeypatch):
+    s = tmp_path / "alfred_session.json"
+    s.write_text(json.dumps(_idb_state("firebaseLocalStorageDb", big=V.SECRET_MAX)), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(V.subprocess, "run", lambda *a, **k: calls.append(a))
+    with pytest.raises(ValueError, match="한도"):
+        V.session_to_secret(state_path=s, do_set=True)
+    assert calls == []                                                   # 올리기 전에 멈춤
+    s.write_text(json.dumps(good()), encoding="utf-8")
+    V.session_to_secret(state_path=s)
+    assert "로그인 토큰" in capsys.readouterr().out
+    s.write_text(json.dumps(_idb_state("firebaseLocalStorageDb")), encoding="utf-8")
+    V.session_to_secret(state_path=s)
+    assert "로그인 토큰" not in capsys.readouterr().out

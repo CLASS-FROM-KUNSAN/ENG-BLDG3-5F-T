@@ -91,7 +91,7 @@ def grab(want: Want, *, browser: str, folder: Path, profile: str = "", wait: flo
                         hold = False
                 began = time.monotonic()
                 while True:
-                    state = viewer._filter_state(ctx.storage_state())
+                    state = viewer._filter_state(ctx.storage_state(indexed_db=True))
                     why = want.problem(state, page.url)
                     spent = time.monotonic() - began
                     who = identity.of_state(state)
@@ -104,6 +104,8 @@ def grab(want: Want, *, browser: str, folder: Path, profile: str = "", wait: flo
         raise Failed(f"{viewer.BROWSERS[browser]['name']} 을(를) 열지 못함: {str(exc).splitlines()[0][:200]}") from exc
     if not why and had_cookies and not state["cookies"]:
         why = "쿠키를 읽지 못함(브라우저의 암호화 때문일 수 있음)"
+    if not why and (urlsplit(want.url).hostname or "").endswith("alfred.camera") and not viewer.has_auth_token(state):
+        why = "로그인 토큰(IndexedDB)을 담지 못함 — 이대로면 클라우드에서 로그인 화면이 뜸"
     if why:
         raise Failed(why)
     return state
