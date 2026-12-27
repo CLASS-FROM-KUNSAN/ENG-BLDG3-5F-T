@@ -1456,6 +1456,17 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
       </widget>
      </item>
      <item>
+      <widget class="QCheckBox" name="detect_cb">
+       <property name="text">
+        <string>감지 녹화 차단</string>
+       </property>
+       <property name="toolTip">
+        <string>켜면 Zoom·Chrome 같은 프로그램이 열려도 녹화를 시작하지 않고, 감지로 시작한 녹화는 저장하고 끝냅니다.
+시간표 녹화와 수동 녹화는 그대로입니다.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <spacer name="spacer8">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>
@@ -1615,6 +1626,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
   <tabstop>settings_btn</tabstop>
   <tabstop>folder_btn</tabstop>
   <tabstop>forget_btn</tabstop>
+  <tabstop>detect_cb</tabstop>
   <tabstop>stop_btn</tabstop>
   <tabstop>clear_btn</tabstop>
   <tabstop>copy_btn</tabstop>

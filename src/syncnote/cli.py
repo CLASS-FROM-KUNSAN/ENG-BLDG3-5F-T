@@ -240,6 +240,10 @@ def _doctor(args, rep: dict) -> int:
                  if _todo else "못 올린 녹화 없음")
         print(f"  녹화 지킴이      : {_line}")
         info("녹화 지킴이", _line)
+        from .recorder import detect as _detect
+        _line = _detect.line(layout.state, cfg.get("recording.triggers.watch", True) is not False)
+        print(f"  감지 녹화        : {_line}")
+        info("감지 녹화", _line)
         # 녹화 드라이브 공간·비상 공간·다른 드라이브(storage.py) — 알림만
         from . import storage as _st
         _free = _st.free_bytes(layout.recordings)
@@ -2087,6 +2091,7 @@ def _upload_remuxed(cfg, layout, done, *, dry_run: bool) -> None:
 
 
 def cmd_record_watch(args) -> int:
+    from .recorder import detect
     from .recorder.watcher import Watcher
 
     cfg, layout = _load(args)
@@ -2099,6 +2104,7 @@ def cmd_record_watch(args) -> int:
         window_titles=cfg.get("recording.triggers.watch_window_titles", []),
         interval_sec=float(cfg.get("recording.triggers.watch_interval_sec", 15)),
         stop_grace_sec=float(cfg.get("recording.triggers.watch_stop_grace_sec", 60)),
+        blocked=lambda: detect.is_off(layout.state),
     )
 
     # --once 는 한 번 감지하고 끝납니다. 그 한 번이 실패했으면

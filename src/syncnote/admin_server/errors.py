@@ -53,6 +53,7 @@ ERRORS: dict[str, tuple[int, str, str, bool]] = {
     "broken": (409, "시간표를 읽을 수 없습니다", "서버 PC에서 config.toml 을 확인하세요.", False),
     "conflict": (409, "그사이 시간표가 바뀌었습니다", "저장하지 않았습니다. 최신 시간표를 불러오세요.", False),
     "save": (500, "저장하지 못했습니다", "서버 PC의 config.toml 이 열려 있는지 확인하세요.", False),
+    "save_switch": (500, "스위치를 바꾸지 못했습니다", "서버 PC의 데이터 폴더에 쓸 수 있는지 확인한 뒤 다시 하세요.", False),
 }
 
 

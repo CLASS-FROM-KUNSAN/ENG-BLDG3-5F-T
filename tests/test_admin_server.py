@@ -1038,3 +1038,29 @@ def test_the_own_browser_can_be_deleted_from_the_web(web):
     assert run(c, "forget").status == 202 and web.x["calls"][-1][-2:] == ["login", "--forget"]      # 승인 코드 없이
     settle(c)
     assert "전용 브라우저 삭제" in _json.dumps(c.req("GET", "/api/overview").json, ensure_ascii=False)   # 활동 기록에 남음
+
+
+def test_detection_can_be_blocked_at_once_but_unblocking_needs_approval(web):
+    from syncnote.recorder import detect
+    c, state = enter(web), web.x["session"].parent
+    n = len(web.x["calls"])
+    assert c.req("GET", "/api/alfred").json["detect_off"] is False
+    assert run(c, "detect_off").status == 202
+    assert detect.is_off(state) and c.req("GET", "/api/alfred").json["detect_off"] is True
+    o = c.req("GET", "/api/overview").json
+    assert o["alfred"]["detect_off"] is True and "감지 녹화 차단" in json.dumps(o["events"], ensure_ascii=False)
+    r = run(c, "detect_on")
+    assert r.status == 403 and detect.is_off(state)              # 승인 전에는 그대로
+    assert len(web.x["calls"]) == n                              # 하위프로세스를 띄우지 않음
+
+
+def test_the_detect_switch_works_while_another_job_runs(tmp_path):
+    from syncnote.recorder import detect
+    seen = []
+    r = apps.AlfredRunner(lambda: apps.AlfredContext(tmp_path / "s.json", "o/r", True),
+                          audit=lambda what, **k: seen.append((what, k["detail"])))
+    r._proc, r._action = object(), "login"                       # 로그인 창이 열려 있는 동안이 바로 막고 싶은 때
+    r.run("detect_off", {})
+    assert detect.is_off(tmp_path) and r.state()["running"]
+    r.run("detect_on", {})
+    assert not detect.is_off(tmp_path) and seen == [("감지 녹화 차단", "완료"), ("감지 녹화 차단 풀기", "완료")]

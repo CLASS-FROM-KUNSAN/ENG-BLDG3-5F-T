@@ -38,12 +38,12 @@ function drawSeal(s){
     `봉인된 기록 ${s.count}개, ${stamp(s.checked)}에 점검. ${s.anchored?`GitHub에는 ${stamp(s.anchored)}까지 남겼습니다.`:"GitHub에는 아직 남기지 못했습니다."}`;
 }
 function draw(o){
-  last=o;const a=o.alfred;drawControl(o.alarm);drawSeal(o.seal);
-  if(a.running)state("#st-alfred",`${a.running} 실행 중`,"warn");
-  else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요","bad");
-  else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요`,"bad");
-  else if(a.verified)state("#st-alfred","세션 점검 통과","ok");
-  else state("#st-alfred","세션 있음. 2단계에서 점검하세요","warn");
+  last=o;const a=o.alfred;drawControl(o.alarm);drawSeal(o.seal);const off=a.detect_off?" · 감지 녹화 차단 중":"";
+  if(a.running)state("#st-alfred",`${a.running} 실행 중${off}`,"warn");
+  else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요"+off,"bad");
+  else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요${off}`,"bad");
+  else if(a.verified)state("#st-alfred","세션 점검 통과"+off,off?"warn":"ok");
+  else state("#st-alfred","세션 있음. 2단계에서 점검하세요"+off,"warn");
   if(o.timetable_error)state("#st-timetable",o.timetable_error,"bad");
   else if(o.upcoming){const d=new Date(o.upcoming.start);state("#st-timetable",`다음 수업 ${o.upcoming.name}, ${d.getMonth()+1}/${d.getDate()}(${DAY[d.getDay()]}) ${p2(d.getHours())}:${p2(d.getMinutes())}`)}
   else state("#st-timetable","예정된 수업 없음");

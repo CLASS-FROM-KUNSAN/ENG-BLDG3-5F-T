@@ -147,6 +147,7 @@ BROWSER_ITEMS = ("auto", "chrome", "edge")
 REQUIRED_WIDGETS = (
     "pill", "sessionBar", "sess_state", "sess_lbl", "info_lbl", "miss_banner",
     "copy_cb", "browser_box", "profile_edit", "wait_spin", "acc_edit", "dev_edit", "min_spin", "dry_cb",
+    "detect_cb",
     "log", "stop_btn", "clear_btn", "copy_btn", "theme_box",
     *ACTION_BUTTONS,
     *(f"step{n}" for n in STEPS), *(f"step{n}_badge" for n in STEPS),
@@ -182,7 +183,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
     """(QApplication, 창). 배치·문구·색은 admin_window.ui, 여기서는 동작과 상태만."""
     import time
 
-    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QProcess, QSize, Qt
+    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QProcess, QSize, Qt, QTimer
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtUiTools import QUiLoader
     from PySide6.QtWidgets import (
@@ -203,10 +204,13 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
     from .. import qt_theme
     from ..qt_screen import ScreenKeeper
+    from ..recorder import detect
     from . import login
 
     PREFERRED_SIZE = QSize(*PREFERRED_SIZE_WH)
     ac, session_path, repo, cfg_display, data_dir = _load_config(config_path)
+    from .. import config as _config
+    watch_on = _config.load(config_path, lenient=True).get("recording.triggers.watch", True) is not False
     env = child_env()
     app = QApplication.instance() or QApplication(sys.argv)
     qt_theme.apply(app)
@@ -290,6 +294,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             self.dev_edit: QLineEdit = f(QLineEdit, "dev_edit")
             self.min_spin: QSpinBox = f(QSpinBox, "min_spin")
             self.dry_cb: QCheckBox = f(QCheckBox, "dry_cb")
+            self.detect_cb: QCheckBox = f(QCheckBox, "detect_cb")
             self.log: QPlainTextEdit = f(QPlainTextEdit, "log")
             self.stop_btn: QPushButton = f(QPushButton, "stop_btn")
             self.cards = {n: f(QFrame, f"step{n}") for n in STEPS}
@@ -315,6 +320,13 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             f(QPushButton, "clear_btn").clicked.connect(self.log.clear)
             f(QPushButton, "copy_btn").clicked.connect(self._copy_log)
             self.dry_cb.toggled.connect(self._sync_dry)
+            self.detect_cb.clicked.connect(self.on_detect)
+            self.detect_cb.setEnabled(watch_on)
+            self.detect_tip = self.detect_cb.toolTip()
+            self.detect_timer = QTimer(self)          # 웹에서 바꾼 것도 따라 보이게
+            self.detect_timer.timeout.connect(self._sync_detect)
+            self.detect_timer.start(3000)
+            self._sync_detect()
 
             Elider(f(QLabel, "info_lbl"), f"레포 {repo or '(미설정)'}  ·  설정 {cfg_display}",
                    Qt.TextElideMode.ElideRight)
@@ -354,6 +366,18 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             upload.setText("조각 업로드 (시험)" if dry else "조각 업로드 (실제)")
             set_prop(cloud, "live", live)
             set_prop(upload, "live", live)
+
+        def _sync_detect(self) -> None:
+            self.detect_cb.setChecked(watch_on and detect.is_off(session_path.parent))
+            self.detect_cb.setToolTip(f"지금: {detect.line(session_path.parent, watch_on)}\n{self.detect_tip}")
+
+        def on_detect(self, off: bool) -> None:
+            try:
+                detect.set_off(session_path.parent, off)
+                self.append(f"[관리] 프로그램 감지 녹화 {'차단' if off else '차단 해제'}")
+            except OSError as exc:
+                self.append(f"[관리] 바꾸지 못했습니다: {exc}")
+            self._sync_detect()
 
         def _refresh(self) -> None:
             """세션 파일·실행 상태를 다시 읽어 화면 전체에 반영(작업이 끝날 때마다)."""

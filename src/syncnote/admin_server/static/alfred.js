@@ -2,10 +2,10 @@
 "use strict";
 let S=null,seq=0,timer=0,lost=false,turn=0;
 const WHAT={login:"서버 PC에서 로그인 창을 열고 세션을 새로 저장합니다.",secret:"카메라 세션을 GitHub 시크릿으로 보내고, 서버 PC의 Alfred 전용 브라우저를 지웁니다.",
-  cloud:"클라우드에서 녹화하고 결과를 릴리스에 올립니다.",upload:"쌓인 녹화 조각을 릴리스에 올립니다."};
+  cloud:"클라우드에서 녹화하고 결과를 릴리스에 올립니다.",upload:"쌓인 녹화 조각을 릴리스에 올립니다.",detect_on:"서버 PC에서 정해 둔 프로그램이 열리면 다시 자동으로 녹화합니다."};
 const btn=a=>$(`[data-act=${a}]`);
 const WORD={todo:"대기",next:"다음 할 일",running:"실행 중",done:"완료",failed:"실패"},MARK={running:"…",done:"✓",failed:"!"};
-let focus=null,open=new Set(),shownAt=0;
+let flipping=false,focus=null,open=new Set(),shownAt=0;
 const clock=s=>`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;
 const stateOf=n=>S.running&&S.running_step===n?"running":S.failed===n?"failed":S.done.includes(n)?"done":S.next===n?"next":"todo";
 /* 버튼이 꺼진 이유. 없으면 빈 글자 */
@@ -41,6 +41,8 @@ function draw(){
   up.className="btn"+(dry?"":" btn-warn");if(!dry)btn("cloud").className="btn btn-warn";
   $("#cloud-tag").hidden=dry;$("#cloud-desc").textContent=dry?"녹화만 해 보고 업로드하지 않습니다.":"녹화한 뒤 릴리스에 올립니다.";
   $("#stop").disabled=!run;
+  const sw=$("#detect");sw.checked=s.detect_off;sw.disabled=flipping||!s.watch_on;
+  $("#detect-text").textContent=!s.watch_on?"서버 PC의 설정(config.toml)에서 이미 꺼져 있습니다.":s.detect_off?`차단 중입니다${s.detect_since?`(${new Date(s.detect_since*1000).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}부터)`:""}. 풀 때까지 프로그램이 열려도 녹화하지 않습니다. 시간표 녹화와 수동 녹화는 그대로입니다.`:"서버 PC에서 정해 둔 프로그램(Zoom, Chrome 등)이 열리면 자동으로 녹화합니다. 차단하면 감지로 시작한 녹화도 저장하고 끝냅니다.";
   $("#forget").disabled=run||!s.own.length;
   $("#own").textContent=s.own.length?`서버 PC에 남아 있습니다(${s.own.join(", ")}). 그 안에 Google 로그인이 있습니다. 시크릿으로 올리면 자동으로 지워집니다.`:"없습니다. 평소 브라우저에서 로그인을 가져오지 못했을 때만 만들어집니다.";
 }
@@ -78,6 +80,7 @@ async function run(action){
 }
 document.querySelectorAll("[data-act]").forEach(b=>b.addEventListener("click",()=>run(b.dataset.act)));
 $("#dry").addEventListener("change",()=>S&&draw());
+$("#detect").addEventListener("change",async e=>{const off=e.target.checked;flipping=true;e.target.disabled=true;try{await run(off?"detect_off":"detect_on")}finally{flipping=false;if(S)draw()}});
 $("#stop").addEventListener("click",async()=>{$("#stop").disabled=true;const r=await call("/api/alfred/stop",{});await load(false);if(!r.ok)msg("중지하지 못했습니다. "+failText(r))});
 $("#copylog").addEventListener("click",async()=>{const L=$("#log"),b=$("#copylog");
   try{await navigator.clipboard.writeText(L.textContent);b.textContent="복사됨"}

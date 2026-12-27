@@ -284,3 +284,14 @@ def test_timetable_editor_still_exports_the_same_names():
     from syncnote.timetable import gui
 
     assert gui.ScreenKeeper is qt_screen.ScreenKeeper and gui.fit_rect is qt_screen.fit_rect
+
+
+def test_detect_switch_writes_the_file_and_follows_the_web(window):
+    from syncnote.recorder import detect
+    w, sess = window
+    assert not w.detect_cb.isChecked()
+    w.detect_cb.click()
+    assert detect.is_off(sess.parent)
+    detect.set_off(sess.parent, False)            # 웹에서 풂
+    w._sync_detect()
+    assert not w.detect_cb.isChecked()

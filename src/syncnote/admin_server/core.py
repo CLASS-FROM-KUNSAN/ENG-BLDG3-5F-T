@@ -456,7 +456,7 @@ class _Call:
         except apps.AppError as exc:
             up, tt_error = [], exc.message
         return _json(200, {**base, "approval_ready": c.approval.configured(),
-                           "alfred": {k: a[k] for k in ("running", "session", "verified", "failed")},
+                           "alfred": {k: a[k] for k in ("running", "session", "verified", "failed", "detect_off")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
                            "timetable_error": tt_error, "alarm": c.alarm.public(),
                            "sessions": self.gk.active(s), "events": c.audit.recent(), "seal": c.audit.public()})
