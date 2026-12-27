@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import threading
-
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -214,9 +213,7 @@ def test_with_a_real_browser_the_session_survives_closing_the_window(tmp_path, m
 
     def person(args, **kw):                                      # 로그인하고 창을 닫는 사람
         H.human = True
-        proc = real([args[0], "--no-sandbox", *args[1:]], **kw)
-
-        return proc
+        return real([args[0], "--no-sandbox", *args[1:]], **kw)
     monkeypatch.setattr(L.by_hand, "__kwdefaults__", {**L.by_hand.__kwdefaults__, "popen": person})
     state = tmp_path / "alfred_session.json"
     state.write_text("old", encoding="utf-8")

@@ -146,7 +146,7 @@ def in_use(folder: Path) -> bool:
         except OSError:
             return True
     try:
-        os.kill(int(os.readlink(folder / "SingletonLock").rpartition("-")[2]), 0)      # 이름-프로세스번호
+        os.kill(int(str((folder / "SingletonLock").readlink()).rpartition("-")[2]), 0)      # 이름-프로세스번호
         return True
     except (OSError, ValueError):
         return False

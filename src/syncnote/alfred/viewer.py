@@ -14,7 +14,6 @@ Alfred 계정은 Google 로그인이라 CI 에서 이메일/비번 자동입력�
 from __future__ import annotations
 
 import base64
-import json
 import os
 import shutil
 import subprocess
