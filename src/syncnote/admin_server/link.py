@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import time
 from pathlib import Path
 
@@ -54,15 +55,27 @@ def _routes(owner: str, repo: str):
         yield incidents.GhTransport(owner, repo)
 
 
-def _other_server(current: str, url: str) -> str:
+def _ip_of(host: str) -> str:
+    """태일넷 이름이나 주소 → 100.x. 태일넷 것이 아니거나 모르면 빈 글."""
+    from .checks import in_tailnet
+    try:
+        ip = host if host[0].isdecimal() else socket.gethostbyname(host)
+    except OSError:
+        return ""
+    return ip if in_tailnet(ip) else ""
+
+
+def _other_server(current: str, url: str, ip: str = "") -> str:
     """설명란에 다른 PC 의 관리 서버가 올라가 있고 지금 열려 있으면 그 주소. 두 PC 가 5분마다 서로 덮어쓰지 않게.
-    태일넷 주소(100.x)만 두드려 봄. 닫혀 있으면(IP 가 바뀐 옛 링크 포함) 빈 글."""
+    태일넷 주소(100.x · 이름.ts.net)만 두드려 봄. 닫혀 있으면(옛 링크 포함) 빈 글. ip 는 이 PC 의 주소:
+    http://100.x 에서 https://이름 으로 바뀔 때 자기 옛 링크를 다른 PC 로 보지 않게."""
     from .server import port_busy
 
-    m = re.search(r"관리 서버:\s*https?://(100(?:\.\d{1,3}){3}):(\d{1,5})(?!\d)", current)
+    m = re.search(r"관리 서버:\s*https?://(100(?:\.\d{1,3}){3}|(?:[A-Za-z0-9-]{1,63}\.){2,5}ts\.net):(\d{1,5})(?!\d)", current)
     if not m or f"//{m[1]}:" in url or int(m[2]) > 65535:
         return ""
-    return m[0].split(":", 1)[1].strip() if port_busy(m[1], int(m[2])) else ""
+    there = _ip_of(m[1])
+    return m[0].split(":", 1)[1].strip() if there and there != ip and port_busy(there, int(m[2])) else ""
 
 
 def _why(exc: Exception) -> str:
@@ -75,7 +88,7 @@ def _why(exc: Exception) -> str:
     return re.sub(r"\s+", " ", text)[:200] or type(exc).__name__
 
 
-def _put(t, path: str, url: str, dry_run: bool) -> tuple[bool, str]:
+def _put(t, path: str, url: str, dry_run: bool, ip: str = "") -> tuple[bool, str]:
     info = t.get_json(path)
     if not isinstance(info, dict):
         raise RuntimeError("404 저장소를 볼 수 없음")
@@ -83,7 +96,7 @@ def _put(t, path: str, url: str, dry_run: bool) -> tuple[bool, str]:
     new = merge_description(current, url)
     if new == current:
         return False, SAME
-    if other := _other_server(current, url):
+    if other := _other_server(current, url, ip):
         return False, f"다른 PC 의 관리 서버가 올라가 있습니다({other}). PC 마다 [admin_server] repo 를 다르게 적거나 한쪽 publish_link 를 끄세요."
     if dry_run:
         return True, f"(미리보기) {current!r} → {new!r}"
@@ -94,7 +107,7 @@ def _put(t, path: str, url: str, dry_run: bool) -> tuple[bool, str]:
     return True, new
 
 
-def publish(url: str, owner: str, repo: str, *, transport=None, dry_run: bool = False) -> tuple[bool, str]:
+def publish(url: str, owner: str, repo: str, *, transport=None, dry_run: bool = False, ip: str = "") -> tuple[bool, str]:
     """(바꿨는지, 설명). 실패해도 예외 없이 (False, 이유). 이미 올라가 있으면 (False, SAME)."""
     if not owner or not repo:
         return False, NO_REPO
@@ -102,7 +115,7 @@ def publish(url: str, owner: str, repo: str, *, transport=None, dry_run: bool = 
     why = NO_LOGIN
     for t in routes:
         try:
-            return _put(t, f"/repos/{owner}/{repo}", url, dry_run)
+            return _put(t, f"/repos/{owner}/{repo}", url, dry_run, ip)
         except Exception as exc:  # noqa: BLE001 — 게시 실패로 서버를 멈추지 않음
             log.debug("설명란 게시 실패(%s): %s", getattr(t, "name", "?"), exc)
             why = _why(exc)
@@ -122,7 +135,7 @@ class Status:
         except (OSError, ValueError):
             return {}
 
-    def write(self, *, ok: bool, msg: str, url: str, repo: str) -> None:
+    def write(self, *, ok: bool, msg: str, url: str, repo: str, tls: str = "") -> None:
         """결과가 바뀐 때만 로그(실패하면 5분마다 다시 하므로)."""
         was = self.read()
         if (was.get("ok"), was.get("msg"), was.get("url")) != (ok, msg, url):
@@ -133,7 +146,7 @@ class Status:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name("link.json.tmp")
-            tmp.write_text(json.dumps({"ok": ok, "msg": msg, "url": url, "repo": repo, "at": time.time()}, ensure_ascii=False),
+            tmp.write_text(json.dumps({"ok": ok, "msg": msg, "url": url, "repo": repo, "tls": tls, "at": time.time()}, ensure_ascii=False),
                            encoding="utf-8")
             tmp.replace(self.path)
         except OSError as exc:
@@ -152,6 +165,8 @@ def report(cfg, state_dir: Path) -> list[tuple[str, str, str]]:
     up = bool(host) and port_busy(host[1], int(host[2]))
     out = [("O", "서버", f"{url} 열려 있음") if up else
            ("-", "서버", "열려 있지 않음 — " + (str(last.get("msg")) if not url else "scripts\\admin_server.bat 을 실행하세요"))]
+    if last.get("tls"):                                # 인증서를 못 받았거나 갱신하지 못함
+        out.append(("-" if url.startswith("https") else "X", "HTTPS", str(last["tls"])))
     if bool(cfg.get("admin_server.publish_link", True)) and url:
         when = time.strftime("%m-%d %H:%M", time.localtime(float(last.get("at") or 0)))
         out.append(("O", "설명란 링크", f"{last.get('repo')} ({when})") if last.get("ok") else

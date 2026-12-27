@@ -108,10 +108,10 @@ class Channel:
         finally:
             self._slots.release()
 
-    def publish(self, link: Path, *, host: str, port: int, https: bool) -> None:
+    def publish(self, link: Path, *, host: str, port: int, https: bool, name: str = "") -> None:
         """웹 쪽이 따라 열 주소와 열쇠. 같은 폴더에서 바꿔치기하므로 권한은 폴더 것을 물려받습니다."""
         tmp = link / "web.json.new"
-        tmp.write_text(json.dumps({"host": host, "port": port, "https": https, "core_port": self.port,
+        tmp.write_text(json.dumps({"host": host, "port": port, "https": https, "name": name, "core_port": self.port,
                                    "key": self.key.hex()}), encoding="utf-8")
         tmp.replace(link / "web.json")
 

@@ -1,8 +1,8 @@
 # 상시 관리 서버 (Tailscale 망 안)
 
 각 PC 가 로그온하면 작업 스케줄러 **AdminServer**(`scripts/admin_server.bat`)가
-`python -m syncnote admin-server` 를 띄웁니다. 주소는 `http://<이 PC 의 태일넷 IP>:8765`
-(설정으로 https) 이고, **같은 tailnet 에 로그인한 기기에서만** 열립니다.
+`python -m syncnote admin-server` 를 띄웁니다. 주소는 `https://<이 PC 의 Tailscale 이름>:8765`
+(아래 "HTTPS") 이고, **같은 tailnet 에 로그인한 기기에서만** 열립니다.
 
 ## 게이트 3개 (화면: `src/syncnote/admin_server/static/`, 모양 규칙은 [DESIGN.md](DESIGN.md))
 
@@ -34,7 +34,22 @@
   다음 요청으로 읽히지 않게 하고, 서버를 닫거나 열쇠를 바꾸면 열린 연결도 같이 끊음.
 - gzip: 쿠키가 SameSite=Strict 라 다른 사이트가 로그인된 요청을 보내 압축 크기를 재어 볼 수 없음(BREACH).
 - 비밀번호는 비교만 하고 로그·이슈에 남기지 않음(통과·실패·잠김만 IP·기기 이름과 함께 기록).
-- https = true 면 `tailscale cert` 로 받은 인증서(TLS 1.3).
+- `https = true`(기본)면 `tailscale cert` 로 받은 인증서(TLS 1.3). 아래 "HTTPS".
+
+## HTTPS
+
+**준비(한 번)**: Tailscale 관리 콘솔 → DNS → MagicDNS 와 **HTTPS Certificates** 켜기. 인증서를 받으면 이 PC 의 전체 이름이 공개
+인증서 장부(Certificate Transparency)에 남고 지울 수 없습니다. 중계를 `serve` 로 연 적이 있으면 이미 켜져 있고 이미 남아 있습니다.
+
+| 상황 | 하는 일(`cert.py`) |
+|---|---|
+| 30일 안에 끝남, PC 이름이 바뀜 | 새로 받음. 12시간마다 봄. 다시 켜지 않아도 새 연결부터 새 인증서 |
+| 새로 받지 못함 | 지금 것이 아직 맞으면 그대로 쓰고 1시간마다 다시 해 봄 |
+| 처음부터 없거나 끝내 만료됨 | `http://<태일넷 IP>` 로 엶. 나중에 받으면 스스로 https 로 바꾸고 설명란 링크도 고침 |
+| 옛 `http://` 즐겨찾기 | 이 서버의 https 주소로 보냄 |
+
+http 로 열렸으면 `scripts\admin_link.bat` 이나 `doctor.bat` 의 `관리 서버` 칸에 이유가 나옵니다. 예전에 만든 `config.toml` 에
+`https = false` 가 적혀 있으면 그것이 이기므로 지우거나 `true` 로 바꾸세요.
 
 ## 접속 링크 게시
 
@@ -43,7 +58,7 @@
 
 `publish_link = true`(기본)면 그 저장소 **설명란**에 `관리 서버: <URL>` 구간을 넣고,
 서버가 켜져 있는 동안 **5분마다** 설명란을 읽어, 링크가 없거나 IP·포트가 바뀌었으면 그 구간만 고칩니다(다른 글은 그대로).
-다른 PC 의 관리 서버 링크가 있고 그 서버가 열려 있으면 덮어쓰지 않습니다. 100.x 주소는 망 밖에서
+다른 PC 의 관리 서버 링크가 있고 그 서버가 열려 있으면 덮어쓰지 않습니다. 이 주소들은 망 밖에서
 열리지 않지만 **공개 저장소면 기기 이름·주소는 보입니다**.
 미리 보기: `python -m syncnote admin-server --publish-only --dry-run`.
 

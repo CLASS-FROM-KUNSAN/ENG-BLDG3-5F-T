@@ -1856,10 +1856,11 @@ min_age_hours = 24
 #   false = 끔 — 작업이 떠도 바로 끝남
 enabled = true
 port = 8765                  # 태일넷 IP 의 이 포트에 엶(이미 쓰이면 '실행 중' 으로 보고 끝냄)
-# 주소 방식(태일넷은 WireGuard 로 이미 암호화)
-#   true  = 켬 — tailscale cert 로 https://<기기>.<tailnet>.ts.net:<port>
-#   false = 끔 — http://<태일넷 IP>:<port> [기본]
-https = false
+# 주소 방식(태일넷은 WireGuard 로 이미 암호화). 켜면 이 PC 의 Tailscale 이름이 공개 인증서 장부에 남습니다.
+# 먼저 Tailscale 관리 콘솔의 DNS 화면에서 MagicDNS 와 HTTPS Certificates 를 켜야 합니다. 인증서를 못 받으면 http 로 엽니다.
+#   true  = 켬 — tailscale cert 로 https://<기기>.<tailnet>.ts.net:<port> [기본]
+#   false = 끔 — http://<태일넷 IP>:<port>
+https = true
 allowed_devices = []         # 비우면 같은 tailnet 의 모든 기기. 예: ["my-phone", "my-laptop"]
 session_idle_minutes = 30    # 이만큼 아무것도 안 하면 게이트부터 다시(절대 8시간)
 # 관리 서버가 쓸 저장소 "owner/repo" — 승인 코드를 올릴 곳, 소유자 확인, 접속 링크. 하나만 적습니다.

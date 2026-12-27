@@ -240,6 +240,33 @@ class Talk(BaseHTTPRequestHandler):
 
 class _Server(Lines, ThreadingHTTPServer):
     daemon_threads = True
+    tls: ssl.SSLContext | None = None
+    base = ""                                         # https 로 열 때의 주소(https://이름:포트)
+
+    def process_request_thread(self, request, client_address) -> None:
+        if self.tls is not None:                      # 첫 글자를 봐야 하므로 받는 실이 아니라 여기서(느린 상대가 다른 사람을 막지 않게)
+            try:
+                request.settimeout(Talk.timeout)
+                if request.recv(1, socket.MSG_PEEK) != b"\x16":
+                    self._point(request)
+                    return self.shutdown_request(request)
+                request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+            except OSError:
+                return self.shutdown_request(request)
+        super().process_request_thread(request, client_address)
+
+    def _point(self, sock: socket.socket) -> None:
+        """https 주소에 http 로 온 사람(옛 즐겨찾기)을 https 로. 가는 곳은 이 서버의 이름뿐이고 상대가 적은 Host 는 안 씀."""
+        with sock.makefile("rb") as f:
+            line = f.readline(MAX_TARGET + 64).split()
+            for _ in range(100):                      # 읽지 않고 끊으면 답이 지워질 수 있음
+                if f.readline(8192) in (b"\r\n", b"\n", b""):
+                    break
+        if not self.base or len(line) != 3 or line[0] not in (b"GET", b"HEAD"):
+            return
+        path = normalize_target(line[1].decode("latin-1")) or "/"
+        sock.sendall(f"HTTP/1.1 302 Found\r\nLocation: {self.base}{path}\r\nCache-Control: no-store\r\n"
+                     "Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
 
     def server_bind(self) -> None:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)     # Windows: 다른 프로그램이 같은 포트를 가로채지 못하게
@@ -249,7 +276,8 @@ class _Server(Lines, ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | None = None) -> ThreadingHTTPServer:
+def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | None = None,
+              name: str = "") -> ThreadingHTTPServer:
     secure = ssl_ctx is not None
 
     class Handler(Talk):
@@ -342,8 +370,9 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
             return self._pass("POST", body) if body else self._error("bad_request")
 
     srv = _Server((host, port), Handler)
-    if ssl_ctx is not None:
-        srv.socket = ssl_ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    srv.tls = ssl_ctx
+    if ssl_ctx is not None and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", name):
+        srv.base = f"https://{name}:{srv.server_address[1]}"
     return srv
 
 
@@ -358,20 +387,29 @@ def tls_context(crt: str, key: str) -> ssl.SSLContext:
 # 따로 돌 때: 본체가 link 폴더에 적어 둔 web.json 을 따라 열고, 바뀌면 다시 엽니다
 # ---------------------------------------------------------------------------
 def main(link: Path, *, wait: float = 5.0) -> None:
-    cfg_path, srv, seen = link / "web.json", None, None
+    cfg_path, srv, seen, ctx, stamp = link / "web.json", None, None, None, None
+    crt, key = link / "server.crt", link / "server.key"
+
+    def stamps() -> tuple[int, int]:
+        return crt.stat().st_mtime_ns, key.stat().st_mtime_ns
     while True:
         try:
             raw = cfg_path.read_bytes()
             if raw != seen:
                 cfg = json.loads(raw)
-                ctx = tls_context(str(link / "server.crt"), str(link / "server.key")) if cfg["https"] else None
+                stamp = stamps() if cfg["https"] else None
+                ctx = tls_context(str(crt), str(key)) if cfg["https"] else None
                 if srv is not None:
                     srv.shutdown()
                     srv.server_close()
                     srv = None
-                srv = make_http(cfg["host"], cfg["port"], ChannelClient(cfg["core_port"], bytes.fromhex(cfg["key"])), ctx)
+                srv = make_http(cfg["host"], cfg["port"], ChannelClient(cfg["core_port"], bytes.fromhex(cfg["key"])), ctx,
+                                str(cfg.get("name", "")))
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
                 seen = raw
+            elif ctx is not None and (now := stamps()) != stamp:      # 본체가 인증서를 갱신함. 새 연결부터 새것
+                ctx.load_cert_chain(str(crt), str(key))
+                stamp = now
         except (OSError, ValueError, KeyError):        # 본체가 아직 안 떴거나 태일넷 IP 가 아직 없음 — 다시
             pass
         time.sleep(wait)

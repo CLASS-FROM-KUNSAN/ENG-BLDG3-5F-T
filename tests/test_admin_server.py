@@ -322,7 +322,7 @@ def test_link_is_checked_every_five_minutes_and_put_back(tmp_path, monkeypatch):
     monkeypatch.setattr(channel, "installed", lambda: False)
     monkeypatch.setattr(server, "port_busy", lambda h, p: False)
     monkeypatch.setattr(link, "_routes", lambda o, r: [t])
-    monkeypatch.setattr(server.web, "make_http", lambda *a: NS(serve_forever=lambda: None, shutdown=lambda: None))
+    monkeypatch.setattr(server.web, "make_http", lambda *a: NS(serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
     for name in ("Keeper", "Watcher", "Sweeper"):
         monkeypatch.setattr(server, name, lambda *a, **k: NS(start=lambda: None, stop=lambda: None, every=lambda *a: None, run=None, kick=None))
     monkeypatch.setattr(server.console, "Console", lambda *a: NS(start=lambda: None, close=lambda: None))

@@ -1,4 +1,4 @@
-"""상시 관리 서버 — Tailscale 망 안에서 `http://<태일넷 IP>:<포트>`(설정으로 https). 여기서는 조립만 합니다.
+"""상시 관리 서버 — Tailscale 망 안에서 `https://<이 PC 의 Tailscale 이름>:<포트>`(인증서를 못 받으면 http). 여기서는 조립만 합니다.
 
 권한별로 나뉜 부분(docs/ADMIN_SERVER.md "권한 분리"):
 - web.py      권한 없음 — 브라우저를 상대. 낮은 Windows 계정(LOCAL SERVICE)으로 따로 돎
@@ -20,7 +20,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from ..logging_setup import get as get_logger
-from . import channel, checks, console, link, web
+from . import cert, channel, checks, console, link, web
 from .alarm import Alarm
 from .alarm import path_of as alarm_path
 from .anchor import Anchors, Keeper
@@ -49,23 +49,26 @@ def make_server(host: str, port: int, *, ssl_ctx: ssl.SSLContext | None = None, 
 def port_busy(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(1.0)
-        return s.connect_ex((host, port)) == 0
+        try:
+            return s.connect_ex((host, port)) == 0
+        except OSError:                                  # 이름을 모름
+            return False
 
 
-def _cert(dns_name: str, d: Path) -> bool:
-    """tailscale cert 로 d 에 server.crt/key 를 둠. 실패하면 False(http 로 계속)."""
-    from ..stream import tailnet
-
-    crt, key = d / "server.crt", d / "server.key"
+def _stamp(path: str) -> int:
     try:
-        d.mkdir(parents=True, exist_ok=True)
-        if not (crt.exists() and time.time() - crt.stat().st_mtime < 60 * 24 * 3600):   # 90일 인증서 — 60일마다
-            tailnet._run(tailnet.find_exe(), "cert", "--cert-file", str(crt), "--key-file", str(key), dns_name,
-                         timeout=120)
-        web.tls_context(str(crt), str(key))
-        return True
-    except Exception as exc:  # noqa: BLE001
-        log.warning("https 인증서(tailscale cert)를 쓰지 못해 http 로 엽니다: %s", exc)
+        return Path(path).stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def speaks_https(host: str, port: int) -> bool:
+    """열려 있는 서버가 https 로 답하는지. 설정을 바꾸고 아직 다시 켜지 않았을 수 있어 직접 물어봄(누구인지는 안 봄)."""
+    ctx = ssl._create_unverified_context()  # noqa: S323 — 비밀을 보내지 않음
+    try:
+        with socket.create_connection((host, port), timeout=3) as s, ctx.wrap_socket(s):
+            return True
+    except OSError:
         return False
 
 
@@ -97,7 +100,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         log.info("관리 서버가 꺼져 있습니다([admin_server] enabled = false)")
         return 0
     port = int(ac.get("port", 8765))
-    want_https = bool(ac.get("https", False))
+    want_https = bool(ac.get("https", True))
     owner, repo = admin_repo(cfg)
     devices = checks.DeviceList()
     allowed = list(ac.get("allowed_devices", []) or [])
@@ -126,20 +129,29 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         log.info("관리 서버 본체가 이미 실행 중입니다")
         return 0
     cert_dir = link_dir if split else Layout(cfg.data_dir).state / "admin_server"
-    https = bool(want_https and node.dns_name and _cert(node.dns_name, cert_dir))
+    got = cert.ensure(node.dns_name, cert_dir) if want_https else cert.Got(False)
+    if got.why:
+        log.warning("%s: %s", "https 인증서를 갱신하지 못했습니다" if got.ok else "https 로 열지 못해 http 로 엽니다", got.why)
+    https = got.ok
+    if publish_only and port_busy(node.ipv4, port):      # 실제로 열려 있는 쪽의 주소를 올림
+        https = speaks_https(node.ipv4, port)
     url = link.server_url(node.ipv4, port, https=https, dns_name=node.dns_name)
     if publish_only:
-        changed, msg = link.publish(url, owner, repo, dry_run=dry_run)
+        changed, msg = link.publish(url, owner, repo, dry_run=dry_run, ip=node.ipv4)
         ok = changed or msg == link.SAME
         if not dry_run:
-            link.Status(Layout(cfg.data_dir).state).write(ok=ok, msg=msg, url=url, repo=f"{owner}/{repo}")
+            link.Status(Layout(cfg.data_dir).state).write(ok=ok, msg=msg, url=url, repo=f"{owner}/{repo}", tls=got.why)
         print(f"주소      {url}\n저장소    {owner}/{repo}\n설명란    {'[O]' if ok else '[X]'} {msg}")
         up = port_busy(node.ipv4, port)
+        if want_https:
+            print("HTTPS     " + ("[O]" if https and not got.why else "[X] " + (
+                got.why or "인증서는 있지만 서버가 아직 http 입니다. 관리 서버를 다시 켜세요.")))
         print("서버      " + ("[O] 열려 있음" if up else "[X] 열려 있지 않음 — 링크를 눌러도 안 열립니다. scripts\\admin_server.bat 을 실행하세요."))
         return 0 if ok else 1
     if not split and port_busy(node.ipv4, port):
         log.info("관리 서버가 이미 실행 중입니다(%s)", url)
         return 0
+    pair = (str(cert_dir / "server.crt"), str(cert_dir / "server.key"))
     label = f"{node.dns_name.split('.')[0] or node.host_name} ({node.ipv4}:{port})"
     audit = Audit(Layout(cfg.data_dir).state / "admin_server" / "audit.jsonl")
     forget_old_key()
@@ -181,17 +193,29 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
 
         def republish() -> None:
             if control.active() is None:
-                chan.publish(link_dir, host=node.ipv4, port=port, https=https)
+                chan.publish(link_dir, host=node.ipv4, port=port, https=https, name=node.dns_name)
         republish()
+        reopen = republish
         rotate = lambda: chan.rotate(link_dir)  # noqa: E731
         stop = chan.close
     else:
         log.warning("관리 서버의 웹과 본체가 같은 계정에서 돕니다. 나누려면 scripts\\admin_web_task.ps1 을 한 번 실행하세요")
-        ctx = web.tls_context(str(cert_dir / "server.crt"), str(cert_dir / "server.key")) if https else None
         core = Core(**core_args)
-        srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx)
-        threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
-        stop = srv.shutdown
+        web_now: dict = {}
+
+        def reopen() -> None:
+            stop()
+            ctx = web.tls_context(*pair) if https else None
+            srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx, node.dns_name)
+            web_now.update(srv=srv, ctx=ctx, stamp=_stamp(pair[0]))
+            threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
+
+        def stop() -> None:
+            srv = web_now.pop("srv", None)
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+        reopen()
         republish = rotate = lambda: None  # noqa: E731
 
     def seal_broken(why: str) -> None:
@@ -212,17 +236,35 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     con = console.Console(core.console, state)
     con.start()
     log.info("관리 서버를 열었습니다: %s", url)
+    looked = time.time()
     try:
         while True:
+            if want_https and time.time() - looked >= (cert.RETRY_SEC if got.why else cert.CHECK_SEC):
+                looked, was = time.time(), got.why
+                got = cert.ensure(node.dns_name, cert_dir)
+                if got.why and got.why != was:
+                    log.warning("https 인증서: %s", got.why)
+                if got.ok != https:                      # 이제 받았거나(http → https) 끝내 만료됨(https → http)
+                    https = got.ok
+                    url = link.server_url(node.ipv4, port, https=https, dns_name=node.dns_name)
+                    log.warning("관리 서버 주소가 바뀌었습니다: %s", url)
+                    reopen()
+            if https and not split and _stamp(pair[0]) != web_now["stamp"]:      # admin_link.bat 이 받아 놓은 것도.
+                web_now["ctx"].load_cert_chain(*pair)    # 새 연결부터 새 인증서(나뉜 웹은 파일을 보고 스스로 바꿈)
+                web_now["stamp"] = _stamp(pair[0])
             if bool(ac.get("publish_link", True)):       # 매번 설명란을 읽어 보고, 없거나 다르면 다시 올림
-                changed, msg = link.publish(url, owner, repo)
+                changed, msg = link.publish(url, owner, repo, ip=node.ipv4)
                 ok = changed or msg == link.SAME
-                link.Status(state).write(ok=ok, msg=msg, url=url, repo=f"{owner}/{repo}")
+                link.Status(state).write(ok=ok, msg=msg, url=url, repo=f"{owner}/{repo}", tls=got.why)
             time.sleep(link.CHECK_SEC)
             try:                                         # 태일넷 IP 가 바뀌면 다시 열기(작업 스케줄러가 곧 다시 띄움)
-                now_ip = tailnet.status(tailnet.find_exe()).ipv4
+                seen = tailnet.status(tailnet.find_exe())
+                now_ip, now_name = seen.ipv4, seen.dns_name
             except Exception:  # noqa: BLE001
-                now_ip = node.ipv4
+                now_ip, now_name = node.ipv4, node.dns_name
+            if want_https and now_name and now_name != node.dns_name:
+                log.warning("이 PC 의 Tailscale 이름이 바뀌어(%s → %s) 관리 서버를 다시 엽니다", node.dns_name, now_name)
+                return 0
             if now_ip and now_ip != node.ipv4:
                 log.warning("태일넷 IP 가 바뀌어(%s → %s) 관리 서버를 다시 엽니다", node.ipv4, now_ip)
                 return 0
