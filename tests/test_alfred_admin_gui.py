@@ -30,6 +30,19 @@ def test_alfred_argv_login_default_profile_omitted():
     assert "--copy-profile" not in argv
 
 
+def test_alfred_argv_login_browser():
+    assert "--browser" not in a.alfred_argv("login")             # 자동은 플래그 생략
+    argv = a.alfred_argv("login", browser="edge")
+    assert argv[argv.index("--browser"):argv.index("--browser") + 2] == ["--browser", "edge"]
+
+
+def test_browser_items_match_ui_combo():
+    ui = a.UI_FILE.read_text(encoding="utf-8")
+    combo = ui[ui.index('name="browser_box"'):]
+    combo = combo[:combo.index("</widget>")]
+    assert combo.count("<item>") == len(a.BROWSER_ITEMS) == 3
+
+
 def test_alfred_argv_verify_and_view():
     v = a.alfred_argv("verify-session", state="s.json", expect_account="a@b.com",
                       expect_device="dev1")

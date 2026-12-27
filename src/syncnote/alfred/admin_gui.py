@@ -49,6 +49,7 @@ def alfred_base(config: str | None = None) -> list[str]:
 
 def alfred_argv(action: str, *, config: str | None = None, state: str | None = None,
                 copy_profile: bool = False, chrome_profile: str = "Default",
+                browser: str = "auto",
                 wait: float | int | None = None, expect_account: str = "",
                 expect_device: str = "", minutes: float | int | None = None,
                 repo: str = "", dry_run: bool = False) -> list[str]:
@@ -62,6 +63,8 @@ def alfred_argv(action: str, *, config: str | None = None, state: str | None = N
             argv += ["--copy-profile"]
         if chrome_profile and chrome_profile != "Default":
             argv += ["--chrome-profile", chrome_profile]
+        if browser and browser != "auto":
+            argv += ["--browser", browser]
         if wait:
             argv += ["--wait", str(wait)]
     elif action == "verify-session":
@@ -136,9 +139,12 @@ PREFERRED_SIZE_WH = (920, 820)      # 원하는 크기 — 실제로는 작업 �
 # admin_window.ui 에서 찾는 위젯. 이름을 바꾸면 창이 동작하지 않습니다(테스트가 확인).
 ACTION_BUTTONS = ("login_btn", "verify_btn", "secret_btn", "cloud_btn",
                   "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn")
+# 브라우저 선택 칸의 항목 순서(admin_window.ui 의 browser_box 와 같아야 함) → --browser 값
+BROWSER_ITEMS = ("auto", "chrome", "edge")
+
 REQUIRED_WIDGETS = (
     "pill", "sessionBar", "sess_state", "sess_lbl", "info_lbl", "miss_banner",
-    "copy_cb", "profile_edit", "wait_spin", "acc_edit", "dev_edit", "min_spin", "dry_cb",
+    "copy_cb", "browser_box", "profile_edit", "wait_spin", "acc_edit", "dev_edit", "min_spin", "dry_cb",
     "log", "stop_btn", "clear_btn", "copy_btn", "theme_box",
     *ACTION_BUTTONS,
     *(f"step{n}" for n in STEPS), *(f"step{n}_badge" for n in STEPS),
@@ -274,6 +280,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             self.session_bar: QFrame = f(QFrame, "sessionBar")
             self.sess_state: QLabel = f(QLabel, "sess_state")
             self.copy_cb: QCheckBox = f(QCheckBox, "copy_cb")
+            self.browser_box: QComboBox = f(QComboBox, "browser_box")
             self.profile_edit: QLineEdit = f(QLineEdit, "profile_edit")
             self.wait_spin: QSpinBox = f(QSpinBox, "wait_spin")
             self.acc_edit: QLineEdit = f(QLineEdit, "acc_edit")
@@ -297,7 +304,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 b.clicked.connect(slot)
                 self.actions_[name] = b
             theme: QComboBox = f(QComboBox, "theme_box")
-            for x in (self.wait_spin, self.min_spin, theme):
+            for x in (self.wait_spin, self.min_spin, theme, self.browser_box):
                 qt_theme.no_wheel(x)
             theme.setCurrentIndex(list(qt_theme.MODES).index(qt_theme.mode()))
             theme.activated.connect(lambda i: qt_theme.set_mode(list(qt_theme.MODES)[i]))
@@ -460,6 +467,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
         def on_login(self) -> None:
             self._start(self._av("login", copy_profile=self.copy_cb.isChecked(),
+                                  browser=BROWSER_ITEMS[max(0, self.browser_box.currentIndex())],
                                   chrome_profile=self.profile_edit.text().strip() or "Default",
                                   wait=self.wait_spin.value()), "로그인 · 세션 저장", step=1)
 

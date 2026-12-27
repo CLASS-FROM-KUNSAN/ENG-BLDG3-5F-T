@@ -58,10 +58,81 @@ def _launch(pw, *, headless: bool, args: list[str] | None = None):
         raise
 
 
+# 평소 쓰는 브라우저 프로필로 로그인 세션을 가져올 수 있는 것. 둘 다 Chromium 이라 같은 방식으로 엽니다.
+#   channel   : Playwright 가 설치된 브라우저를 고르는 이름
+#   exe       : 실행 중인지 볼 프로세스 이름(프로필을 직접 열 때는 닫혀 있어야 함)
+#   data      : %LOCALAPPDATA% 아래 사용자 데이터 폴더
+#   installed : 설치 확인용 실행 파일 위치(Program Files 기준)
+BROWSERS: dict[str, dict] = {
+    "chrome": {"name": "Chrome", "channel": "chrome", "exe": "chrome.exe",
+               "data": ("Google", "Chrome", "User Data"),
+               "installed": ("Google/Chrome/Application/chrome.exe",)},
+    "edge": {"name": "Edge", "channel": "msedge", "exe": "msedge.exe",
+             "data": ("Microsoft", "Edge", "User Data"),
+             "installed": ("Microsoft/Edge/Application/msedge.exe",)},
+}
+BROWSER_CHOICES = ("auto", *BROWSERS)
+NO_BROWSER = ("Chrome 도 Edge 도 찾지 못했습니다. 둘 중 하나를 설치하고 그 브라우저로 alfred.camera 에 로그인한 뒤 "
+              "다시 하세요.")
+
+
+def _local() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local"))
+
+
+def user_data_dir(browser: str = "chrome") -> Path:
+    """이 PC 에서 평소 쓰는 그 브라우저의 사용자 데이터 폴더."""
+    return _local().joinpath(*BROWSERS[browser]["data"])
+
+
 def chrome_user_data_dir() -> Path:
-    """이 PC 의 '평소 쓰는 Chrome' 사용자 데이터 폴더."""
-    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(local) / "Google" / "Chrome" / "User Data"
+    """이 PC 의 '평소 쓰는 Chrome' 사용자 데이터 폴더(예전 이름, user_data_dir('chrome') 와 같음)."""
+    return user_data_dir("chrome")
+
+
+def installed(browser: str) -> bool:
+    """그 브라우저가 이 PC 에 있는가. 실행 파일(Program Files·사용자 설치) 또는 사용자 데이터 폴더로 봄."""
+    spec = BROWSERS[browser]
+    roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")] + [str(_local())]
+    if any(r and Path(r, rel).exists() for r in roots for rel in spec["installed"]):
+        return True
+    return user_data_dir(browser).is_dir()
+
+
+def has_alfred_login(browser: str, profile: str = "Default") -> bool:
+    """그 브라우저 프로필의 쿠키 파일에 alfred.camera 가 들어 있는가(값은 암호화돼 있어도 도메인은 그대로 적힘).
+    실행 중이라 파일이 잠겨 있으면 모른다고 보고 False."""
+    base = user_data_dir(browser) / profile
+    for rel in ("Network/Cookies", "Cookies"):
+        try:
+            with (base / rel).open("rb") as f:
+                if b"alfred.camera" in f.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def pick_browser(choice: str = "auto", profile: str = "Default") -> str:
+    """쓸 브라우저 이름(chrome|edge). auto: Alfred 로그인 흔적이 있는 쪽 → 설치된 쪽(Chrome 먼저).
+    직접 고른 것이 없으면 그 이유로 RuntimeError."""
+    choice = (choice or "auto").strip().lower()
+    if choice in BROWSERS:
+        if not installed(choice):
+            other = next(b for b in BROWSERS if b != choice)
+            raise RuntimeError(f"{BROWSERS[choice]['name']} 가 이 PC 에 없습니다. 설치하거나 브라우저를 "
+                               f"'{BROWSERS[other]['name']}' 또는 '자동' 으로 바꾸세요.")
+        return choice
+    if choice != "auto":
+        raise RuntimeError(f"모르는 브라우저입니다: {choice!r} (auto · chrome · edge)")
+    found = [b for b in BROWSERS if installed(b)]
+    if not found:
+        raise RuntimeError(NO_BROWSER)
+    logged = [b for b in found if has_alfred_login(b, profile)]
+    pick = (logged or found)[0]
+    log.info("브라우저 자동 선택: %s (%s)", BROWSERS[pick]["name"],
+             "alfred.camera 로그인 흔적 있음" if logged else "설치된 것 중 먼저")
+    return pick
 
 
 def _safe_copy(src: Path, dst: Path) -> None:
@@ -113,23 +184,29 @@ def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
     return {"cookies": cookies, "origins": origins}
 
 
-def _chrome_running() -> bool:
-    """이 Windows 사용자 세션에 chrome.exe 가 떠 있는지(프로필 잠금 판단용)."""
+def _running(browser: str = "chrome") -> bool:
+    """이 Windows 사용자 세션에 그 브라우저가 떠 있는지(프로필 잠금 판단용)."""
     if os.name != "nt":
         return False
+    exe = BROWSERS[browser]["exe"]
     try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH"],
                              capture_output=True, text=True, encoding="utf-8",
                              errors="replace", check=False).stdout or ""
     except OSError:
         return False
-    return "chrome.exe" in out.lower()
+    return exe in out.lower()
+
+
+def _chrome_running() -> bool:
+    """예전 이름(_running('chrome') 와 같음)."""
+    return _running("chrome")
 
 
 def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None = None,
                  channel: str = "chrome", profile_dir: Path | None = None,
                  use_real_chrome: bool = False, chrome_profile: str = "Default",
-                 copy_profile: bool = False) -> Path:
+                 copy_profile: bool = False, browser: str = "auto") -> Path:
     """창 있는 **진짜 Chrome** 으로 url 을 열고, (이미 로그인돼 있으면) 세션을 state_path 에 저장.
 
     Google OAuth 는 Playwright 가 제어하는 브라우저에서 '안전하지 않은 브라우저' 로 끝내 막습니다
@@ -144,25 +221,34 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
       로그인 화면이 뜰 수 있습니다(그때는 copy_profile 없이 Chrome 닫고 다시 하세요).
     use_real_chrome=False 면 전용 프로필에서 직접 로그인(대개 Google 이 막음 — 되면 좋고).
     wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
+    browser: auto|chrome|edge — 평소 프로필을 열 브라우저. auto 는 Alfred 로그인 흔적이 있는 쪽,
+      없으면 설치된 쪽(Chrome 먼저). 기본 브라우저가 Edge 인 PC 를 위해 있습니다.
     """
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     copy_dir = None
+    if use_real_chrome:
+        b = pick_browser(browser, chrome_profile)
+        name, channel = BROWSERS[b]["name"], BROWSERS[b]["channel"]
+    elif (browser or "auto").lower() in BROWSERS:
+        name, channel = BROWSERS[browser.lower()]["name"], BROWSERS[browser.lower()]["channel"]
+    else:
+        name = "Chrome"
     if use_real_chrome and copy_profile:
         copy_dir = state_path.parent / "alfred_chrome_copy"
         shutil.rmtree(copy_dir, ignore_errors=True)
-        print("[alfred] 실행 중인 Chrome 을 닫지 않도록 프로필을 임시 복사합니다(쿠키 복호화는 같은 "
+        print(f"[alfred] 실행 중인 {name} 을(를) 닫지 않도록 프로필을 임시 복사합니다(쿠키 복호화는 같은 "
               "사용자라 가능)...")
-        copy_chrome_profile(chrome_user_data_dir(), chrome_profile, copy_dir)
+        copy_chrome_profile(user_data_dir(b), chrome_profile, copy_dir)
         profile = copy_dir
         prof_args = [f"--profile-directory={chrome_profile}"]
     elif use_real_chrome:
-        if _chrome_running():
+        if _running(b):
             raise RuntimeError(
-                "Chrome 이 실행 중입니다. 평소 프로필을 직접 열려면 Chrome 을 **완전히 닫고** 다시 "
+                f"{name} 이(가) 실행 중입니다. 평소 프로필을 직접 열려면 {name} 을(를) **완전히 닫고** 다시 "
                 "실행하세요(트레이·백그라운드 포함). 닫기 싫으면 --copy-profile 로 복사본을 쓰세요.")
-        profile = chrome_user_data_dir()
-        print(f"[alfred] 평소 Chrome 프로필을 직접 엽니다: {profile} (프로필 '{chrome_profile}')")
+        profile = user_data_dir(b)
+        print(f"[alfred] 평소 {name} 프로필을 직접 엽니다: {profile} (프로필 '{chrome_profile}')")
         prof_args = [f"--profile-directory={chrome_profile}"]
     else:
         profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"
@@ -183,13 +269,13 @@ def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None
             except Exception as exc:            # noqa: BLE001 — Chrome 없으면 번들로
                 if use_real_chrome:
                     raise                       # 사본엔 번들 폴백이 의미 없음(복사/경로 문제면 재시도)
-                log.warning("진짜 Chrome(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
-                            "(Google 로그인이 막힐 수 있음): %s", channel, exc)
+                log.warning("진짜 %s(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
+                            "(Google 로그인이 막힐 수 있음): %s", name, channel, exc)
                 ctx = pw.chromium.launch_persistent_context(**launch)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto(url, wait_until="domcontentloaded")
             if use_real_chrome:
-                print("\n[alfred] 당신의 Chrome 프로필(사본)로 열었습니다 — 이미 로그인돼 있으면 로그인 불필요.")
+                print(f"\n[alfred] 당신의 {name} 프로필로 열었습니다 — 이미 로그인돼 있으면 로그인 불필요.")
                 print("[alfred] 카메라 **라이브뷰**가 보이는지 확인하세요(안 보이면 거기서 라이브뷰로 이동).")
             else:
                 print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
