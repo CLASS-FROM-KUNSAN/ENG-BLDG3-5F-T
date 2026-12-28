@@ -23,6 +23,7 @@ fetch('/v2.5/device/camera?ctype=3').then(r=>r.json()).then(async d=>{
   let cam=d.devices.find(x=>x.jid===id)||d.devices[0]; if(M==='wrong') cam=d.devices.find(x=>x.jid!==id);
   T.setAttribute('aria-label',cam.label);
   if(M==='offline'){document.getElementById('t').textContent=cam.label+' Offline';return}
+  if(M==='offline-real'){T.removeAttribute('data-tour');T.setAttribute('role','button');T.setAttribute('aria-label',cam.label+' – Offline');return}
   const s=document.createElement('canvas'); s.width=480; s.height=640; const g=s.getContext('2d'); let n=0;
   const stop=M==='stall'&&opens===1?120:1e9;
   setInterval(()=>{if(n>stop)return; n++; g.fillStyle='hsl('+n%360+',80%,50%)'; g.fillRect(0,0,480,640)},50);
@@ -164,3 +165,10 @@ def test_the_workflow_runs_the_checked_command():
     assert "alfred capture --state alfred_session.json" in wf and "--require" in wf and "TZ: Asia/Seoul" in wf
     rec = wf[wf.index("id: rec"):wf.index("Upload captured segments")]
     assert "|| true" not in rec and "${{ github.event.inputs.minutes }}" not in rec.split("run: |")[1]
+
+
+def test_a_real_offline_tile_says_offline_not_missing(site, tmp_path, monkeypatch, capsys):
+    """실제 뷰어의 꺼진 카메라 칸: data-tour 없음, aria-label='이름 – Offline'(2026-12-28 실측). 예전에는 '칸이 없음' 으로 잘못 알렸음."""
+    code, calls, _f = go(site, tmp_path, monkeypatch, "offline-real", ready=6)
+    out = said(capsys)
+    assert code == 1 and calls == [] and "카메라 상태: Offline" in out and "칸이 없음" not in out, out

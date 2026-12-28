@@ -32,13 +32,19 @@ EVERY = 1.5
 QUIET_DB = -65.0            # 가장 큰 소리가 이보다 작으면 '소리 없음'
 
 # 뷰어 화면의 지금 상태. 영상은 숨은 <video> 로 들어와 canvas 에 그려짐(2026-12-28 실측)
+# 켜진 카메라의 칸은 data-tour="camera-tile", aria-label=이름. 꺼진 카메라의 칸에는 data-tour 가 없고 aria-label 이
+# "이름 – Offline" 꼴(2026-12-28 실측) → 그 칸도 찾아 상태(status)를 돌려줌. 그래야 '칸이 없음' 대신 '꺼져 있음' 이라고 알림
 PROBE = r"""
 () => {
-  const tiles = [...document.querySelectorAll('[data-tour="camera-tile"]')], t = tiles[0];
+  let tiles = [...document.querySelectorAll('[data-tour="camera-tile"]')];
+  if (!tiles.length) tiles = [...document.querySelectorAll('div[role=button][aria-label]')].filter(e => e.querySelector('video,canvas'));
+  const t = tiles[0];
   if (!t) return {tiles: 0};
+  const label = t.getAttribute('aria-label') || '', m = label.match(/^(.*?)\s+[–-]\s+([^–-]+)$/);
   const v = [...t.querySelectorAll('video')].sort((a, b) => b.videoWidth - a.videoWidth)[0], s = v && v.srcObject;
   const q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0;
-  return {tiles: tiles.length, name: t.getAttribute('aria-label') || '', w: v ? v.videoWidth : 0, h: v ? v.videoHeight : 0,
+  return {tiles: tiles.length, name: t.dataset.tour === 'camera-tile' || !m ? label : m[1], status: t.dataset.tour === 'camera-tile' || !m ? '' : m[2].trim(),
+          w: v ? v.videoWidth : 0, h: v ? v.videoHeight : 0,
           frames: q, muted: v ? v.muted : true, audio: s ? s.getAudioTracks().length : 0,
           text: (t.innerText || '').replace(/\s+/g, ' ').trim()};
 }
@@ -182,6 +188,8 @@ class Live:
         """영상이 없는 까닭으로 보이는 화면 글. 카메라 이름은 뺌."""
         if not self.last.get("tiles"):
             return "카메라 칸이 없음(로그인이 풀렸거나 뷰어가 바뀜)"
+        if status := self.last.get("status", ""):
+            return f"카메라 상태: {status[:30]} — 카메라 폰이 켜져 있고 Alfred 앱이 실행 중인지 확인하세요"
         t = self.last.get("text", "")
         for name in {self.last.get("name", ""), self.want} - {""}:
             t = t.replace(name, "")
