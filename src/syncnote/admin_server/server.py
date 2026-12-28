@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -53,6 +56,53 @@ def port_busy(host: str, port: int) -> bool:
             return s.connect_ex((host, port)) == 0
         except OSError:                                  # 이름을 모름
             return False
+
+
+def code_stamp() -> tuple[str, float]:
+    """지금 돌고 있는 우리 코드와 화면 파일의 (모습, 가장 최근에 바뀐 때). 자동 업데이트가 바꾸면 달라짐."""
+    here = Path(__file__).resolve().parent
+    files = {str(Path(f).resolve()) for m in list(sys.modules.values()) if (f := getattr(m, "__file__", None))}
+    files = {f for f in files if Path(f).is_relative_to(here.parent)} | {str(p) for p in (here / "static").iterdir()}
+    out, newest = hashlib.sha256(), 0.0
+    for f in sorted(files):
+        try:
+            st = Path(f).stat()
+            out.update(f"{f}|{st.st_mtime_ns}|{st.st_size}\n".encode())
+            newest = max(newest, st.st_mtime)
+        except OSError:
+            out.update(f"{f}|없음\n".encode())
+    return out.hexdigest(), newest
+
+
+def start_again() -> bool:
+    """이 프로세스가 끝나는 대로 작업 스케줄러의 AdminServer 를 다시 띄우게 해 둠. 안 되면 작업이 15분 안에 스스로 다시 뜸."""
+    if sys.platform != "win32":
+        return False
+    from ..exec_policy import _powershell, ps_env
+    ps = ("$n='AdminServer'; $p='\\Sync Note\\'; for ($i=0; $i -lt 24; $i++) { Start-Sleep -Seconds 5; "
+          "$t = Get-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction SilentlyContinue; if (-not $t) { break }; "
+          "if (\"$($t.State)\" -eq 'Ready') { Start-ScheduledTask -InputObject $t; break } }")
+    try:
+        subprocess.Popen([_powershell(), "-NoProfile", "-NonInteractive", "-Command", ps], env=ps_env(), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as exc:
+        log.warning("다시 띄우기를 맡기지 못했습니다(15분 안에 스스로 다시 뜸): %s", exc)
+        return False
+    return True
+
+
+SETTLE_SEC = 30.0           # 마지막으로 바뀐 지 이만큼 지나야 다 받은 것으로 봄
+
+
+class Updated:
+    """켜진 뒤로 코드가 바뀌었고, 다 받은 것으로 보이는가."""
+
+    def __init__(self, stamp=code_stamp):
+        self.stamp, self.born = stamp, stamp()[0]
+
+    def ready(self, now: float) -> bool:
+        seen, newest = self.stamp()
+        return seen != self.born and now - newest >= SETTLE_SEC
 
 
 def _stamp(path: str) -> int:
@@ -236,7 +286,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     con = console.Console(core.console, state)
     con.start()
     log.info("관리 서버를 열었습니다: %s", url)
-    looked = time.time()
+    looked, updated = time.time(), Updated()
     try:
         while True:
             if want_https and time.time() - looked >= (cert.RETRY_SEC if got.why else cert.CHECK_SEC):
@@ -257,6 +307,12 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 ok = changed or msg == link.SAME
                 link.Status(state).write(ok=ok, msg=msg, url=url, repo=f"{owner}/{repo}", tls=got.why)
             time.sleep(link.CHECK_SEC)
+            # 예전에는 업데이트를 받아도 다시 로그온할 때까지 옛 본체가 돌아, 새 화면의 버튼과 어긋났음.
+            # Alfred 로그인·업로드 같은 작업이 도는 중이면 끝난 뒤에
+            if not core.alfred.busy and updated.ready(time.time()):
+                log.warning("새 코드를 받아 관리 서버를 다시 켭니다(다시 로그인해야 합니다)")
+                start_again()
+                return 0
             try:                                         # 태일넷 IP 가 바뀌면 다시 열기(작업 스케줄러가 곧 다시 띄움)
                 seen = tailnet.status(tailnet.find_exe())
                 now_ip, now_name = seen.ipv4, seen.dns_name

@@ -124,6 +124,11 @@ class AlfredRunner:
                 self._seq += 1
                 self._lines.append((self._seq, redact(line)[:2000]))
 
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return self._proc is not None
+
     def state(self, since: int = 0) -> dict:
         ctx = self._context()
         sig, sw = self._sig(ctx.session), detect.status(ctx.toml)
