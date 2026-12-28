@@ -182,6 +182,9 @@ def window(tmp_path, monkeypatch):
     ac = SimpleNamespace(expect_account="", expect_device="", owner="o", repo="r")
     monkeypatch.setattr(a, "_load_config", lambda cp: (ac, sess, "o/r", "(기본 config.toml)", str(tmp_path)))
     monkeypatch.setattr(a, "required_missing", lambda ac: [])
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[recording.triggers]\n", encoding="utf-8")
+    monkeypatch.setattr("syncnote.config.default_config_path", lambda: cfg)      # 진짜 config.toml 을 건드리지 않게
     _app, w = a.build_window(None)
     yield w, sess
     w.close()
@@ -289,9 +292,10 @@ def test_timetable_editor_still_exports_the_same_names():
 def test_detect_switch_writes_the_file_and_follows_the_web(window):
     from syncnote.recorder import detect
     w, sess = window
+    cfg = sess.with_name("config.toml")
     assert not w.detect_cb.isChecked()
     w.detect_cb.click()
-    assert detect.is_off(sess.parent)
-    detect.set_off(sess.parent, False)            # 웹에서 풂
+    assert detect.status(cfg).block
+    detect.set_block(cfg, False)                  # 웹에서 풀거나 손으로 고침
     w._sync_detect()
     assert not w.detect_cb.isChecked()

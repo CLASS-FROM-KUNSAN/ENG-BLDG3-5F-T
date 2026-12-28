@@ -37,6 +37,9 @@ TITLES = {"login": "로그인 · 세션 저장", "verify": "세션 점검", "sec
 SWITCH = {"detect_off": True, "detect_on": False}      # 하위프로세스 없이 바로. 다른 작업이 도는 중에도 됨
 
 
+CONFIG_LOCK = threading.Lock()          # config.toml 을 고치는 곳(시간표·설정·감지 차단)이 같이 씀
+
+
 class AppError(Exception):
     """작업·시간표의 실패. 상태 번호와 제목은 errors.py 가 정하고, 할 일이 때마다 다를 때만 todo 를 적음."""
 
@@ -69,16 +72,19 @@ class AlfredContext:
     repo: str
     expect_ready: bool          # 신원 기대값(계정·기기)이 둘 다 있나
     config: str | None = None
-    watch_on: bool = True       # config.toml 의 감지 녹화 스위치
+    config_path: Path | None = None      # 감지 녹화 차단을 읽고 쓰는 파일. 없으면 기본 config.toml
+
+    @property
+    def toml(self) -> Path:
+        return self.config_path or _config_path()
 
 
 def load_context() -> AlfredContext:
     ac, session, repo, _disp, _data = ag._load_config(None)
     acc = os.environ.get("ALFRED_EXPECT_ACCOUNT") or ac.expect_account
     dev = os.environ.get("ALFRED_EXPECT_DEVICE") or ac.expect_device
-    from .. import config as _config
-    on = _config.load(None, lenient=True).get("recording.triggers.watch", True) is not False
-    return AlfredContext(session, repo, bool(acc and dev), watch_on=on)
+    detect.migrate(_config_path(), session.parent)
+    return AlfredContext(session, repo, bool(acc and dev))
 
 
 def _no_audit(*_args, **_kw) -> None:
@@ -117,7 +123,7 @@ class AlfredRunner:
 
     def state(self, since: int = 0) -> dict:
         ctx = self._context()
-        sig = self._sig(ctx.session)
+        sig, sw = self._sig(ctx.session), detect.status(ctx.toml)
         with self._lock:
             running = self._proc is not None
             # 점검은 '그때 그 파일' 에만 유효 — 다른 곳에서 다시 로그인하면 자동으로 무효
@@ -132,8 +138,8 @@ class AlfredRunner:
                     "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
-                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": detect.is_off(ctx.session.parent),
-                    "detect_since": detect.since(ctx.session.parent), "watch_on": ctx.watch_on, "seq": self._seq,
+                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": sw.block, "watch_on": sw.watch,
+                    "seq": self._seq,
                     "log": [t for n, t in self._lines if n > since]}
 
     def _argv(self, action: str, opts: dict, ctx: AlfredContext) -> list[str]:
@@ -176,8 +182,9 @@ class AlfredRunner:
         ctx = self._context()
         if action in SWITCH:
             try:
-                detect.set_off(ctx.session.parent, SWITCH[action])
-            except OSError as exc:
+                with CONFIG_LOCK:
+                    detect.set_block(ctx.toml, SWITCH[action])
+            except (OSError, ValueError) as exc:
                 self._audit(TITLES[action], device=device, ip=ip, ok=False, detail="저장 실패", ref=ref)
                 raise AppError("save_switch") from exc
             self._say(f"── [{time.strftime('%H:%M:%S')}] {TITLES[action]}")
@@ -298,7 +305,7 @@ def parse_timetable(data: dict):
 class TimetableStore:
     def __init__(self, path: Callable[[], Path] | None = None) -> None:
         self._path = path or _config_path
-        self._lock = threading.Lock()
+        self._lock = CONFIG_LOCK
 
     @staticmethod
     def _base(rows, hrows) -> str:

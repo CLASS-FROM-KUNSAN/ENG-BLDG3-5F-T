@@ -42,7 +42,7 @@ function draw(){
   $("#cloud-tag").hidden=dry;$("#cloud-desc").textContent=dry?"녹화만 해 보고 업로드하지 않습니다.":"녹화한 뒤 릴리스에 올립니다.";
   $("#stop").disabled=!run;
   const sw=$("#detect");sw.checked=s.detect_off;sw.disabled=flipping||!s.watch_on;
-  $("#detect-text").textContent=!s.watch_on?"서버 PC의 설정(config.toml)에서 이미 꺼져 있습니다.":s.detect_off?`차단 중입니다${s.detect_since?`(${new Date(s.detect_since*1000).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}부터)`:""}. 풀 때까지 프로그램이 열려도 녹화하지 않습니다. 시간표 녹화와 수동 녹화는 그대로입니다.`:"서버 PC에서 정해 둔 프로그램(Zoom, Chrome 등)이 열리면 자동으로 녹화합니다. 차단하면 감지로 시작한 녹화도 저장하고 끝냅니다.";
+  $("#detect-text").textContent=!s.watch_on?"설정(config.toml)의 recording.triggers.watch 가 꺼져 있어 감지 녹화를 하지 않습니다.":s.detect_off?`차단 중입니다. 풀 때까지 프로그램이 열려도 녹화하지 않습니다. 시간표 녹화와 수동 녹화는 그대로입니다.`:"서버 PC에서 정해 둔 프로그램(Zoom, Chrome 등)이 열리면 자동으로 녹화합니다. 차단하면 감지로 시작한 녹화도 저장하고 끝냅니다.";
   $("#forget").disabled=run||!s.own.length;
   $("#own").textContent=s.own.length?`서버 PC에 남아 있습니다(${s.own.join(", ")}). 그 안에 Google 로그인이 있습니다. 시크릿으로 올리면 자동으로 지워집니다.`:"없습니다. 평소 브라우저에서 로그인을 가져오지 못했을 때만 만들어집니다.";
 }

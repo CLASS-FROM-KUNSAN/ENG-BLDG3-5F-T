@@ -209,8 +209,9 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
     PREFERRED_SIZE = QSize(*PREFERRED_SIZE_WH)
     ac, session_path, repo, cfg_display, data_dir = _load_config(config_path)
-    from .. import config as _config
-    watch_on = _config.load(config_path, lenient=True).get("recording.triggers.watch", True) is not False
+    from ..config import default_config_path
+    toml_path = Path(config_path) if config_path else default_config_path()
+    detect.migrate(toml_path, session_path.parent)
     env = child_env()
     app = QApplication.instance() or QApplication(sys.argv)
     qt_theme.apply(app)
@@ -321,7 +322,6 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             f(QPushButton, "copy_btn").clicked.connect(self._copy_log)
             self.dry_cb.toggled.connect(self._sync_dry)
             self.detect_cb.clicked.connect(self.on_detect)
-            self.detect_cb.setEnabled(watch_on)
             self.detect_tip = self.detect_cb.toolTip()
             self.detect_timer = QTimer(self)          # 웹에서 바꾼 것도 따라 보이게
             self.detect_timer.timeout.connect(self._sync_detect)
@@ -368,14 +368,16 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             set_prop(upload, "live", live)
 
         def _sync_detect(self) -> None:
-            self.detect_cb.setChecked(watch_on and detect.is_off(session_path.parent))
-            self.detect_cb.setToolTip(f"지금: {detect.line(session_path.parent, watch_on)}\n{self.detect_tip}")
+            now = detect.status(toml_path)
+            self.detect_cb.setChecked(now.block)
+            self.detect_cb.setEnabled(now.watch)
+            self.detect_cb.setToolTip(f"지금: {now.line}\n{self.detect_tip}")
 
         def on_detect(self, off: bool) -> None:
             try:
-                detect.set_off(session_path.parent, off)
+                detect.set_block(toml_path, off)
                 self.append(f"[관리] 프로그램 감지 녹화 {'차단' if off else '차단 해제'}")
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 self.append(f"[관리] 바꾸지 못했습니다: {exc}")
             self._sync_detect()
 

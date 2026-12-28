@@ -30,6 +30,7 @@ from syncnote.paths import Layout
 
 
 class Cfg:
+    path = "없는-config.toml"
     machine_label = "pc"
 
     def __init__(self, d=None):

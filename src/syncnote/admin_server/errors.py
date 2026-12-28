@@ -58,7 +58,7 @@ ERRORS: dict[str, tuple[int, str, str, bool]] = {
     "settings_conflict": (409, "그사이 설정이 바뀌었습니다", "저장하지 않았습니다. 최신 설정을 불러오세요.", False),
     "settings_invalid": (400, "이 값으로는 저장할 수 없습니다", "표시된 설정을 고친 뒤 다시 저장하세요.", False),
     "pc_only": (403, "웹에서 바꿀 수 없는 설정입니다", "서버 PC의 scripts\\timetable_edit.bat 에서 바꾸세요.", False),
-    "save_switch": (500, "스위치를 바꾸지 못했습니다", "서버 PC의 데이터 폴더에 쓸 수 있는지 확인한 뒤 다시 하세요.", False),
+    "save_switch": (500, "스위치를 바꾸지 못했습니다", "서버 PC의 config.toml 이 열려 있거나 문법이 깨졌는지 확인하세요.", False),
 }
 
 

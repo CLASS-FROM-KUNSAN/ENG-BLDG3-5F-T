@@ -190,6 +190,7 @@ DEFAULTS: dict[str, Any] = {
             # 업데이트하는 순간 자동 녹화가 멈춥니다. 그래서 새 이름으로 바꿨습니다.
             "schedule": True,
             "watch": True,
+            "detect_block": False,           # 관리 화면의 "감지 녹화 차단" 스위치가 고치는 줄(recorder/detect.py)
             # 예시 파일(config.example.toml)과 같은 값이어야 합니다.
             # 다르면 사용자가 이 줄을 지웠을 때 감시가 조용히 아무것도
             # 하지 않게 됩니다. tests/test_config.py 가 둘을 대조합니다.
@@ -566,6 +567,8 @@ DEFAULTS: dict[str, Any] = {
         "session_idle_minutes": 30,
         "repo": "",                      # "owner/repo". 승인 코드·소유자 확인·접속 링크. 비우면 github.owner/repo
         "publish_link": True,            # 접속 링크를 위 저장소 설명란에 올림
+        # 웹의 설정 편집에서 고를 수 있는 전사 모델. 비우면 웹에서는 모델을 못 바꿈
+        "web_models": ["tiny", "base", "small", "medium", "large-v3"],
     },
     # Alfred 카메라 독립 채널(강의 녹화와 분리). python -m syncnote.alfred
     "alfred": {
@@ -943,6 +946,9 @@ def problems(cfg: Config) -> list[str]:
     _choice(cfg, "recording.terminal.source", _VALID_TERMINAL_SOURCES, errors)
     _choice(cfg, "recording.terminal.format", _VALID_TERMINAL_FORMATS, errors)
     _choice(cfg, "transcribe.engine", _VALID_ENGINES, errors)
+    models = cfg.get("admin_server.web_models")
+    if not isinstance(models, list) or not all(isinstance(m, str) and m.strip() for m in models):
+        errors.append('admin_server.web_models 는 모델 이름의 목록이어야 합니다. 예: ["small", "medium"]')
     _choice(cfg, "transcribe.batch.mode", _VALID_BATCH_MODES, errors)
     _choice(cfg, "transcribe.source_track", _VALID_SOURCE_TRACKS, errors)
 
