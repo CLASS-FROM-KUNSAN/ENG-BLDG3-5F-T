@@ -1,0 +1,52 @@
+# 녹화 PC 를 GitHub 에서 지켜봅니다. PC 가 꺼져 있어도 돕니다. 설계: docs/ALFRED_CLOUD.md, 코드: src/syncnote/alfred/watch.py
+#
+#   check : 15분마다 잠깐. 1시간 안에 수업이 있는데 PC 신호가 없으면 이슈로 알리고, 35분 안에 수업이 있으면 guard 를 켭니다.
+#   guard : 수업 시작 2분 뒤부터 끝날 때까지 PC 가 녹화하는지 계속 보고, 안 하면 Alfred 카메라로 대신 녹화합니다.
+#
+# 저장소 변수 ALFRED_CLOUD_RECORD=off 면 녹화하지 않고 알림만 합니다. 시간표는 녹화 PC 가 올린 ALFRED_TIMETABLE 을 봅니다.
+name: alfred-class-watch
+
+on:
+  schedule:
+    # KST 06:07 ~ 23:52, 15분마다. 정각은 밀리기 쉬워 피합니다.
+    - cron: '7,22,37,52 21-23,0-14 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write            # guard: 릴리스 업로드
+  issues: write              # 알림 이슈
+  actions: read              # 먼저 지키고 있는 실행이 있는지
+
+jobs:
+  check:
+    if: ${{ vars.ALFRED_TIMETABLE != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      stay: ${{ steps.look.outputs.stay }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 표준 라이브러리만 씁니다. 설치할 패키지가 없습니다.
+      - name: 다음 수업과 PC 신호 확인
+        id: look
+        env:
+          TZ: Asia/Seoul
+          PYTHONPATH: src
+          PYTHONIOENCODING: utf-8
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALFRED_TIMETABLE: ${{ vars.ALFRED_TIMETABLE }}
+          ALFRED_PC_ALIVE: ${{ vars.ALFRED_PC_ALIVE }}
+        run: python -m syncnote.alfred.watch
+
+  guard:
+    needs: check
+    if: ${{ needs.check.outputs.stay == 'true' }}
+    uses: ./.github/workflows/alfred-cloud-capture.yml
+    with:
+      watch: true
+    secrets: inherit

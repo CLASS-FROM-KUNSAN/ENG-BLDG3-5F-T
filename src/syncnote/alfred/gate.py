@@ -1,10 +1,12 @@
 """Alfred 를 지금 켜도 되는지. PC 가 수업을 직접 녹화하면 Alfred 는 쉬고, 안 하고 있으면 대신 녹화.
 
-녹화 PC 가 GitHub 저장소 변수 세 개에 알리고(1분마다 살핌), PC 의 Alfred 와 GitHub 의 Alfred 가 같은 판단을 함:
+녹화 PC 가 GitHub 저장소 변수 네 개에 알리고(1분마다 살핌), PC 의 Alfred 와 GitHub 의 Alfred 가 같은 판단을 함:
 
   ALFRED_TIMETABLE     수업 요일·시각과 쉬는 날. 바뀌면 올림. 과목명·교수·강의실은 넣지 않음(공개 저장소의 실행 기록에 나올 수 있음)
   ALFRED_CLASS_START   {"class": 수업 시작, "at": 녹화를 시작한 때, "seen": 마지막으로 녹화 중임을 본 때}. 녹화 중에는 1분마다
   ALFRED_CLASS_END     {"class": 수업 시작, "at": 녹화가 끝난 때}
+
+  ALFRED_PC_ALIVE      {"at": 마지막으로 살아 있던 때(1분마다), "alfred": PC 의 Alfred 가 on(녹화 중) · rest(포기) · ""}
 
   수업 시간이 아님                                → 상관 안 함(상시 녹화 가능)
   이 수업의 시작이 올라왔고 4분 안에 살아 있었음      → pc   (Alfred 금지)
@@ -30,6 +32,7 @@ from ..recorder import schedule as sched
 log = get_logger("alfred.gate")
 
 TIMETABLE, START, END = "ALFRED_TIMETABLE", "ALFRED_CLASS_START", "ALFRED_CLASS_END"
+ALIVE_VAR = "ALFRED_PC_ALIVE"
 GRACE = timedelta(minutes=2)
 ALIVE = timedelta(minutes=4)            # 1분마다 올리는 것이 두세 번 늦어도 넘김
 
@@ -155,12 +158,19 @@ class Variables:
         return True
 
     def get(self, name: str) -> str | None:
-        """값. 못 읽으면 None(빈 값은 '')."""
+        """값. 아직 없는 변수는 ''. 못 읽으면 None."""
         try:
             r = self.http.get(self._url(name), timeout=15)
         except Exception:  # noqa: BLE001
             return None
-        return str(r.json().get("value", "")) if r.status_code == 200 else None
+        return str(r.json().get("value", "")) if r.status_code == 200 else "" if r.status_code == 404 else None
+
+    def readable(self) -> bool:
+        """토큰이 이 저장소의 변수를 읽을 수 있는가(권한이 없으면 변수 하나하나는 '없음' 으로만 보임)."""
+        try:
+            return self.http.get(self._url(), timeout=15).status_code == 200
+        except Exception:  # noqa: BLE001
+            return False
 
 
 def _obj(text: str | None) -> dict:
@@ -173,15 +183,20 @@ def _obj(text: str | None) -> dict:
 
 def reader(repo: str, env=os.environ, *, http=None) -> Callable[[], tuple[tuple, dict, dict]]:
     """(GitHub 에서) 부를 때마다 (시간표, 시작, 끝). 토큰이 있으면 새로 읽고, 없으면 실행을 시작할 때의 값."""
-    seen = {n: env.get(n, "") for n in (TIMETABLE, START, END)}
+    seen = {n: env.get(n, "") for n in (TIMETABLE, START, END, ALIVE_VAR)}
     token = env.get("ALFRED_VARS_TOKEN", "")
     v = Variables(repo, token, http=http) if token else None
+    if v and not v.readable():
+        v = None
 
     def read():
+        read.ok = True
         if v:
             for n in seen:
                 got = v.get(n)
+                read.ok = read.ok and got is not None
                 seen[n] = seen[n] if got is None else got
+        read.pc = _obj(seen[ALIVE_VAR])
         return unpack(seen[TIMETABLE]), _obj(seen[START]), _obj(seen[END])
-    read.fresh = v is not None
+    read.fresh, read.ok, read.pc = v is not None, True, {}
     return read

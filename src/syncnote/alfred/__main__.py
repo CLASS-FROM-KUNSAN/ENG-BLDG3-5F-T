@@ -88,9 +88,12 @@ def cmd_record(args) -> int:
 
 def cmd_capture(args) -> int:
     """(클라우드) 신원 확인 → 웹뷰어 열기 → 영상이 들어오면 녹화 → 결과 검사. 한 프로세스가 다 맡음(capture.py)."""
+    import os
+
     from . import capture
     cfg, layout, ac = _load(args)
-    if _gate(args, layout, ac, require=args.require) is not None:
+    only_look = args.watch and os.environ.get("ALFRED_CLOUD_RECORD", "").strip().lower() == "off"       # 녹화를 안 하므로 세션이 필요 없음
+    if not only_look and _gate(args, layout, ac, require=args.require) is not None:
         print("[alfred] 신원을 확인하지 못해 녹화하지 않습니다.", flush=True)
         return 1
     from . import auto, gate
@@ -102,8 +105,29 @@ def cmd_capture(args) -> int:
         return capture.run(url=_viewer_url(args, cfg), state_path=_session_path(args, layout), minutes=minutes,
                            folder=folder, start=lambda _page: _start_record(ac, folder), stop=_stop, exe=find_ffmpeg(),
                            errlog=_errlog(folder), halt=_pc_took_over(p, lambda: read()[1:]) if read.fresh else None)
+
+    def guarded(minutes: float, _begin, halt) -> int:
+        return capture.run(url=_viewer_url(args, cfg), state_path=_session_path(args, layout), minutes=minutes, folder=folder,
+                           start=lambda _page: _start_record(ac, folder), stop=_stop, exe=find_ffmpeg(), errlog=_errlog(folder), halt=halt)
     with _lock(layout):
+        if args.watch:
+            return _guard(ac, read, guarded, args.minutes)
         return auto.cloud(read, record, args.minutes or 1.0)
+
+
+def _guard(ac, read, record, minutes: float) -> int:
+    """(GitHub) 수업이 끝날 때까지 PC 를 지켜보다가, 녹화하지 않으면 대신(watch.py)."""
+    import os
+
+    from ..watchdog import GitHub
+    from . import watch
+    if not read.fresh:
+        print("::error::PC 의 상태를 읽을 수 없어 감시하지 못합니다. 저장소 시크릿 SYNCNOTE_GITHUB_TOKEN 에 Variables 읽기 권한이 있는 "
+              "토큰을 넣으세요.", flush=True)
+        return 1
+    issue = watch.Issue(GitHub(f"{ac.owner}/{ac.repo}", os.environ.get("GITHUB_TOKEN", "")))
+    return watch.guard(read, record, issue.tell, allow=os.environ.get("ALFRED_CLOUD_RECORD", "").strip().lower() != "off",
+                       minutes=min(watch.MAX_MIN, minutes or watch.MAX_MIN), say=lambda t: print(t, flush=True))
 
 
 def _pc_took_over(p, report):
@@ -132,10 +156,10 @@ def _auto_settings(args) -> tuple:
     return (ac.enabled and bool(cfg.get("alfred.auto_pc", True)), sched.parse(cfg.get("recording.timetable", [])),
             sched.holidays(cfg.get("recording.holidays", [])), span, float(cfg.get("recording.pre_roll_minutes", 0)),
             float(cfg.get("recording.post_roll_minutes", 0)), str(cfg.get("recording.overlap", sched.DEFAULT_POLICY)),
-            bool(cfg.get("alfred.auto_github", False)))
+            bool(cfg.get("alfred.auto_github", True)))
 
 
-def _tap_once(args, minutes: float, halt=None) -> int:
+def _tap_once(args, minutes: float, halt=None, status=lambda _s: None) -> int:
     """이 PC 에서 창 없이 한 번 녹화. capture.run 의 값 + 4(세션 문제) · 5(다른 Alfred 녹화가 도는 중)."""
     from ..recorder import lock as rec_lock
     from . import capture, tap
@@ -151,12 +175,14 @@ def _tap_once(args, minutes: float, halt=None) -> int:
             if n := tap.salvage(folder, exe):
                 log.info("지난번에 끊긴 조각 %d개를 되살렸습니다.", n)
             return capture.run(url=_viewer_url(args, cfg), state_path=state, minutes=minutes, folder=folder, exe=exe, headless=True, halt=halt,
-                               start=lambda page: tap.Tap(page, folder, exe, segment_sec=ac.segment_minutes * 60,
-                                                          abps=ac.spec.audio_bitrate_kbps * 1000),
+                               start=lambda page: (status("on"), tap.Tap(page, folder, exe, segment_sec=ac.segment_minutes * 60,
+                                                                         abps=ac.spec.audio_bitrate_kbps * 1000))[1],
                                stop=lambda t: t.stop() if t is not None and t.poll() is None else None)
     except rec_lock.RecordingBusy:
         log.warning("다른 Alfred 녹화가 돌고 있습니다.")
         return 5
+    finally:
+        status("")
 
 
 def cmd_auto(args) -> int:
@@ -178,8 +204,8 @@ def cmd_auto(args) -> int:
             rep.once()
             rep.start()
             now = lambda: (tracker.start, tracker.end)  # noqa: E731
-            return auto.loop(lambda: (*_auto_settings(args), *now()), lambda m, p: _tap_once(args, m, _pc_took_over(p, now)),
-                             lambda m: auto.dispatch(f"{ac.owner}/{ac.repo}", m), once=args.once)
+            return auto.loop(lambda: (*_auto_settings(args), *now()), lambda m, p: _tap_once(args, m, _pc_took_over(p, now), rep.status),
+                             lambda: auto.dispatch(f"{ac.owner}/{ac.repo}"), once=args.once, status=rep.status)
     except rec_lock.RecordingBusy:
         print("[alfred] 자동 녹화가 이미 돌고 있습니다.")
         return 0
@@ -497,6 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--url", default="")
     sp.add_argument("--state", default="")
     sp.add_argument("--minutes", type=float, default=1.0)
+    sp.add_argument("--watch", action="store_true", help="수업이 끝날 때까지 PC 를 지켜보다가, 녹화하지 않을 때만 녹화")
     sp.add_argument("--require", action="store_true", help="계정·카메라가 정해지지 않았으면 녹화하지 않음(클라우드 용)")
 
     sp = sub.add_parser("auto", help="(서버 PC) 시간표·상시 시간에 맞춰 창 없이 녹화")

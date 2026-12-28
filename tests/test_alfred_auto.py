@@ -66,8 +66,8 @@ class World:
         self.now += timedelta(minutes=minutes if code == 0 else 1)
         return code
 
-    def hand(self, minutes):
-        self.log.append(("github", minutes))
+    def hand(self):
+        self.log.append(("github",))
         return self.accept
 
     def sleep(self, s):
@@ -133,6 +133,7 @@ def test_tracker_and_reporter(tmp_path):
     tr = gate.Tracker(tmp_path / "c.json")
     rep = auto.Reporter(lambda: (SLOTS, {date(2026, 3, 9)}, 0, 0, "merge"), lock, tr, Vars())
     rep.once(at(9))
+    assert json.loads(sent.pop(0)[1]) == {"at": iso(9), "alfred": ""}
     assert sent == [(gate.TIMETABLE, '{"slots":[["mon","10:00","11:00"]],"off":["2026-03-09"],"pre":0,"post":0,"overlap":"merge"}')]
     assert "가" not in sent[0][1]                                                       # 과목명은 안 올림
     with rec_lock.hold(lock, "x", "schedule"):
@@ -147,7 +148,7 @@ def test_tracker_and_reporter(tmp_path):
     lock.write_text(json.dumps({"pid": 999999, "started_at": 1.0, "create_time": 1.0}), encoding="utf-8")      # 녹화하다 꺼짐
     rep.once(at(10, 20))
     assert tr.start["seen"] == iso(10, 7) and tr.end["at"] == iso(10, 6)                # 끝났다고 하지 않음
-    assert {n for n, _v in sent} == {gate.TIMETABLE, gate.START, gate.END}
+    assert {n for n, _v in sent} == {gate.TIMETABLE, gate.START, gate.END, gate.ALIVE_VAR}
 
 
 class Http:
@@ -175,6 +176,8 @@ class Http:
 
     def get(self, url, timeout):
         n = url.rsplit("/", 1)[1]
+        if n == "variables":
+            return self._r(403 if self.deny else 200, {})
         return self._r(200, {"value": self.store[n]}) if n in self.store else self._r(404)
 
 
@@ -183,7 +186,7 @@ def test_variables_are_created_then_changed_and_only_when_different(caplog):
     v = gate.Variables("o/r", "t", http=h)
     assert v.put("A", "1") and v.put("A", "1") and v.put("A", "2") and h.calls == ["patch", "post", "patch"] and v.get("A") == "2"
     bad = gate.Variables("o/r", "비밀토큰", http=Http(deny=True))
-    assert not bad.put("A", "1") and not bad.put("A", "1") and bad.get("A") is None
+    assert not bad.put("A", "1") and not bad.put("A", "1") and bad.get("A") == ""
     said = [r.getMessage() for r in caplog.records if "Variables 쓰기 권한" in r.getMessage()]
     assert len(said) <= 1 and "비밀토큰" not in caplog.text
 

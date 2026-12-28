@@ -1962,7 +1962,7 @@ viewer_url = ""
 # ---------------------------------------------------------------------
 # 수업 시간에 이 PC 의 강의 녹화가 돌지 않으면 Alfred 카메라로 대신 녹화할지(창 없이). enabled = true 일 때만 돕니다.
 # 강의 녹화가 돌고 있으면 Alfred 는 쉽니다. 시간표와 수업 녹화의 시작·끝을 1분마다 살펴 GitHub 변수(ALFRED_TIMETABLE ·
-# ALFRED_CLASS_START · ALFRED_CLASS_END)로 알립니다 — 저장된 GitHub 토큰에 Variables 쓰기 권한이 있어야 합니다.
+# ALFRED_CLASS_START · ALFRED_CLASS_END · ALFRED_PC_ALIVE)로 알립니다 — 저장된 GitHub 토큰에 Variables 쓰기 권한이 있어야 합니다.
 #   true  = 켬 — 로그온하면 AlfredAuto 작업이 떠서 살핍니다   [기본]
 #   false = 끔 — 자동으로 시작하지도, 알리지도 않습니다
 auto_pc = true
@@ -1972,11 +1972,13 @@ auto_pc = true
 # 이 시간에 강의실에 있는 모든 사람이 찍히고 녹화가 올라갑니다. 알리고 동의를 받은 뒤에 켜세요.
 auto_hours = ""
 
-# 수업 중 이 PC 의 Alfred 녹화가 두 번 이어 실패하면 GitHub Actions 녹화를 대신 실행시킬지.
+# 수업 중 이 PC 의 Alfred 녹화가 두 번 이어 실패하면 이 PC 는 쉬고 GitHub 의 감시(alfred-class-watch)에 맡길지.
+# GitHub 의 감시는 이 설정과 상관없이 스스로 돌며, PC 가 녹화하지 않으면 대신 녹화합니다. 그것을 끄려면 저장소 변수
+# ALFRED_CLOUD_RECORD 를 off 로 만드세요(알림만 남음).
 # GitHub 약관은 저장소의 소프트웨어와 무관한 일을 GitHub 서버에서 돌리지 못하게 합니다(계정이 정지될 수 있음).
-#   true  = 켬 — 남은 수업 시간만큼 워크플로를 실행시키고, 그동안 이 PC 는 쉽니다
-#   false = 끔 — 이 PC 에서 간격을 두고 계속 다시 해 봅니다   [기본]
-auto_github = false
+#   true  = 켬 — 남은 수업을 GitHub 에 맡기고, 그동안 이 PC 의 Alfred 는 쉽니다   [기본]
+#   false = 끔 — 이 PC 에서 간격을 두고 계속 다시 해 봅니다
+auto_github = true
 
 # ---------------------------------------------------------------------
 #  신원 게이트 (엉뚱한 카메라를 잡지 않도록 — 정확 일치)

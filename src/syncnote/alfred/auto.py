@@ -3,7 +3,7 @@
   수업 시간   PC 가 그 수업을 강의 녹화로 찍고 있으면 Alfred 는 쉼. 시작하지 않았거나 끊겼으면 Alfred 가 대신 녹화(gate.py)
   상시 시간   [alfred] auto_hours = "09:00-21:00" 이면 수업이 아닌 그 시간에도. 수업이 시작되면 멈춤
   방법 1      이 PC 에서 창 없이 녹화(tap.py). 끊기면 간격을 두고 다시
-  방법 2      auto_github = true 이고 수업 중 PC 의 Alfred 도 두 번 이어 실패하면 GitHub 워크플로를 실행시키고,
+  방법 2      auto_github = true 이고 수업 중 PC 의 Alfred 도 두 번 이어 실패하면 GitHub 의 감시(watch.py)를 깨우고,
               그 수업이 끝날 때까지 PC 의 Alfred 는 쉼
 
 그동안 1분마다 시간표와 수업 녹화의 시작·끝을 GitHub 변수에 알림(Reporter).
@@ -78,15 +78,14 @@ def plan(slots, off: set[date], span: tuple[int, int] | None, now: datetime, *, 
     return None, soon
 
 
-def dispatch(repo: str, minutes: int) -> bool:
-    """GitHub 워크플로를 실행시킴. 됐으면 True."""
+def dispatch(repo: str) -> bool:
+    """GitHub 의 감시 워크플로를 깨움(이미 지키고 있으면 스스로 물러남). 됐으면 True."""
     from .. import secrets
-    from .admin_gui import gh_workflow_argv
     env, tok = dict(os.environ), secrets.get("github", required=False)
     if tok:
         env["GH_TOKEN"] = tok
     try:
-        cp = subprocess.run(gh_workflow_argv(repo, minutes, False), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cp = subprocess.run(["gh", "workflow", "run", "alfred-class-watch.yml", "--repo", repo], capture_output=True, text=True, encoding="utf-8", errors="replace",
                             timeout=60, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         log.error("GitHub 녹화를 시작시키지 못했습니다: %s", exc)
@@ -96,12 +95,16 @@ def dispatch(repo: str, minutes: int) -> bool:
     return cp.returncode == 0
 
 
-def loop(load: Callable, record: Callable[[float, Plan], int], hand_over: Callable[[int], bool], *, once: bool = False,
-         clock: Callable[[], datetime] = datetime.now, sleep: Callable[[float], None] = time.sleep) -> int:
+def loop(load: Callable, record: Callable[[float, Plan], int], hand_over: Callable[[], bool], *, once: bool = False,
+         clock: Callable[[], datetime] = datetime.now, sleep: Callable[[float], None] = time.sleep,
+         status: Callable[[str], None] = lambda _s: None) -> int:
     """load() → (켜짐, 수업들, 쉬는 날, 상시 시간, pre, post, policy, GitHub 사용, 시작, 끝). 매번 다시 읽어 시간표를 고치면 바로 반영."""
     began, fails, tried, rest = clock(), 0, set(), None
     while True:
         on, slots, off, span, pre, post, policy, github, start, end = load()
+        if rest and clock() >= rest:
+            rest = None
+            status("")
         now = clock()
         if not on:
             log.info("Alfred 자동 녹화가 꺼져 있습니다.")
@@ -134,9 +137,10 @@ def loop(load: Callable, record: Callable[[float, Plan], int], hand_over: Callab
         if (github and p.kind == "class" and fails >= HAND_OVER_AFTER and code not in NO_RETRY_ELSEWHERE
                 and p.key not in tried and left > 300):
             tried.add(p.key)
-            if hand_over(min(320, int(left // 60))):
+            if hand_over():
                 log.warning("이 PC 에서 녹화가 안 돼 남은 수업을 GitHub 에 맡겼습니다.")
                 rest, fails = p.end, 0
+                status("rest")
                 continue
         sleep(max(1.0, min(WAITS[min(fails, len(WAITS)) - 1], left)))
 
@@ -177,6 +181,13 @@ class Reporter(threading.Thread):
     def __init__(self, settings: Callable, lock_path, tracker: gate.Tracker, variables: gate.Variables | None, every: float = 60):
         super().__init__(daemon=True, name="alfred-report")
         self.settings, self.lock_path, self.tracker, self.variables, self.every = settings, lock_path, tracker, variables, every
+        self.alfred, self._wake = "", threading.Event()
+
+    def status(self, what: str) -> None:
+        """PC 의 Alfred 상태가 바뀜 → 기다리지 않고 바로 알림(GitHub 와 겹치지 않게)."""
+        if what != self.alfred:
+            self.alfred = what
+            self._wake.set()
 
     def once(self, now: datetime | None = None) -> None:
         now = now or datetime.now()
@@ -184,6 +195,7 @@ class Reporter(threading.Thread):
         begin = gate.current(slots, off, pre, post, policy, now)
         self.tracker.tick(begin, gate.lock_state(self.lock_path), now)
         if self.variables:
+            self.variables.put(gate.ALIVE_VAR, json.dumps({"at": now.isoformat(timespec="seconds"), "alfred": self.alfred}, separators=(",", ":")))
             self.variables.put(gate.TIMETABLE, gate.pack(slots, off, pre, post, policy))
             for name, d in ((gate.START, self.tracker.start), (gate.END, self.tracker.end)):
                 if d:
@@ -195,4 +207,5 @@ class Reporter(threading.Thread):
                 self.once()
             except Exception:  # noqa: BLE001 — 알리기가 실패해도 녹화는 계속
                 log.exception("수업 상태를 알리지 못했습니다")
-            time.sleep(self.every)
+            self._wake.wait(self.every)
+            self._wake.clear()
