@@ -397,7 +397,17 @@ def main(link: Path, *, wait: float = 5.0) -> None:
         return crt.stat().st_mtime_ns, key.stat().st_mtime_ns
     while True:
         try:
-            raw = cfg_path.read_bytes()
+            try:
+                raw = cfg_path.read_bytes()
+            except FileNotFoundError:
+                # 본체가 잠그며 열쇠를 바꿀 때 web.json 을 지움. 예전에는 읽기 실패로 넘겨 쓰던 포트를 그대로 열어 둠 —
+                # 본체가 웹 작업을 끄지 못하면(권한·옛 설치) 잠긴 동안에도 문이 열려 있었음. 스스로 닫음.
+                # (평소 publish 는 바꿔치기라 이 파일이 비는 순간이 없음)
+                if srv is not None:
+                    srv.shutdown()
+                    srv.server_close()
+                    srv, seen, ctx = None, None, None
+                raise
             if raw != seen:
                 cfg = json.loads(raw)
                 stamp = stamps() if cfg["https"] else None
