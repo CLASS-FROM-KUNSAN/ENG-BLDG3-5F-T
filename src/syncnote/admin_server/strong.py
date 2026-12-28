@@ -180,6 +180,16 @@ class Strong:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def cert_now(self) -> str:
+        """지금 쓸 수 있는 인증서(PEM). 없거나, 만료됐거나, 인증 앱을 바꾸기 전 것이면 빈 값."""
+        d = self.box()
+        if d is None or not d["cert"] or not hmac.compare_digest(d["app"], app_mark(self.totp_secret())):
+            return ""
+        try:
+            return d["cert"] if _load(d["cert"]).not_valid_after_utc.timestamp() >= self.now() else ""
+        except ValueError:
+            return ""
+
     def mail_why(self) -> str:
         """메일을 보낼 수 없는 까닭(인증서·패스키와는 상관없이). 보낼 수 있으면 빈 값."""
         return "" if self.box() is not None and self.password() else "메일을 등록하지 않았습니다. " + ISSUE

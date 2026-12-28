@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import re
 import secrets as _rand
@@ -13,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import enroll, strong
+from . import enroll, stepup, strong
 from .alarm import SETUP_HINT, Alarm
 from .audit import Audit
 from .control import Control
@@ -43,21 +44,23 @@ class Issuer:
     st: strong.Strong
     folder: Callable[[], Path] = lambda: Path.home() / "Downloads"
     ask: Callable[[str], str] = input
-    hidden: Callable[[str], str] | None = None
+    hidden: Callable[[str], str] = getpass.getpass
     say: Callable[[str], None] = print
     save: Callable[[str], None] = save_password
     tty: Callable[[], bool] = person_here
 
     def run(self, *, remove: bool = False) -> int:
-        import getpass
-        say, self.hidden = self.say, self.hidden or getpass.getpass
+        say = self.say
         if not self.tty():
             say("사람이 서버 PC 의 창에서 직접 실행해야 합니다: scripts\\admin_cert.bat")
             return 1
-        if self.control.active() is not None or self.alarm.on:
-            say("관리 서버가 잠겨 있거나 경보 중입니다. 먼저 scripts\\admin_unlock.bat 으로 푸세요.")
+        if self.shut():
             return 1
         if remove:
+            if self.st.path.with_name(stepup.path_of(Path()).name).exists():
+                say("로그인 추가 확인이 이 메일을 쓰고 있어, 지우면 처음 보는 기기가 들어올 수 없게 됩니다.\n"
+                    "먼저 scripts\\admin_login.bat --remove 로 끈 뒤 다시 실행하세요.")
+                return 1
             self.save("")
             self.st.path.unlink(missing_ok=True)
             self.audit.add("PC 인증서", detail="지움 · 서버 PC")
@@ -75,23 +78,37 @@ class Issuer:
         box, pw = self._mailbox(old)
         if box is None:
             return 1
-        pc, pem, path, content = socket.gethostname(), "", None, {"id": "패스키 사용"}
-        if not self.st.passkey():
-            phrase = self._phrase()
-            if not phrase:
-                return 1
-            pem, content = strong.make_cert(pc, phrase)
-            path = self._write(pc, content)
+        phrase = "" if self.st.passkey() else self._phrase()
+        if not phrase and not self.st.passkey():
+            return 1
+        self.finish(box, pw, phrase)
+        return 0
+
+    def shut(self) -> bool:
+        """잠겼거나 경보 중이면 알리고 True. 그동안에는 등록도 끄기도 하지 않음."""
+        if self.control.active() is None and not self.alarm.on:
+            return False
+        self.say("관리 서버가 잠겨 있거나 경보 중입니다. 먼저 scripts\\admin_unlock.bat 으로 푸세요.")
+        return True
+
+    def finish(self, box: dict, pw: str, phrase: str, *, keep: str = "") -> None:
+        """메일과 인증서를 저장. phrase 가 있으면 새로 발급하고, 없으면 keep(지금 인증서)을 그대로 둠."""
+        say = self.say
+        if not phrase:
+            self.save(pw)
+            self.st.save_box(box, cert=keep)
+            self.audit.add("PC 인증서", detail=("메일 등록 · 인증서는 그대로" if keep else "메일 등록 · 패스키 사용") + " · 서버 PC")
+            say("\n메일을 등록했습니다. " + ("인증서는 지금 것을 그대로 씁니다." if keep else "패스키가 있으므로 인증서 파일은 만들지 않았습니다."))
+            return
+        pc = socket.gethostname()
+        pem, content = strong.make_cert(pc, phrase)
+        path = self._write(pc, content)
         self.save(pw)
         self.st.save_box(box, cert=pem)
         self.audit.add("PC 인증서", detail=f"발급 · {content['id']} · 서버 PC")
-        if path is None:
-            say("\n메일을 등록했습니다. 패스키가 있으므로 인증서 파일은 만들지 않았습니다.")
-            return 0
         say(f"\n인증서 파일: {path}\n  1. 이 파일을 쓸 폰이나 노트북으로 옮기세요. Tailscale 의 파일 보내기가 가장 안전합니다. 메일로는 보내지 마세요.\n"
             "  2. 옮긴 뒤 이 PC 의 파일은 지우세요.\n"
-            f"  3. {strong.DAYS}일 뒤 만료됩니다. 파일이나 비밀번호를 잃어버리면 이 스크립트로 새로 발급하세요.")
-        return 0
+            f"  3. {strong.DAYS}일 뒤 만료됩니다. 파일이나 비밀번호를 잃어버리면 scripts\\admin_cert.bat 으로 새로 발급하세요.")
 
     def _mailbox(self, old: dict | None) -> tuple[dict | None, str]:
         say, now = self.say, strong.mail_password() if self.st.password is strong.mail_password else self.st.password()

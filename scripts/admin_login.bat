@@ -5,7 +5,9 @@ REM  seen before, an unusual sign-in, or while the alarm is on, the page
 REM  also asks for the repository owner's private e-mail address, this
 REM  PC's name and Windows version, a token sent by e-mail and a token
 REM  posted to a private GitHub security advisory. A passkey skips them.
-REM  This registers and tests all of it. On this PC only, by a person.
+REM  This registers and tests all of it, and also does everything
+REM  admin_cert.bat does (the e-mail and this PC's certificate).
+REM  On this PC only, by a person.
 REM  Turn it off:  admin_login.bat --remove
 REM  Run it from the Windows account that runs the admin server.
 REM =====================================================================

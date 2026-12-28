@@ -8,7 +8,8 @@ const no=(error,message)=>({ok:false,status:0,error,title:"패스키를 쓰지 �
 const can=()=>!!(globalThis.isSecureContext&&globalThis.PublicKeyCredential&&navigator.credentials);
 const blocked=()=>no("no_passkey",globalThis.isSecureContext?"이 브라우저는 패스키를 지원하지 않습니다. Safari나 Chrome 최신 버전으로 여세요.":"https 주소로 다시 들어오세요. http 화면에서는 패스키를 쓸 수 없습니다.");
 const why=e=>no("no_passkey",e&&e.name==="NotAllowedError"?"확인을 취소했거나 시간이 지났습니다. 이 기기에 등록한 패스키가 없으면 다른 기기의 패스키를 고르세요.":
-  e&&e.name==="InvalidStateError"?"이 기기에는 이미 패스키가 있습니다.":"브라우저가 패스키를 처리하지 못했습니다. 한 번 더 해 보세요.");
+  e&&e.name==="InvalidStateError"?"이 기기에는 이미 패스키가 있습니다.":
+  e&&e.name==="SecurityError"?"지금 주소에서는 패스키를 쓸 수 없습니다. IP 주소가 아니라 이 PC의 이름 주소(….ts.net)로 들어오세요.":"브라우저가 패스키를 처리하지 못했습니다. 한 번 더 해 보세요.");
 const list=ids=>ids.map(id=>({type:"public-key",id:un(id)}));
 return {can,
   /* path 로 문제를 받아 풀고 {ok:true,proof} 를 돌려줌 */

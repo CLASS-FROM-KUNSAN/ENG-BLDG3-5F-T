@@ -35,9 +35,18 @@ self.api=async(path,body)=>{
     if(self.hold())return {...out,message:"저장하지 않았습니다. 고친 내용은 이 화면에 남아 있습니다. 새 탭에서 관리 서버에 다시 접속한 뒤 여기서 저장하세요."};
     try{sessionStorage.setItem("expired",d.ended||"1")}catch{/* 안내만 빠짐 */}
     if(location.pathname==="/")location.reload();else location.href="/";return never()}
-  if(d.error==="lockdown"&&!self.hold()){location.reload();return never()}      /* 잠금 화면은 서버가 줌 */
+  if(d.error==="lockdown"&&!self.hold())return self.locked();
   return out;
 };
+/* 잠김: 관리 서버가 내려가고 그 자리에 안내판(notice.py)이 뜰 때까지 기다렸다가 새로 고침. 바로 고치면 '연결할 수 없음' 이 뜸 */
+self.locked=async()=>{
+  const m=document.createElement("main"),p=document.createElement("p");p.setAttribute("role","status");
+  p.textContent="관리 서버를 잠갔습니다. 안내 화면으로 바꾸는 중입니다…";m.append(p);document.body.replaceChildren(m);
+  for(let i=0;i<40;i++){
+    await new Promise(ok=>setTimeout(ok,1000));
+    try{const r=await fetch("/",{cache:"no-store",redirect:"manual"});if(r.headers.get("X-Sync-Note")==="notice")break}catch{/* 아직 */}
+  }
+  location.reload();return never()};
 self.say=r=>[r.title,r.message].filter(Boolean).join(". ");
 /* 화면 코드가 멈춤(버그, 파일을 못 받음). '읽는 중' 에 멈춰 있지 않게 맨 위에 알림 */
 self.crash=()=>{

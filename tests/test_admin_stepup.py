@@ -321,7 +321,7 @@ def test_blocking_a_device_forgets_it(w):
 
 # -- 서버 PC 창 ------------------------------------------------------------------------
 class Setup:
-    def __init__(self, tmp, answers, *, exposed="", mine=True, tty=True):
+    def __init__(self, tmp, answers, *, exposed="", mine=True, tty=True, phrase="passphrase-1234"):
         self.w, self.said = W(tmp, extra=False), []
         ans = iter(answers)
 
@@ -331,7 +331,7 @@ class Setup:
                 return re.search(r"\d{6}", self.w.mails[-1])[0]
             return self.w.app() if x == "APP" else re.search(r"(?m)^(\S{24})$", self.w.posts[-1])[1] if x == "POST" else x
         i = issue.Issuer(self.w.alarm, control.Control(None), local.Tries(tmp / "t.json", lambda: self.w.t), audit.Audit(tmp / "a.jsonl"), self.w.st,
-                         ask=ask, hidden=lambda _q: "pw", say=self.said.append, save=lambda _p: None, tty=lambda: tty)
+                         folder=lambda: tmp / "dl", ask=ask, hidden=lambda q: phrase if "인증서" in q or "한 번 더" in q else "pw", say=self.said.append, save=lambda _p: None, tty=lambda: tty)
         self.s = login_setup.Setup(i, self.w.ap, self.w.up.path, exposed=lambda *a: exposed, on_account=lambda *a: mine)
 
 
@@ -346,10 +346,13 @@ def test_registering_tests_everything_first(tmp_path):
 
 @pytest.mark.parametrize(("answers", "kw"), [
     ([""], {}), (["APP", "nope"], {}), (["APP", OWNER], {"exposed": "커밋에 있음"}), (["APP", OWNER], {"mine": False}),
-    (["APP", OWNER, "y", "1", "2", "3"], {}), (["APP", OWNER, "y", "MAIL", "1", "2", "3"], {}), ([], {"tty": False})])
+    (["APP", OWNER, "y", "1", "2", "3"], {}), (["APP", OWNER, "y", "MAIL", "1", "2", "3"], {}), ([], {"tty": False}),
+    (["APP", OWNER, "y", "MAIL"], {"phrase": "short"})])
 def test_anything_missing_registers_nothing(tmp_path, answers, kw):
     s = Setup(tmp_path, answers, **kw)
+    before = s.w.st.path.read_bytes()
     assert s.s.run() == 1 and not s.w.up.registered()
+    assert s.w.st.path.read_bytes() == before and not (tmp_path / "dl").exists()
 
 
 def test_addresses_in_the_commit_history_are_public(monkeypatch):
@@ -362,6 +365,89 @@ def test_addresses_in_the_commit_history_are_public(monkeypatch):
     assert "noreply" in login_setup.exposed("1+o@users.noreply.github.com", "o", no)
     pub = report.ReportCode("o", "r", transport=lambda: NS(get_json=lambda p: {"email": "Pub@example.com"}))
     assert "프로필" in login_setup.exposed("pub@example.com", "o", pub) and login_setup.exposed(OWNER, "o", pub) == ""
+
+
+def test_the_command_works_with_nothing_filled_in(tmp_path, monkeypatch):
+    """cli 가 만드는 모양 그대로(묻는 함수를 넣어 주지 않음). 메일을 아직 등록하지 않은 PC."""
+    import getpass
+    s = Setup(tmp_path, ["APP", OWNER, "me@gmail.com", "", "MAIL", "POST"])
+    s.w.st.path.unlink()
+    given = s.s.issuer
+    asked = []
+    real = issue.Issuer(given.alarm, given.control, given.tries, given.audit, given.st)
+    assert real.hidden is getpass.getpass
+    real.ask, real.say, real.save, real.tty, real.folder = given.ask, given.say, given.save, given.tty, given.folder
+    real.hidden = lambda q: asked.append(q) or "passphrase-1234"
+    s.s.issuer = real
+    assert s.s.run() == 0 and asked == ["앱 비밀번호(보이지 않음): ", "인증서 비밀번호: ", "한 번 더: "]
+
+
+def _give(s, *, days=0, key=KEY):
+    from datetime import datetime, timezone
+    pem = strong.make_cert("PC", "x" * 12, now=datetime.fromtimestamp(s.w.t - days * 86400, timezone.utc), iterations=1000)[0]
+    s.w.key = key
+    s.w.st.save_box(s.w.st.box(), cert=pem)
+    s.w.key = KEY
+    return pem
+
+
+@pytest.mark.parametrize("old", ["none", "expired", "other_app"])
+def test_it_issues_the_certificate_like_admin_cert(tmp_path, monkeypatch, old):
+    monkeypatch.setattr(strong, "ITER", 1000)
+    s = Setup(tmp_path, ["APP", OWNER, "y", "MAIL", "POST"])
+    if old != "none":
+        _give(s, days=strong.DAYS + 9 if old == "expired" else 0, key="A" * 32 if old == "other_app" else KEY)
+    assert s.w.st.why_not()
+    assert s.s.run() == 0 and s.w.st.why_not() == "" and len(list((tmp_path / "dl").iterdir())) == 1
+
+
+def test_a_working_certificate_is_kept_unless_told_otherwise(tmp_path, monkeypatch):
+    monkeypatch.setattr(strong, "ITER", 1000)
+    s = Setup(tmp_path, ["APP", OWNER, "y", "MAIL", "y", "POST"])
+    pem = _give(s)
+    assert s.s.run() == 0 and s.w.st.box()["cert"] == pem and not (tmp_path / "dl").exists()
+    s = Setup(tmp_path, ["APP", OWNER, "y", "MAIL", "n", "POST"])
+    _give(s)
+    assert s.s.run() == 0 and s.w.st.box()["cert"] != pem and s.w.st.why_not() == ""
+
+
+def test_with_a_passkey_no_certificate_is_asked_for(tmp_path):
+    s = Setup(tmp_path, ["APP", OWNER, "y", "MAIL", "POST"], phrase="short")
+    s.w.st.passkey = lambda: True
+    assert s.s.run() == 0 and s.w.st.why_not() == "" and not (tmp_path / "dl").exists()
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_not_during_an_alarm(tmp_path, monkeypatch, remove):
+    s = Setup(tmp_path, [])
+    s.w.up.path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(AL.Alarm, "on", property(lambda _s: True))
+    assert s.s.run(remove=remove) == 1 and s.w.up.registered() and "admin_unlock.bat" in s.said[-1]
+
+
+def test_the_mail_cannot_be_removed_from_under_the_login_checks(tmp_path):
+    s = Setup(tmp_path, [])
+    s.w.up.path.write_text("{}", encoding="utf-8")
+    assert s.s.issuer.run(remove=True) == 1 and s.w.st.mail_why() == ""
+    s.w.up.path.unlink()
+    assert s.s.issuer.run(remove=True) == 0 and s.w.st.mail_why()
+
+
+def test_both_commands_build_the_same_thing(tmp_path, monkeypatch):
+    """패스키를 한쪽에만 알려 주는 일이 없게, 두 명령이 실제로 만든 것을 비교."""
+    from types import SimpleNamespace as NS
+
+    from syncnote import cli
+    from syncnote.admin_server import server
+    made = []
+    monkeypatch.setattr(cli, "_load", lambda _a: (None, NS(state=tmp_path)))
+    monkeypatch.setattr(server, "admin_repo", lambda _c: ("Own", "repo"))
+    monkeypatch.setattr(issue.Issuer, "run", lambda self, **k: made.append(self) or 0)
+    monkeypatch.setattr(login_setup.Setup, "run", lambda self, **k: made.append(self.issuer) or 0)
+    assert cli.cmd_admin_cert(NS(remove=False)) == cli.cmd_admin_login(NS(remove=False)) == 0
+    one, two = made
+    assert one.st.path == two.st.path and one.tries.path == two.tries.path
+    assert one.st.passkey.__func__ is two.st.passkey.__func__ is passkey.Passkeys.required
 
 
 def test_the_script_keeps_the_rules():

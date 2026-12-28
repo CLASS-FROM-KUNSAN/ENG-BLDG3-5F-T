@@ -78,7 +78,7 @@ async function load(poll){if(q("#home").hidden)return;const my=++turn,r=await ne
 q("#alarm-clear").addEventListener("click",()=>control("경보 해제","평소처럼 다른 승인 방법도 다시 쓸 수 있게 합니다.","경보 해제",{action:"clear"}));
 q("#lock").addEventListener("click",()=>confirmBox("긴급 잠금","모든 접속을 끊고, 실행 중인 작업을 멈추고, 관리 서버를 내립니다. 녹화는 계속됩니다. 웹에서는 풀 수 없습니다. 서버 PC에서 scripts\\admin_unlock.bat을 실행해 학번, 비밀번호, GitHub 토큰, 인증 앱을 모두 맞춰야 풀립니다.","잠그기",false,async()=>{const r=await net.api("/api/control/lock",{});
   if(!r.ok)return {...r,title:(r.error==="slow"?"잠겼는지 알 수 없습니다. ":"잠그지 못했습니다. ")+r.title,message:r.message+" 급하면 서버 PC의 전원이나 네트워크를 끊으세요."};
-  location.reload();return new Promise(()=>{})}));
+  return net.locked()}));
 q("#pk-add").addEventListener("click",()=>confirmBox("패스키 등록","서버 PC에서 scripts\\admin_passkey.bat을 실행하면 나오는 번호를 넣으세요. 이어서 이 기기가 얼굴, 지문, PIN 가운데 하나로 확인합니다.","등록",true,
   code=>passkey.create(code),"등록 번호",{inputMode:"text",autocomplete:"off",autocapitalize:"characters",maxLength:12}));
 q("#more").addEventListener("click",()=>{all=!all;draw(last)});

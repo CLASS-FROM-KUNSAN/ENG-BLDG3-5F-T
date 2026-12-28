@@ -68,6 +68,10 @@ class Control:
             (self.dir / name).unlink(missing_ok=True)
 
     # -- 잠금 ---------------------------------------------------------------
+    def lock_file(self) -> Path:
+        assert self.dir is not None
+        return self.dir / LOCKDOWN
+
     def active(self) -> dict | None:
         return self._read(LOCKDOWN)
 

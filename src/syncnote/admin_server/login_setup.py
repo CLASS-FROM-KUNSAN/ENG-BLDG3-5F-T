@@ -1,6 +1,6 @@
 """서버 PC 에서 하는 일: 로그인 추가 확인(stepup.py) 등록(scripts\\admin_login.bat).
 
-인증 앱 확인 → 소유자의 비공개 메일 → 메일 보내기 시험 → GitHub 권고 시험. 넷이 실제로 되는 것을 본 뒤에만 저장합니다
+인증 앱 확인 → 소유자의 비공개 메일 → 메일과 PC 인증서(admin_cert.bat 과 같은 코드) → GitHub 권고 시험. 모두 실제로 되는 것을 본 뒤에만 저장합니다
 (안 되는 채로 켜면 처음 보는 기기에서 아무도 못 들어옴).
 """
 
@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import enroll, stepup, strong
+from . import enroll, stepup
 from .issue import _ADDR, Issuer
 from .local import bare
 from .report import ReportCode, ReportError
@@ -65,8 +65,7 @@ class Setup:
         if not i.tty():
             say("사람이 서버 PC 의 창에서 직접 실행해야 합니다: scripts\\admin_login.bat")
             return 1
-        if i.control.active() is not None:
-            say("관리 서버가 잠겨 있습니다. 먼저 scripts\\admin_unlock.bat 으로 푸세요.")
+        if i.shut():                                     # 경보 중에 끄면 추가 확인이 가장 필요한 때에 사라짐
             return 1
         if not i.alarm.configured():
             say("인증 앱을 먼저 등록해야 합니다. " + enroll.SETUP_HINT)
@@ -98,11 +97,15 @@ class Setup:
             return 1
         if mine is None:
             say("(서버 토큰에 메일을 읽을 권한이 없어 GitHub 계정의 주소인지는 확인하지 못했습니다. 넣은 값을 그대로 씁니다)")
-        say("\n2/3. 토큰을 보낼 메일")
-        old = i.st.box()
-        box, pw = i._mailbox(old)
+        say("\n2/3. 토큰을 보낼 메일과 이 PC 의 인증서")
+        box, pw = i._mailbox(i.st.box())
         if box is None:
             return 1
+        keep, phrase = i.st.cert_now(), ""
+        if not i.st.passkey() and not (keep and enroll.yes(ask, "이 PC 의 인증서가 이미 있습니다. 그대로 쓸까요?")):
+            phrase = i._phrase()
+            if not phrase:
+                return 1
         say("\n3/3. GitHub 비공개 보안 권고")
         try:
             got = self.approval.send("setup", what="로그인 추가 확인 등록", device=socket.gethostname(), ip="서버 PC", token=True)
@@ -116,8 +119,7 @@ class Setup:
             say("토큰이 맞지 않습니다." + (f" {left}번 더 할 수 있습니다." if left else " 등록하지 않았습니다."))
         else:
             return 1
-        i.save(pw)
-        i.st.save_box(box, cert=old["cert"] if old and old["app"] == strong.app_mark(i.alarm.secret()) else "")
+        i.finish(box, pw, phrase, keep=keep)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".new")
         tmp.write_text(json.dumps(stepup.make_record(owner, addr, i.st.now())), encoding="utf-8")
