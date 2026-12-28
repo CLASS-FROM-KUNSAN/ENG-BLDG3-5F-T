@@ -3,6 +3,7 @@
 강의 녹화(cli record *)와 전혀 다른 진입점·전용 락(alfred.lock)이라 동시에 돕니다.
 
   record  [--minutes N] [--print-cmd]   뷰어+VB-CABLE -> 조각 mkv (중계 없이 녹화만)
+  capture [--minutes N]                 (클라우드) 웹뷰어를 열고 영상이 실제로 보일 때만 녹화
   relay   [--print-cmd]                 VB-CABLE -> icecast /alfred (녹화 없이 중계만)
   run     [--minutes N]                 녹화 + 중계 + 주기적 업로드 (둘 다)
   upload  [--dry-run]                   쌓인 조각을 alfred 릴리스로 올림
@@ -46,8 +47,22 @@ def _start_record(ac, folder: Path) -> subprocess.Popen:
                            segment_sec=int(ac.segment_minutes * 60))
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     log.info("Alfred 녹화 시작 -> %s", folder)
-    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, creationflags=flags)
+    with _errlog(folder).open("wb") as err:              # 예전에는 버려서, 녹화가 왜 안 됐는지 알 수 없었음
+        return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=err, creationflags=flags)
+
+
+def _errlog(folder: Path) -> Path:
+    return folder / "ffmpeg.log"
+
+
+def _ended_early(proc, folder: Path) -> bool:
+    """우리가 멈추기 전에 ffmpeg 가 스스로 끝났으면 까닭을 알리고 True."""
+    if proc.poll() is None:
+        return False
+    from .capture import tail
+    print(f"[alfred] [X] 녹화 프로그램(ffmpeg)이 먼저 끝났습니다(코드 {proc.returncode}). {tail(_errlog(folder))}", flush=True)
+    return True
 
 
 def _icecast_secret() -> str:
@@ -65,8 +80,23 @@ def cmd_record(args) -> int:
     with _lock(layout):
         proc = _start_record(ac, alfred_dir(layout))
         _wait(proc, args.minutes)
+        early = _ended_early(proc, alfred_dir(layout))
         _stop(proc)
-    return 0
+    return 1 if early else 0
+
+
+def cmd_capture(args) -> int:
+    """(클라우드) 신원 확인 → 웹뷰어 열기 → 영상이 들어오면 녹화 → 결과 검사. 한 프로세스가 다 맡음(capture.py)."""
+    from . import capture
+    cfg, layout, ac = _load(args)
+    if _gate(args, layout, ac, require=args.require) is not None:
+        print("[alfred] 신원을 확인하지 못해 녹화하지 않습니다.", flush=True)
+        return 1
+    folder = alfred_dir(layout)
+    with _lock(layout):
+        return capture.run(url=_viewer_url(args, cfg), state_path=_session_path(args, layout), minutes=args.minutes or 1.0,
+                           folder=folder, start=lambda: _start_record(ac, folder), stop=_stop, exe=find_ffmpeg(),
+                           errlog=_errlog(folder))
 
 
 def cmd_relay(args) -> int:
@@ -90,6 +120,7 @@ def cmd_run(args) -> int:
         proc = _start_record(ac, folder)
         enc = _relay.start_relay(ac, cfg, secret=_icecast_secret()) if ac.relay_enabled else None
         deadline = time.time() + args.minutes * 60 if args.minutes else None
+        early = False
         try:
             while proc.poll() is None:
                 time.sleep(5)
@@ -100,6 +131,7 @@ def cmd_run(args) -> int:
                 if enc is not None and not enc.alive:
                     log.warning("중계가 멈췄습니다: %s", enc.error)
                     enc = None
+            early = _ended_early(proc, folder)
         finally:
             _stop(proc)
             if enc is not None:
@@ -108,7 +140,7 @@ def cmd_run(args) -> int:
         ok, failed = _upload.upload_pending(ac, layout, folder,
                                             machine_label=cfg.machine_label, dry_run=args.dry_run)
         log.info("Alfred 업로드: %d개 올림, %d개 실패", ok, failed)
-    return 0
+    return 1 if early else 0
 
 
 def cmd_upload(args) -> int:
@@ -370,6 +402,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--headful", action="store_true", help="Xvfb 에 창을 그려 x11grab 로 잡히게")
     sp.add_argument("--expect-account", default="", help="기대 Alfred 계정(email 또는 appUserId) — 정확 일치")
     sp.add_argument("--expect-device", default="", help="기대 카메라 ID — 정확 일치")
+
+    sp = sub.add_parser("capture", help="(클라우드) 웹뷰어를 열고 영상이 실제로 보일 때만 녹화")
+    sp.set_defaults(func=cmd_capture)
+    sp.add_argument("--url", default="")
+    sp.add_argument("--state", default="")
+    sp.add_argument("--minutes", type=float, default=1.0)
+    sp.add_argument("--require", action="store_true", help="계정·카메라가 정해지지 않았으면 녹화하지 않음(클라우드 용)")
 
     sp = sub.add_parser("gui", help="Alfred 관리 창(PySide6) — scripts/alfred_admin.bat 로 실행")
     sp.set_defaults(func=cmd_gui)

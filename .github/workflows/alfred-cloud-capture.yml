@@ -1,10 +1,8 @@
 # Alfred 클라우드 녹화 (PC 없이 깃허브에서). 설계: docs/ALFRED_CLOUD.md
 #
-# 상태: WIP 스캐폴드. 수동 실행만(workflow_dispatch) — 안정화 전에는 cron 을 켜지 않습니다
-# (실패 런이 쌓이지 않게). 단계 계획은 docs/ALFRED_CLOUD.md 참고.
-#   단계 1: 에뮬레이터 없이 '파이프라인 배선'(pulse+Xvfb -> alfred record(backend=linux) ->
-#           alfred upload)이 도는지. 아래 "capture" 는 테스트 소스로 먼저 확인.
-#   단계 2: Android 에뮬레이터 + Alfred APK 설치/로그인/라이브뷰(주석 블록). 탐지/P2P 실측.
+# 수동 실행만(workflow_dispatch). 실제 계정으로 여러 번 성공하기 전에는 cron 을 켜지 않습니다.
+# 저장된 웹뷰어 세션으로 라이브 화면을 가상 화면(Xvfb)에 열고, 영상이 실제로 들어올 때만 녹화합니다
+# (src/syncnote/alfred/capture.py). 못 보면 이 실행이 실패로 표시됩니다.
 name: alfred-cloud-capture
 
 on:
@@ -15,7 +13,7 @@ on:
         required: true
         default: "5"
       dry_run:
-        description: "업로드는 하지 않고 녹화만(true/false)"
+        description: "시험: 올리지 않고 결과만 실행 요약에(true/false)"
         required: false
         default: "true"
 
@@ -26,6 +24,8 @@ jobs:
   capture:
     runs-on: ubuntu-latest
     timeout-minutes: 350     # <= 6h (Actions 한도)
+    env:
+      TZ: Asia/Seoul         # 파일 이름과 올릴 날짜가 한국 시간이 되게(러너는 UTC)
     steps:
       - uses: actions/checkout@v4
 
@@ -51,9 +51,10 @@ jobs:
           Xvfb :99 -screen 0 720x1280x24 >/tmp/xvfb.log 2>&1 &
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           pulseaudio --start --exit-idle-time=-1 || true
-          # a null sink the emulator (or a test source) plays into; ffmpeg reads it via -f pulse
+          # a null sink the browser plays into; ffmpeg reads it via -f pulse
           pactl load-module module-null-sink sink_name=alfred sink_properties=device.description=alfred || true
           pactl set-default-sink alfred || true
+          pactl list short sources | grep -q alfred.monitor || { echo "::error::가상 소리 장치를 만들지 못했습니다"; exit 1; }
 
       # 접근 방식: Alfred 계정은 Google 로그인이라 CI 에서 비번 자동입력이 불가.
       # 사람이 한 번 로컬에서 로그인한 세션(storage_state)을 ALFRED_SESSION_B64 시크릿으로
@@ -68,7 +69,8 @@ jobs:
             printf '%s' "$ALFRED_SESSION_B64" | base64 -d > alfred_session.json
             echo "session decoded ($(wc -c < alfred_session.json) bytes)"
           else
-            echo "ALFRED_SESSION_B64 미설정 — 세션 없이 빈 화면 캡처(배선 확인용)."
+            echo "::error::Alfred 세션이 없습니다. 관리 화면에서 1~3단계를 하세요."
+            exit 1
           fi
 
       - name: Configure Alfred channel (linux backend)
@@ -83,6 +85,7 @@ jobs:
           cat > config.toml <<'TOML'
           [general]
           data_dir = "/tmp/sync-note"
+          machine_label = "github"
 
           [github]
           owner = "@GH_OWNER@"
@@ -99,40 +102,22 @@ jobs:
           sed -i "s|@GH_OWNER@|${GH_OWNER}|; s|@GH_REPO@|${GH_REPO}|" config.toml
           python -c "import tomllib; c=tomllib.load(open('config.toml','rb')); a=c['alfred']; g=c['github']; assert g['owner'] and g['repo'] and '@' not in g['owner']+g['repo'], g; print('config OK: repo=%s/%s backend=%s audio_device=%s' % (g['owner'], g['repo'], a['backend'], a['audio_device']))"
 
-      # 신원 게이트: 엉뚱한 카메라/계정을 잡지 않도록, 디코드한 세션이 **지정한** Alfred
-      # 계정/기기와 정확히 일치할 때만 수집. 기대값은 시크릿으로(레포에 PII 커밋 안 함):
-      #   ALFRED_EXPECT_ACCOUNT = 로그인 email 또는 appUserId
-      #   ALFRED_EXPECT_DEVICE  = ac.viewer.device.resource (카메라 리소스 ID)
-      # 세션이 없으면(배선 확인 모드) 게이트를 건너뜀. 일치 안 하면 job 실패 -> 녹화/업로드 안 함.
-      - name: Verify session identity (gate)
-        if: ${{ hashFiles('alfred_session.json') != '' }}
+      # 신원 게이트: 세션이 띄울 카메라와 계정이 고른 것과 정확히 같을 때만 녹화. 기대값은 시크릿으로(관리 화면 3단계가 올림):
+      #   ALFRED_EXPECT_ACCOUNT = 로그인 이메일,  ALFRED_EXPECT_DEVICE = 고른 카메라의 ID
+      - name: Record (gate, live view, x11grab)
+        id: rec
         env:
           PYTHONPATH: src
+          MIN: ${{ github.event.inputs.minutes }}
           ALFRED_EXPECT_ACCOUNT: ${{ secrets.ALFRED_EXPECT_ACCOUNT }}
           ALFRED_EXPECT_DEVICE: ${{ secrets.ALFRED_EXPECT_DEVICE }}
         run: |
-          python -m syncnote.alfred verify-session --state alfred_session.json --require
-
-      - name: Record (live view on Xvfb + x11grab)
-        env:
-          PYTHONPATH: src
-        run: |
-          MIN="${{ github.event.inputs.minutes }}"
-          python -m syncnote.alfred record --minutes "$MIN" --print-cmd
-          VIEW_PID=""
-          if [ -f alfred_session.json ]; then
-            # 저장된 Google 세션으로 라이브뷰를 Xvfb(:99)에 띄움(백그라운드). 그 창을 record 가 잡음.
-            python -m syncnote.alfred view --state alfred_session.json --minutes "$MIN" --headful \
-              >/tmp/alfred_view.log 2>&1 &
-            VIEW_PID=$!
-            sleep 10   # 페이지/라이브뷰 로드 대기
-          fi
-          python -m syncnote.alfred record --minutes "$MIN" || true
-          [ -n "$VIEW_PID" ] && kill "$VIEW_PID" 2>/dev/null || true
-          echo "--- view log (tail) ---"; tail -n 20 /tmp/alfred_view.log 2>/dev/null || true
+          python -c "import os; m=float(os.environ['MIN']); assert 0 < m <= 320, '녹화 길이는 1~320분이어야 합니다'"
+          python -m syncnote.alfred capture --state alfred_session.json --minutes "$MIN" --require
 
       - name: Upload captured segments
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        # 녹화 중간에 문제가 생겨도 찍힌 조각은 올립니다(다른 카메라였으면 폴더에서 빠져 있음)
+        if: ${{ !cancelled() && steps.rec.outcome != 'skipped' && github.event.inputs.dry_run != 'true' }}
         env:
           PYTHONPATH: src
           # 업로더(secrets.py)가 읽는 이름은 GITHUB_TOKEN(+GH_TOKEN/GITHUB_PAT)이다. 커스텀 PAT
