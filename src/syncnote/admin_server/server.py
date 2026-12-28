@@ -38,6 +38,8 @@ from .passkey import Passkeys
 from .passkey import path_of as passkey_path
 from .recovery import Recovery
 from .report import ReportCode, forget_old_key
+from .stepup import StepUp
+from .stepup import path_of as stepup_path
 from .strong import Strong
 from .strong import path_of as strong_path
 
@@ -233,9 +235,11 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     # 패스키는 https 주소에 묶임. 안쪽에서 https · node 가 바뀌면 따라감(이름이 바뀌면 서버를 다시 켜고, 예전 패스키는 못 씀)
     passkeys = Passkeys(passkey_path(state), origin=lambda: f"https://{node.dns_name.lower()}:{port}" if https and node.dns_name else "",
                         totp_secret=alarm.secret, label=node.dns_name.split(".")[0] or node.host_name)
+    strong = Strong(strong_path(state), totp_secret=alarm.secret, passkey=passkeys.required)
     core_args = {
         "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
-        "alarm": alarm, "strong": Strong(strong_path(state), totp_secret=alarm.secret, passkey=passkeys.required), "passkeys": passkeys,
+        "alarm": alarm, "strong": strong, "passkeys": passkeys, "quick": str(ac.get("quick_login", "passkey")),
+        "stepup": StepUp(stepup_path(state), owner=owner, mail_why=strong.mail_why, report_ready=approval.configured),
         "split": split, "allowed": allowed, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
         "on_alarm": lambda why: notifier("alarm", f"관리 서버 경보가 울렸습니다.\n\n- 사유: {why}\n- 이제 들어오기·승인은 "
                                                   "인증 앱 코드로만 됩니다.\n- 활동 기록이 어긋난 경보면 서버 PC 에서 "

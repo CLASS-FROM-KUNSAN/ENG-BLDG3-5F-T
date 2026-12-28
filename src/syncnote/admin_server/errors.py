@@ -63,6 +63,8 @@ ERRORS: dict[str, tuple[int, str, str, bool]] = {
     "passkey_off": (409, "지금은 패스키를 쓸 수 없습니다", "https 주소로 접속했는지 확인하세요. 급하면 서버 PC에서 scripts\\admin_unlock.bat 을 쓰세요.", False),
     "passkey_wrong": (422, "패스키를 확인하지 못했습니다", "한 번 더 해 보세요. 계속 안 되면 서버 PC에서 패스키를 다시 등록하세요.", False),
     "passkey_invite": (422, "등록 번호가 맞지 않습니다", "서버 PC에서 scripts\\admin_passkey.bat 을 실행해 나온 번호를 넣으세요. 10분이 지나면 끝납니다.", False),
+    "quick_off": (409, "바로 접속할 수 없습니다", "학번과 PC 계정으로 접속하세요.", False),
+    "extra_off": (503, "추가 확인을 할 수 없습니다", "패스키로 접속하거나, 서버 PC에서 scripts\\admin_login.bat 을 실행하세요.", False),
     "strong_only": (409, "추가 인증이 필요한 설정입니다", "메일 토큰, PC 인증서, 인증 앱 코드가 모두 있어야 합니다.", False),
     "strong_alarm": (409, "경보 중에는 바꿀 수 없는 설정입니다", "경보를 끈 뒤 다시 하세요.", False),
     "strong_mail": (502, "확인 메일을 보내지 못했습니다", "서버 PC에서 scripts\\admin_cert.bat 을 실행해 메일을 다시 등록하세요.", False),

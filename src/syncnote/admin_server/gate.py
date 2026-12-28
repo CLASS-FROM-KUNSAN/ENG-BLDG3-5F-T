@@ -38,7 +38,7 @@ SUSPECT = {
 APPROVE_SEC = 10 * 60         # 승인한 작업 하나를 다시 보낼 수 있는 시간(그 작업 한 번만, 다른 작업은 다시 승인)
 # 전역 실패 상한 — 웹이 말하는 IP 를 바꿔 가며 대입해도 이 수를 넘지 못함(어느 IP 든 합쳐서, 10분 창)
 GLOBAL_WINDOW = 10 * 60
-GLOBAL_CAP = {"student": 20, "pc": 20, "approve": 10}
+GLOBAL_CAP = {"student": 20, "pc": 20, "approve": 10, "quick": 10, "owner": 10, "server": 10, "mail": 10, "report": 10}
 
 
 @dataclass
@@ -58,6 +58,11 @@ class Session:
     wants: str = ""                 # 승인 때문에 막힌 마지막 작업의 요약(코드 요청에 적음)
     wants_digest: str = ""          # 그 작업의 digest
     hard: tuple[str, tuple[str, ...]] = ("", ())    # (digest, 확인 메일에 적을 내용). 한 번에 바꿔 둘이 어긋나지 않게
+    why: tuple[str, ...] = ()       # 추가 확인(stepup)을 묻는 까닭
+    proofs: tuple[str, ...] = ()    # 그중 통과한 것
+    proof_alarm: str = ""           # 통과한 것이 어느 경보 때 것인지(경보가 새로 나면 처음부터)
+    extra_for: str = ""             # 추가 확인을 다 통과한 경보의 번호
+    mail_token: tuple[bytes, float] = (b"", 0.0)    # 메일로 보낸 토큰의 해시와 끝나는 때
     strong: bool = False            # 그 작업이 강한 승인(strong.py)으로만 되나
     online: bool = False            # Tailscale 에서 온라인인 것을 본 접속(중계: 이때부터 시간 대신 온라인 여부로 끝냄)
     off_since: float = 0.0          # 오프라인으로 보이기 시작한 때
@@ -65,7 +70,7 @@ class Session:
     def public(self, *, server: str, device: dict) -> dict:
         """화면에 주는 상태(gate.js 계약). 비밀번호·쿠키 값은 넣지 않음."""
         return {"server": server, "step": self.step, "device": device,
-                "student": self.student if self.step in ("pc", "done") else "",
+                "student": self.student if self.step in ("pc", "extra", "done") else "",
                 "pc_user": self.pc_user if self.step == "done" else ""}
 
 
@@ -162,14 +167,20 @@ class Gatekeeper:
                 s.step, s.device_name, s.student, s.pc_user = "device", "", "", ""
                 s.approved_until, s.grant, s.token_open, s.wants, s.wants_digest = 0.0, "", False, "", ""
                 s.cleared = ""
+                self._forget_extra(s)
                 return
             if s.device_name and s.device_name != name:
                 s.student, s.pc_user, s.approved_until, s.grant = "", "", 0.0, ""
                 s.token_open, s.wants, s.wants_digest, s.cleared = False, "", "", ""
+                self._forget_extra(s)
                 s.step = "device"
             s.device_name = name
             if s.step == "device":
                 s.step = "student"
+
+    @staticmethod
+    def _forget_extra(s: Session) -> None:
+        s.why, s.proofs, s.proof_alarm, s.extra_for, s.mail_token = (), (), "", "", (b"", 0.0)
 
     def rotate(self, s: Session) -> Session:
         """게이트를 다 통과하면 쿠키 값을 새로(세션 고정 공격 방지)."""
@@ -331,13 +342,13 @@ class Gatekeeper:
             self._global.clear()
 
     # -- 단계 진행 ------------------------------------------------------------
-    def advance(self, s: Session, gate: str, *, who: str) -> None:
+    def advance(self, s: Session, gate: str, *, who: str, why: tuple[str, ...] = ()) -> None:
         """gate 통과. 호출 전에 s.step == gate 인지 확인할 것(order_ok)."""
         with self._lock:
             if gate == "student":
                 s.student, s.step = who, "pc"
             elif gate == "pc":
-                s.pc_user, s.step = who, "done"
+                s.pc_user, s.step, s.why = who, "extra" if why else "done", why      # 까닭이 있으면 네 가지를 더 확인한 뒤에
 
     @staticmethod
     def order_ok(s: Session, gate: str) -> bool:

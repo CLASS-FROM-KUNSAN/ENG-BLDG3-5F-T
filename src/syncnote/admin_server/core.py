@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -34,6 +35,8 @@ from .gate import Gatekeeper
 from .passkey import Bad, Passkeys
 from .report import ReportCode, ReportError
 from .settings import SettingsStore
+from .stepup import NAMES, StepUp
+from .stepup import STEPS as EXTRA
 from .strong import MailError, Strong
 from .web import MAX_BODY as MAX_BODY_TIMETABLE
 
@@ -62,6 +65,7 @@ RULES: dict[tuple[str, str], int] = {
     **{("GET", f"/static/{n}"): OPEN for n in STATIC_FILES},
     ("GET", "/api/gate"): GATE, ("POST", "/api/gate/student"): GATE, ("POST", "/api/gate/pc"): GATE,
     ("POST", "/api/gate/logout"): GATE, ("POST", "/api/gate/totp"): GATE, ("POST", "/api/gate/passkey"): GATE,
+    ("POST", "/api/gate/quick"): GATE, **{("POST", f"/api/gate/{x}"): GATE for x in EXTRA},
     **{("GET", p): DONE for p in APPS},
     ("GET", "/api/overview"): DONE, ("GET", "/api/alfred"): DONE, ("GET", "/api/timetable"): DONE,
     ("POST", "/api/approve/request"): DONE, ("POST", "/api/approve/token"): DONE, ("POST", "/api/approve"): DONE,
@@ -92,6 +96,8 @@ SCHEMA: dict[str, frozenset[str]] = {
     "/api/timetable": frozenset({"courses", "holidays", "base"}), "/api/courses": frozenset({"name", "course_id", "professor", "room", "days", "start", "end", "list"}),
     "/api/settings": frozenset({"base", "changes", "fill"}), "/api/settings/seen": frozenset(),
     "/api/gate/totp": frozenset({"code", "passkey"}), "/api/approve/totp": frozenset({"code", "passkey"}), "/api/gate/passkey": frozenset(),
+    "/api/gate/quick": frozenset({"code", "passkey"}), "/api/gate/owner": frozenset({"mail"}), "/api/gate/server": frozenset({"name", "os", "version"}),
+    "/api/gate/mail": frozenset({"token"}), "/api/gate/report": frozenset({"token"}),
     "/api/passkey/start": frozenset({"for", "action", "ip", "device"}), "/api/passkey/register": frozenset({"code"}),
     "/api/passkey/finish": frozenset({"id", "client", "att"}),
     "/api/strong/mail": frozenset(), "/api/strong": frozenset({"mail", "sig", "code", "passkey"}),
@@ -122,6 +128,7 @@ class Core:
                  pc_check: Callable[[str, str], tuple[bool, str]] = checks.check_pc,
                  alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
                  settings: SettingsStore | None = None, strong: Strong | None = None, passkeys: Passkeys | None = None,
+                 stepup: StepUp | None = None, quick: str = "off",
                  approval: ReportCode | None = None, token_check=owner_token.verify,
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
@@ -140,6 +147,7 @@ class Core:
         self.alarm = alarm or AL.Alarm()
         self.strong = strong or Strong()
         self.passkeys = passkeys or Passkeys()
+        self.stepup, self.quick = stepup or StepUp(), quick if quick in ("passkey", "both") else "off"
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
         self.on_alarm = on_alarm
         self.allowed = allowed if allowed is not None else []      # device_check 와 같은 목록 객체(고치면 바로 적용)
@@ -387,6 +395,7 @@ class _Call:
             if odd:
                 log.warning("관리 서버: %s (%s)", odd, self.ip)
                 self.core.audit.add("끝난 쿠키", ok=False, ip=self.ip, detail=odd)
+                self.core.stepup.odd(self.ip)
         return s
 
     def _new(self, s) -> str:
@@ -401,47 +410,74 @@ class _Call:
         return d
 
     def _step(self, s) -> str:
-        """세션의 단계. 경보 중이면 세 게이트를 지났어도 인증 앱 코드를 넣어야 done."""
+        """세션의 단계. 경보 중이면 세 게이트를 지났어도 추가 확인(등록했으면)과 인증 앱 코드를 넣어야 done."""
         a = self.core.alarm
-        return "totp" if s.step == "done" and a.on and s.cleared != a.id else s.step
+        if s.step != "done" or not a.on or s.cleared == a.id:
+            return s.step
+        return "extra" if self.core.stepup.registered() and s.extra_for != a.id else "totp"
+
+    def _extra(self, s) -> str:
+        """추가 확인에서 지금 할 것."""
+        a = self.core.alarm
+        now = a.id if a.on else ""
+        if s.proof_alarm != now:                         # 도중에 경보가 나거나 풀리면 처음부터
+            s.proofs, s.proof_alarm, s.mail_token = (), now, (b"", 0.0)
+        return next((x for x in EXTRA if x not in s.proofs), "")
+
+    def _quick(self, s, d) -> dict:
+        """학번·PC 계정(이나 추가 확인)을 건너뛸 수 있는 방법. 패스키는 추가 확인도 건너뜀."""
+        c, step = self.core, self._step(s)
+        pre = step in ("student", "pc")
+        return {"passkey": c.passkeys.usable() and (step in ("extra", "totp") or (pre and c.quick != "off")),
+                "code": pre and c.quick == "both" and c.alarm.configured() and not c.stepup.reasons(d.name, self.ip, alarm=c.alarm.on)}
 
     def _state(self, s, device: checks.DeviceResult) -> Reply:
-        out = s.public(server=self.core.label, device=device.public())
-        out["step"] = self._step(s)
+        c, step = self.core, self._step(s)
+        # 추가 확인이 서버 PC 이름을 물으므로, 들어오기 전에는 이름을 알려 주지 않음(주소에 보이는 이름은 못 숨김)
+        out = s.public(server=c.label if step == "done" or not c.stepup.registered() else "", device=device.public())
+        out["step"] = step
+        if device.ok and step != "done":
+            out["quick"] = self._quick(s, device)
+        if step == "extra":
+            out["extra"] = {"at": self._extra(s), "why": list(s.why) or c.stepup.reasons(device.name, self.ip, alarm=c.alarm.on),
+                            "off": c.stepup.why_not()}
         if self.ended:
             out["ended"] = self.ended
         if out["step"] == "totp":
             p = self.core.alarm.public()
-            out["alarm"] = {"why": p["why"], "at": p["at"], "totp": p["totp"], "passkey": self.core.passkeys.required()}
+            out["alarm"] = {"why": p["why"], "at": p["at"], "totp": p["totp"],
+                            "passkey": c.passkeys.required() and not c.stepup.registered()}
         return _json(200, out, cookie=self._new(s))
 
     def _missed(self, gate: str, *, key: str = "") -> tuple[int, int]:
         """틀림 기록 → (남은 기회, 잠금 초). 짧은 시간에 여러 곳에서 많이 틀리면 경보."""
         got = self.gk.fail(key or self.ip, gate)
+        self.core.stepup.failed(self.ip)
         if self.core.alarm.note("fail"):
             self.core.ring(f"10분 안에 {AL.FAIL_MAX}번 이상 틀림")
         return got
 
-    def _totp(self, code, what: str, who: dict) -> Reply | None:
-        """인증 앱 코드 확인. 맞으면 None, 아니면 거절 답. 실패는 모든 기기를 합쳐서 셉니다."""
+    def _totp(self, code, what: str, who: dict, *, key: tuple[str, str] = ("*", "totp")) -> Reply | None:
+        """인증 앱 코드 확인. 맞으면 None, 아니면 거절 답. 실패는 모든 기기를 합쳐서 셉니다(들어오기 전에는 key 로
+        주소마다 — 아무나 틀려서 모두의 코드를 잠그지 못하게)."""
         a, audit = self.core.alarm, self.core.audit
         if not a.configured():
             return _fail("no_totp", AL.SETUP_HINT)
-        wait = self.gk.locked("*", "totp")
+        wait = self.gk.locked(*key)
         if wait:
             return _limited(wait)
         if a.verify(str(code).strip().replace(" ", "")):
-            self.gk.passed("*", "totp")
+            self.gk.passed(*key)
             return None
-        left, lock = self._missed("totp", key="*")
+        left, lock = self._missed(key[1], key=key[0])
         audit.add("인증 앱 코드", ok=False, detail=f"{'잠김' if lock else '틀림'} · {what}", **who)
         return _limited(lock) if lock else _fail(
             "totp", f"코드가 맞지 않거나 이미 쓴 코드입니다. 새 코드가 나오면 다시 넣으세요. {left}번 더 틀리면 잠깁니다.", left=left)
 
-    def _passkey(self, s, resp, what: str, who: dict, bound: str) -> Reply | None:
-        """패스키 확인. 맞으면 None. 실패는 모든 기기를 합쳐서 셉니다."""
-        c = self.core
-        wait = self.gk.locked("*", "passkey")
+    def _passkey(self, s, resp, what: str, who: dict, bound: str, *, key: tuple[str, str] = ("*", "passkey")) -> Reply | None:
+        """패스키 확인. 맞으면 None. 실패는 _totp 처럼 셉니다."""
+        c, slot = self.core, key
+        wait = self.gk.locked(*slot)
         if wait:
             return _limited(wait)
         if not c.passkeys.origin():
@@ -450,10 +486,10 @@ class _Call:
             key = c.passkeys.check(s.sid, bound, resp if isinstance(resp, dict) else {})
         except Bad as exc:
             log.warning("관리 서버 패스키 확인 실패: %s (%s)", exc, self.ip)
-            left, lock = self._missed("passkey", key="*")
+            left, lock = self._missed(slot[1], key=slot[0])
             c.audit.add("패스키", ok=False, detail=f"{'잠김' if lock else '확인 실패'} · {what}", **who)
             return _limited(lock) if lock else _fail("passkey_wrong", left=left)
-        self.gk.passed("*", "passkey")
+        self.gk.passed(*slot)
         c.audit.add("패스키", detail=f"{key['name']} · {what}", **who)
         return None
 
@@ -545,6 +581,7 @@ class _Call:
                            "alfred": {k: a[k] for k in ("running", "session", "verified", "failed", "detect_off")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
                            "timetable_error": tt_error, "settings": c.settings.counts(), "alarm": c.alarm.public(), "passkey": c.passkeys.public(),
+                           "login": {"extra": c.stepup.registered(), "why": c.stepup.why_not() if c.stepup.registered() else "", "quick": c.quick},
                            "sessions": self.gk.active(s), "events": c.audit.recent(), "seal": c.audit.public()})
 
     def _settings(self, d: dict) -> dict:
@@ -657,6 +694,7 @@ class _Call:
             a.clear()
         elif action == "block":
             a.block(ip, name)
+            c.stepup.forget(name)
             self.gk.drop_device(ip, name)
         else:
             a.unblock(ip)
@@ -780,6 +818,102 @@ class _Call:
         audit.add("승인 코드", detail=f"{s.wants} 승인", **who)
         return _json(200, {"approved": gk.approved(s)})
 
+    # -- 들어옴 ---------------------------------------------------------------
+    def _arrived(self, s, d, how: str = ""):
+        """모두 통과함: 쿠키를 바꾸고, 다음부터 아는 기기로."""
+        s = self.gk.rotate(s)
+        if s.step == "done":                              # 그사이 나갔으면 들어온 것이 아님
+            self.core.audit.add("접속", device=d.name, ip=self.ip, detail=how)
+            self.core.stepup.welcome(d.name, self.ip)
+        return s
+
+    def _gate_quick(self, path: str, s, d, data: dict) -> Reply:
+        """패스키나 인증 앱 코드로 바로. 기기 확인은 이미 지남."""
+        c, step, can = self.core, self._step(s), self._quick(s, d)
+        who, slot = {"device": d.name, "ip": self.ip}, (self.ip, "quick")
+        if step == "done":
+            return _fail("order", step=step)
+        by_key = path.endswith("/passkey") or data.get("passkey") is not None
+        if not can["passkey" if by_key else "code"]:
+            if by_key and c.passkeys.required() and not c.passkeys.usable():
+                return _fail("passkey_off")
+            return _fail("quick_off", "" if by_key or c.quick != "both" else "처음 접속하는 기기이거나 비정상 접속이 의심되면 코드로 바로 들어올 수 없습니다. 학번과 PC 계정이나 패스키로 접속하세요.")
+        if path.endswith("/passkey"):
+            return _json(200, c.passkeys.ask(s.sid, self._bound(s, "gate", data)))
+        no = self._passkey(s, data["passkey"], "접속", who, self._bound(s, "gate", data), key=slot) if by_key \
+            else self._totp(data.get("code", ""), "바로 접속", who, key=slot)
+        if no:
+            return no
+        if by_key:
+            s.cleared = s.extra_for = c.alarm.id          # 패스키는 추가 확인과 경보 중 코드도 대신함
+        elif c.alarm.on:                                  # 코드를 확인하는 사이에 경보가 남
+            return _fail("quick_off")
+        s.pc_user, s.step = s.pc_user or ("패스키" if by_key else "인증 앱"), "done"
+        return self._state(self._arrived(s, d, "패스키" if by_key else "인증 앱 코드"), d)
+
+    def _gate_extra(self, gate: str, s, d, data: dict) -> Reply:
+        """추가 확인 네 가지. 앞의 것을 맞혀야 다음을 물음(메일과 권고를 아무나 보내게 하지 못하게)."""
+        c, up, who = self.core, self.core.stepup, {"device": d.name, "ip": self.ip}
+        if self._step(s) != "extra" or self._extra(s) != gate:
+            return _fail("order", step=self._step(s))
+        why = up.why_not()
+        if why:
+            return _fail("extra_off", why)
+        wait = self.gk.locked(self.ip, gate)
+        if wait:
+            return _limited(wait)
+        key, token = "gate|" + s.sid, data.get("token")
+        if gate == "mail" and token is None:
+            try:
+                code, to = c.strong.send_login(device=d.name, ip=self.ip, server=c.label, why=list(s.why) or ["경보 중입니다"])
+            except MailError as exc:
+                c.audit.add("접속 확인 메일", ok=False, detail="보내지 못함", **who)
+                return _fail("strong_mail", str(exc))
+            s.mail_token = hashlib.sha256(code.encode()).digest(), c.stepup.now() + 600
+            c.audit.add("접속 확인 메일", detail="보냄", **who)
+            return _json(200, {"to": to, "expires_in": 600})
+        if gate == "report" and token is None:
+            try:
+                sent = c.approval.send(key, what="관리 서버 접속", token=True, **who)
+            except ReportError as exc:
+                c.audit.add("접속 확인 권고", ok=False, detail="올리지 못함", **who)
+                return _fail("report", str(exc))
+            c.audit.add("접속 확인 권고", detail="올림", **who)
+            return _json(200, sent)
+        given = "".join(str(token or "").split())
+        if gate == "owner":
+            ok = up.is_owner(str(data.get("mail", "")))
+        elif gate == "server":
+            ok = up.is_server(data)
+        elif gate == "mail":
+            if not s.mail_token[0] or up.now() >= s.mail_token[1]:
+                return _fail("strong_expired", "시간이 지났습니다. 메일 토큰을 다시 받으세요.")
+            ok = hmac.compare_digest(s.mail_token[0], hashlib.sha256(given.encode()).digest())
+        else:
+            if not c.approval.waiting(key):
+                return _fail("expired", "시간이 지났거나 다른 곳에서 새로 받았습니다. 토큰을 다시 받으세요.")
+            ok = c.approval.check(key, given)
+        label = NAMES[gate]
+        if not ok:
+            left, lock = self._missed(gate)
+            c.audit.add("추가 확인", ok=False, detail=f"{label} {'잠김' if lock else '틀림'}", **who)
+            if lock:
+                s.mail_token = (b"", 0.0)
+                return _limited(lock)
+            return _fail("wrong", f"입력한 {label} 값이 맞지 않습니다. {left}번 더 틀리면 잠깁니다.", left=left)
+        self.gk.passed(self.ip, gate)
+        s.proofs = (*s.proofs, gate)
+        if gate == "mail":
+            s.mail_token = (b"", 0.0)
+        if not self._extra(s):
+            s.extra_for = c.alarm.id if c.alarm.on else ""
+            c.audit.add("추가 확인", detail="네 가지 모두 통과", **who)
+            if s.step == "extra":
+                s.step = "done"
+            if self._step(s) == "done":
+                s = self._arrived(s, d, "추가 확인")
+        return self._state(s, d)
+
     # -- 게이트 ---------------------------------------------------------------
     def gate_state(self) -> Reply:
         s = self._session()
@@ -798,20 +932,22 @@ class _Call:
         d = self._device(s)
         if not d.ok:
             return _fail("device", cookie=new)
-        if path in ("/api/gate/totp", "/api/gate/passkey"):
+        tail = path.rpartition("/")[2]
+        if tail in ("quick", "passkey"):
+            r = self._gate_quick(path, s, d, data)
+            return replace(r, cookie=r.cookie or new)
+        if tail in EXTRA:
+            r = self._gate_extra(tail, s, d, data)
+            return replace(r, cookie=r.cookie or new)
+        if path == "/api/gate/totp":
             if self._step(s) != "totp":
                 return _fail("order", cookie=new, step=self._step(s))
-            if path == "/api/gate/passkey":
-                pk = self.core.passkeys
-                return _json(200, pk.ask(s.sid, self._bound(s, "gate", data))) if pk.usable() else _fail("passkey_off")
-            no = self._prove(s, data, "경보 중 접속", {"device": d.name, "ip": self.ip}, self._bound(s, "gate", data), high=True)
+            no = self._prove(s, data, "경보 중 접속", {"device": d.name, "ip": self.ip}, self._bound(s, "gate", data),
+                             high=not self.core.stepup.registered())      # 추가 확인 네 가지를 지난 사람은 코드로 마침
             if no:
                 return no
             s.cleared = self.core.alarm.id
-            s = gk.rotate(s)
-            if s.step == "done":                          # 그사이 나갔으면 들어온 것이 아님
-                audit.add("접속", device=d.name, ip=self.ip, detail="경보 중 · " + ("패스키" if data.get("passkey") is not None else "인증 앱"))
-            return self._state(s, d)
+            return self._state(self._arrived(s, d, "경보 중 · " + ("패스키" if data.get("passkey") is not None else "인증 앱")), d)
         gate = "student" if path.endswith("/student") else "pc"
         if not gk.order_ok(s, gate):
             return _fail("order", cookie=new, step=s.step)
@@ -837,11 +973,10 @@ class _Call:
             return _fail("wrong", f"{'학번' if gate == 'student' else '사용자명'} 또는 비밀번호가 맞지 않습니다. "
                          f"{left}번 더 틀리면 잠깁니다.", cookie=new, left=left)
         gk.passed(self.ip, gate)
-        gk.advance(s, gate, who=who)
+        up = self.core.stepup
+        gk.advance(s, gate, who=who, why=tuple(up.reasons(d.name, self.ip, alarm=self.core.alarm.on)) if gate == "pc" and up.registered() else ())
         if s.step == "done":
-            s = gk.rotate(s)
-            if s.step == "done":
-                audit.add("접속", device=d.name, ip=self.ip)
+            s = self._arrived(s, d) if self._step(s) == "done" else gk.rotate(s)      # 경보 중이면 아직 들어온 것이 아님
         log.info("관리 서버 게이트 %s 통과: %s (%s)", gate, self.ip, d.name)
         return self._state(s, d)
 

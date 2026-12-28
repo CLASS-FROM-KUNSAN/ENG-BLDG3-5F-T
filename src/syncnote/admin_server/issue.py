@@ -83,10 +83,7 @@ class Issuer:
             pem, content = strong.make_cert(pc, phrase)
             path = self._write(pc, content)
         self.save(pw)
-        self.st.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.st.path.with_suffix(".new")
-        tmp.write_text(json.dumps({**box, "cert": pem, "app": strong.app_mark(self.alarm.secret())}, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.st.path)
+        self.st.save_box(box, cert=pem)
         self.audit.add("PC 인증서", detail=f"발급 · {content['id']} · 서버 PC")
         if path is None:
             say("\n메일을 등록했습니다. 패스키가 있으므로 인증서 파일은 만들지 않았습니다.")

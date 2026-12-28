@@ -1972,6 +1972,35 @@ def cmd_admin_totp_reset(args) -> int:
         return 1
 
 
+def cmd_admin_login(args) -> int:
+    """관리 서버 로그인 추가 확인 등록(서버 PC 에서만)."""
+    import time
+
+    from .admin_server import (
+        alarm,
+        audit,
+        control,
+        issue,
+        local,
+        login_setup,
+        server,
+        stepup,
+        strong,
+    )
+    from .admin_server.report import ReportCode
+
+    cfg, layout = _load(args)
+    a = alarm.Alarm(alarm.path_of(layout.state))
+    i = issue.Issuer(a, control.Control(layout.state), local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
+                     audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+                     strong.Strong(strong.path_of(layout.state), totp_secret=a.secret))
+    try:
+        return login_setup.Setup(i, ReportCode(*server.admin_repo(cfg)), stepup.path_of(layout.state)).run(remove=args.remove)
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다. 등록하지 않았습니다.")
+        return 1
+
+
 def cmd_admin_passkey(args) -> int:
     """관리 서버 패스키 등록 번호 내주기 · 모두 지우기(서버 PC 에서만)."""
     import time
@@ -3449,6 +3478,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("admin-totp-reset", help="인증 앱을 잃어버렸을 때: 보안 질문으로 등록 지우기(scripts\\admin_totp_reset.bat)")
     p.set_defaults(func=cmd_admin_totp_reset, lenient_config=True)
+
+    p = sub.add_parser("admin-login", help="관리 서버 로그인 추가 확인 등록(scripts\\admin_login.bat)")
+    p.add_argument("--remove", action="store_true", help="추가 확인 끄기")
+    p.set_defaults(func=cmd_admin_login, lenient_config=True)
 
     p = sub.add_parser("admin-passkey", help="관리 서버 패스키 등록 번호(scripts\\admin_passkey.bat)")
     p.add_argument("--remove", action="store_true", help="등록한 패스키 모두 지우기")

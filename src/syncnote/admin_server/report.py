@@ -3,7 +3,7 @@
 config.toml 의 [admin_server] repo(비우면 [github] owner/repo)에 비공개 보안 권고 하나를 두고, 요청할 때마다 그 설명을 새 코드로 바꿉니다.
 권고는 게시하기 전까지 저장소 관리자·보안 관리자와 그 권고에 초대된 사람만 볼 수 있습니다.
 
-- 코드는 올리는 모양 그대로(숫자 8자리)이고, 입력도 그대로 비교합니다. 따로 다듬는 단계가 없습니다.
+- 코드는 올리는 모양 그대로(승인은 숫자 8자리, 로그인 추가 확인은 24자 토큰)이고, 입력도 그대로 비교합니다. 따로 다듬는 단계가 없습니다.
 - 서버 PC 에는 남기지 않습니다(메모리에만, 그 세션 것만). 한 번 쓰거나 10분이 지나거나 5번 틀리면 무효.
 - 비공개 상태를 확인하지 못하면 올리지 않습니다. GitHub 에 닿지 않으면 위험한 작업은 막힌 채 있습니다.
 - '비공개 취약점 보고' 가 꺼져 있으면 토큰으로 켭니다. 관리자 토큰은 보안 권고 초안을 바로 만들고,
@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..logging_setup import get as get_logger
+from .strong import new_token
 
 log = get_logger("admin_server.report")
 
@@ -32,7 +33,6 @@ DIGITS = 8
 TTL_SEC = 10 * 60
 RESEND_SEC = 30                        # 이 안에 다시 누르면 같은 코드(권고를 또 고치지 않음)
 MAX_TRIES = 5
-_CODE = re.compile(rf"[0-9]{{{DIGITS}}}")
 
 
 class ReportError(RuntimeError):
@@ -52,8 +52,14 @@ def _plain(text: str) -> str:
     return re.sub(r"[^\w가-힣 .:()·-]", "", str(text))[:60]
 
 
-def describe(code: str, *, what: str, device: str, ip: str, at: float) -> str:
+def describe(code: str, *, what: str, device: str, ip: str, at: float, token: bool = False) -> str:
     t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at))
+    if token:                                      # 기호가 마크다운으로 바뀌지 않게 코드 칸에
+        return "\n".join([
+            "# 관리 서버 접속 확인", "", "아래 토큰 전체를 복사해 접속 화면에 붙여 넣으세요.", "", "```", code, "```", "",
+            "| 항목 | 값 |", "|---|---|", f"| 하려는 일 | {_plain(what)} |", f"| 요청한 기기 | {_plain(device)} ({_plain(ip)}) |",
+            f"| 요청한 때 | {t} |", f"| 유효 | {TTL_SEC // 60}분, 한 번 |", "",
+            "**직접 요청하지 않았다면** 아무에게도 알려 주지 말고 학교와 Windows 비밀번호를 바꾸세요. 학번과 PC 계정, 메일까지 맞힌 사람이 있습니다."])
     return "\n".join([
         f"# {code}", "",
         "관리 서버 화면에 이 숫자를 넣으면 5분 동안 위험한 작업이 열립니다.", "",
@@ -188,7 +194,7 @@ class ReportCode:
             return None
         return p
 
-    def send(self, key: str, *, what: str, device: str, ip: str) -> dict:
+    def send(self, key: str, *, what: str, device: str, ip: str, token: bool = False) -> dict:
         """새 코드를 올리고 {url, expires_in}. 실패하면 ReportError(코드는 생기지 않음)."""
         if not self.configured():
             raise ReportError("config.toml 의 [admin_server] repo 가 비었거나 잘못됐습니다. \"소유자/저장소\" 로 적으세요.")
@@ -198,10 +204,10 @@ class ReportCode:
                 if p and self.now() - p.issued < RESEND_SEC:
                     return {"url": p.url, "expires_in": int(TTL_SEC - (self.now() - p.issued))}
                 self._pending.clear()              # 권고에는 하나만 보이므로 앞의 코드는 모두 무효
-            code = f"{secrets.randbelow(10 ** DIGITS):0{DIGITS}d}"
+            code = new_token() if token else f"{secrets.randbelow(10 ** DIGITS):0{DIGITS}d}"
             at = self.now()
             try:
-                url = self._upload(describe(code, what=what, device=device, ip=ip, at=at))
+                url = self._upload(describe(code, what=what, device=device, ip=ip, at=at, token=token))
             except ReportError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -218,7 +224,7 @@ class ReportCode:
             p = self._live(key)
             if p is None:
                 return False
-            ok = bool(_CODE.fullmatch(given)) and hmac.compare_digest(given, p.code)
+            ok = hmac.compare_digest(given.encode(), p.code.encode())
             p.tries += 1
             spent = ok or p.tries >= MAX_TRIES
             if spent:

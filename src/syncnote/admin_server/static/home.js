@@ -34,6 +34,12 @@ function drawControl(c){
   q("#blocked-box").hidden=!c.blocked.length;
   q("#blocked").replaceChildren(...c.blocked.map(b=>act(row(b.name||b.ip,b.ip,""),"해제",`${b.name||b.ip} 차단 해제`,()=>control("기기 차단 해제",`${b.name||b.ip}에서 다시 접속할 수 있게 합니다.`,"해제",{action:"unblock",ip:b.ip,device:b.name}))));
 }
+function drawLogin(l){
+  const e=q("#login-state");e.className=l.why?"err":"sub";
+  e.textContent=(l.why?`추가 확인이 고장 나 처음 보는 기기는 패스키로만 들어올 수 있습니다. ${l.why}`:l.extra?"처음 보는 기기, 비정상 접속, 경보 때 소유자 메일, 서버 PC 정보, 메일 토큰, GitHub 토큰을 더 묻습니다.":
+    "꺼져 있습니다. 처음 보는 기기도 학번과 PC 계정만으로 들어올 수 있습니다. 서버 PC에서 scripts\\admin_login.bat을 실행하면 켜집니다.")
+    +({passkey:" 패스키로 바로 접속할 수 있습니다.",both:" 패스키나 인증 앱 코드로 바로 접속할 수 있습니다."}[l.quick]||"");
+}
 function drawKeys(k){
   const n=k.keys.length;q("#pk-add").hidden=!k.https;
   q("#pk-state").textContent=(n?`${k.keys.map(x=>`${x.name}(${stamp(x.at)})`).join(", ")}에서 등록했습니다. 경보 해제, 기기 차단, 서버 PC 전용 설정은 패스키로만 됩니다.`:"등록하면 Face ID나 지문으로 승인하고, 경보 해제와 기기 차단은 패스키로만 할 수 있게 됩니다.")
@@ -46,7 +52,7 @@ function drawSeal(s){
     `봉인된 기록 ${s.count}개, ${stamp(s.checked)}에 점검. ${s.anchored?`GitHub에는 ${stamp(s.anchored)}까지 남겼습니다.`:"GitHub에는 아직 남기지 못했습니다."}`;
 }
 function draw(o){
-  last=o;const a=o.alfred;drawControl(o.alarm);drawKeys(o.passkey);if(o.passkey.required&&o.alarm.totp)q("#totp-state").textContent="경보 해제와 기기 차단은 패스키로만 됩니다. 인증 앱 코드는 보통 승인에 씁니다.";drawSeal(o.seal);const off=a.detect_off?" · 감지 녹화 차단 중":"";
+  last=o;const a=o.alfred;drawControl(o.alarm);drawKeys(o.passkey);drawLogin(o.login);if(o.passkey.required&&o.alarm.totp)q("#totp-state").textContent="경보 해제와 기기 차단은 패스키로만 됩니다. 인증 앱 코드는 보통 승인에 씁니다.";drawSeal(o.seal);const off=a.detect_off?" · 감지 녹화 차단 중":"";
   if(a.running)state("#st-alfred",`${a.running} 실행 중${off}`,"warn");
   else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요"+off,"bad");
   else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요${off}`,"bad");

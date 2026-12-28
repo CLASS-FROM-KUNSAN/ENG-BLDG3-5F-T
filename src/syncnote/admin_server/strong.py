@@ -180,6 +180,43 @@ class Strong:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def mail_why(self) -> str:
+        """메일을 보낼 수 없는 까닭(인증서·패스키와는 상관없이). 보낼 수 있으면 빈 값."""
+        return "" if self.box() is not None and self.password() else "메일을 등록하지 않았습니다. " + ISSUE
+
+    def save_box(self, box: dict, *, cert: str) -> None:
+        assert self.path is not None
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".new")
+        tmp.write_text(json.dumps({**{k: box[k] for k in ("to", "from", "host", "port")}, "cert": cert, "app": app_mark(self.totp_secret())},
+                                  ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def _quota(self) -> None:
+        """메일을 마구 보내는 데 쓰이지 않게(설정 변경과 로그인을 합쳐서). MailError."""
+        t = self.now()
+        with self._lock:
+            self._sent = [x for x in self._sent if t - x < 3600]
+            if self._sent and t - self._sent[-1] < GAP_SEC:
+                raise MailError(f"방금 보냈습니다. {int(GAP_SEC - (t - self._sent[-1])) + 1}초 뒤에 다시 받으세요.")
+            if len(self._sent) >= HOUR_MAX:
+                raise MailError("한 시간에 보낼 수 있는 수를 넘었습니다. 나중에 다시 하세요.")
+            self._sent.append(t)
+
+    def send_login(self, *, device: str, ip: str, server: str, why: list[str]) -> tuple[str, str]:
+        """로그인 추가 확인의 메일 토큰 → (토큰, 가린 주소). MailError."""
+        d = self.box()
+        if d is None or self.mail_why():
+            raise MailError(self.mail_why())
+        self._quota()
+        code = new_token()
+        self.send(d, self.password(), "[sync-note] 관리 서버 접속 확인", (
+            f"누군가 관리 서버({server})에 들어오려고 합니다. 학번과 PC 계정은 맞았습니다.\n\n기기 {device} ({ip})\n"
+            f"시각 {datetime.fromtimestamp(self.now()):%Y-%m-%d %H:%M:%S}\n더 확인하는 까닭: {', '.join(why)}\n\n"
+            f"토큰(전체를 복사해 붙여 넣으세요)\n{code}\n\n직접 한 것이 아니면 토큰을 아무에게도 알려 주지 말고 학교와 Windows 비밀번호를 바꾸세요.\n"
+            f"토큰은 {CODE_SEC // 60}분 안에 한 번 쓸 수 있습니다.\n"))
+        return code, mask(d["to"])
+
     def why_not(self) -> str:
         """쓸 수 없는 까닭과 할 일. 쓸 수 있으면 빈 값."""
         d = self.box()
@@ -211,13 +248,8 @@ class Strong:
         d, t = self.box(), self.now()
         if d is None or self.why_not():
             raise MailError(self.why_not())
+        self._quota()
         with self._lock:
-            self._sent = [x for x in self._sent if t - x < 3600]
-            if self._sent and t - self._sent[-1] < GAP_SEC:
-                raise MailError(f"방금 보냈습니다. {int(GAP_SEC - (t - self._sent[-1])) + 1}초 뒤에 다시 받으세요.")
-            if len(self._sent) >= HOUR_MAX:
-                raise MailError("한 시간에 보낼 수 있는 수를 넘었습니다. 나중에 다시 하세요.")
-            self._sent.append(t)
             self._asks.pop(sid, None)
         code = new_token()
         chal = f"{FORMAT}|{_rand.token_hex(16)}|{digest}|{cert_id(d['cert']) if d['cert'] else ''}"
