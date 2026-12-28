@@ -43,9 +43,24 @@ def _running_processes() -> set[str]:
     names = set()
     for proc in psutil.process_iter(["name"]):
         name = (proc.info.get("name") or "").lower()
-        if name:
+        if name and name not in names and not (name in BROWSERS and _hidden_browser(proc)):
             names.add(name)
     return names
+
+
+BROWSERS = ("chrome.exe", "msedge.exe")
+
+
+def _hidden_browser(proc) -> bool:
+    """프로그램이 창 없이 띄운 브라우저인가(Alfred 자동 녹화·eClass 수집). 사람이 쓰는 것이 아니므로 감지 녹화를
+    시작하면 안 됨. 탭·그래픽 프로세스에는 표시가 없어 부모까지 봄."""
+    try:
+        for p in (proc, *proc.parents()[:3]):
+            if (p.name() or "").lower() in BROWSERS and any(a.startswith("--headless") for a in p.cmdline()):
+                return True
+    except Exception:  # noqa: BLE001 — 막 끝난 프로세스·권한 없음: 평소처럼 셈
+        pass
+    return False
 
 
 def _window_titles() -> list[str]:

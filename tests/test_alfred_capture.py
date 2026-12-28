@@ -75,7 +75,7 @@ def go(site, tmp_path, monkeypatch, mode="", minutes=0.05, ready=16.0, dies=Fals
     cameras.put_in_session(s, "u-1/B")
     monkeypatch.setattr(capture, "inspect", lambda files, rep, exe: setattr(rep, "files", len(files)))
 
-    def start():
+    def start(_page):
         calls.append("start")
         return Proc(folder, dies)
 
@@ -127,6 +127,15 @@ def test_a_frozen_picture_is_reopened(site, tmp_path, monkeypatch, capsys):
     code, calls, _f = go(site, tmp_path, monkeypatch, "stall", minutes=0.5)
     out = said(capsys)
     assert code == 0 and calls == ["start", "stop"] and "새로 연 횟수 1" in out, out
+
+
+def test_stops_when_the_pc_starts_recording(site, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(capture, "HALT_EVERY", 2.0)
+    real, asked = capture.run, []
+    monkeypatch.setattr(capture, "run", lambda **k: real(**k, halt=lambda: asked.append(1) or ("PC 가 시작" if len(asked) > 1 else "")))
+    code, calls, _f = go(site, tmp_path, monkeypatch, minutes=1)
+    out = said(capsys)
+    assert code == 0 and calls == ["start", "stop"] and "일찍 멈춤: PC 가 시작" in out and len(asked) == 2
 
 
 def test_switching_to_another_camera_midway_moves_the_files_away(tmp_path):

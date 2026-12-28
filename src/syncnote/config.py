@@ -592,6 +592,10 @@ DEFAULTS: dict[str, Any] = {
         "display": ":0",                 # linux 백엔드의 X 디스플레이(클라우드는 :99)
         "viewer_url": "",                # 비우면 alfred.camera/webapp/viewer/ 기본
         # 신원 게이트(엉뚱한 카메라 수집 방지, 정확 일치) — enabled=true 면 필수.
+        # 서버 PC 의 자동 녹화(alfred/auto.py)
+        "auto_pc": True,                 # 시간표대로 창 없이(enabled=true 일 때만)
+        "auto_hours": "",                # "09:00-21:00" 이면 그 시간에는 수업이 아니어도
+        "auto_github": False,            # 수업 중 PC 녹화가 두 번 이어 실패하면 GitHub 워크플로로
         "expect_account": "",            # 로그인 email 또는 appUserId (env ALFRED_EXPECT_ACCOUNT)
         "expect_device": "",             # 카메라 ID. 관리 화면 2단계가 적음 (env ALFRED_EXPECT_DEVICE)
     },

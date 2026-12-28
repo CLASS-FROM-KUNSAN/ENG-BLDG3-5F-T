@@ -135,6 +135,7 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `home_backup.bat` / `home_prune.bat` | 홈 백업 / 백업이 확인된 파일 정리(설정에서 켜야 동작). |
 | `record_audio.bat` | (선택, `-AudioAt`) 매일 정해진 시각에 소리만 녹음. 파일 이름에 날짜·시각. |
 | `stream_schedule.bat` | (선택, `-Stream`) 시간표대로 수업마다 송출. |
+| `alfred_auto.bat` | (선택, `-Alfred`) 시간표·상시 시간에 맞춰 Alfred 카메라를 창 없이 녹화. `--minutes 1` 로 바로 시험. |
 
 ## 그 밖
 

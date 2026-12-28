@@ -29,6 +29,7 @@ READY_SEC = 120.0           # 영상이 들어오기를 기다리는 시간. 절
 STALL_SEC = 45.0            # 영상이 이만큼 멈추면 새로 엶(뷰어가 스스로 다시 잇는 시간은 줌)
 RETRY_SEC = (0, 120, 300, 600)      # 새로 열기 사이의 최소 간격. 무료 계정은 한 번에 한 명만 볼 수 있어 계속 밀어내지 않게
 EVERY = 1.5
+HALT_EVERY = 20.0           # 녹화를 그만둬야 하는지(PC 가 수업을 녹화하기 시작) 묻는 간격
 QUIET_DB = -65.0            # 가장 큰 소리가 이보다 작으면 '소리 없음'
 
 # 뷰어 화면의 지금 상태. 영상은 숨은 <video> 로 들어와 canvas 에 그려짐(2026-12-28 실측)
@@ -70,6 +71,7 @@ class Report:
     checked_name: bool = False
     full: bool = True                   # 창이 화면을 다 채웠는가
     token_changed: bool = False
+    halted: str = ""                    # 중간에 그만둔 까닭(잘못된 것이 아님)
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -98,6 +100,8 @@ class Report:
         mmss = lambda s: f"{int(s) // 60}:{int(s) % 60:02d}"  # noqa: E731
         out = [f"녹화 시간: {mmss(self.recorded)} (요청 {self.minutes:g}분)",
                f"영상이 들어온 비율: {self.live_pct}%" + (f" · 새로 연 횟수 {self.reopened}" if self.reopened else "")]
+        if self.halted:
+            out.append(f"일찍 멈춤: {self.halted}")
         if self.size:
             out.append(f"카메라 영상 크기: {self.size}")
         if self.files:
@@ -219,21 +223,42 @@ class Live:
         return False
 
 
-def watch(live: Live, rep: Report, proc, seconds: float, *, every: float = EVERY) -> None:
-    """녹화하는 동안 살핌. ffmpeg 가 먼저 끝나면 바로 돌아옴."""
+def _open(pw, headless: bool):
+    """Playwright 의 Chromium, 없으면 설치된 Chrome·Edge(서버 PC)."""
+    from . import viewer
+    args, why = [*viewer.CI_ARGS, "--window-position=0,0", *(["--mute-audio"] if headless else [])], None
+    for start in (lambda: viewer._launch(pw, headless=headless, args=args),
+                  *(lambda b=b: pw.chromium.launch(channel=viewer.BROWSERS[b]["channel"], headless=headless, args=args)
+                    for b in viewer.BROWSERS)):
+        try:
+            return start()
+        except Exception as exc:  # noqa: BLE001
+            why = exc
+    raise RuntimeError(f"브라우저를 열지 못했습니다: {str(why).splitlines()[0][:200]}")
+
+
+def watch(live: Live, rep: Report, proc, seconds: float, *, every: float = EVERY, halt: Callable[[], str] | None = None) -> None:
+    """녹화하는 동안 살핌. ffmpeg 가 먼저 끝나거나 halt() 가 까닭을 돌려주면 바로 돌아옴."""
     start = prev = live.now()
-    next_open = start
+    next_open, ask = start, start + HALT_EVERY
     try:
         while live.now() - start < seconds and proc.poll() is None:
             live.page.wait_for_timeout(int(max(0.05, min(every, seconds - (live.now() - start))) * 1000))
             try:
                 live.tidy()
                 live.look()
+                if hasattr(proc, "tick"):               # 창 없는 녹화(tap.py)
+                    proc.tick()
             except WrongCamera:
                 raise
             except Exception as exc:  # noqa: BLE001 — 살피기가 한 번 실패해도 녹화는 계속
                 log.debug("살피기 실패: %s", exc)
             t = live.now()
+            if halt and t >= ask:
+                ask = t + HALT_EVERY
+                if why := halt():
+                    rep.halted = why
+                    return
             if live.still < 5:
                 rep.live += t - prev
             prev = t
@@ -262,8 +287,8 @@ def inspect(files: list[Path], rep: Report, exe: str) -> None:
         if m := re.search(r"max_volume: (-?[\d.]+|-inf) dB", out):
             peaks.append(-200.0 if m[1] == "-inf" else float(m[1]))
     rep.seconds, rep.peak_db = total, max(peaks, default=None)
-    if total < rep.recorded * 0.8:
-        rep.problems.append(f"파일 길이({total:.0f}초)가 녹화한 시간({rep.recorded:.0f}초)보다 짧습니다.")
+    if total < rep.live * 0.8:
+        rep.problems.append(f"파일 길이({total:.0f}초)가 영상이 들어온 시간({rep.live:.0f}초)보다 짧습니다.")
 
 
 def _refresh_token(state: dict) -> str:
@@ -279,8 +304,9 @@ def _refresh_token(state: dict) -> str:
 
 
 def run(*, url: str, state_path: Path, minutes: float, folder: Path, start: Callable, stop: Callable, exe: str,
-        errlog: Path | None = None, headless: bool = False, ready: float = READY_SEC) -> int:
-    """화면을 열고 녹화까지. start() 는 녹화 프로세스를 돌려주고 stop(proc) 은 끝냄."""
+        errlog: Path | None = None, headless: bool = False, ready: float = READY_SEC,
+        halt: Callable[[], str] | None = None) -> int:
+    """화면을 열고 녹화까지. start(page) 는 녹화하는 것(프로세스 또는 Tap)을 돌려주고 stop(그것) 은 끝냄."""
     import json
 
     from . import cameras, identity, viewer
@@ -291,7 +317,7 @@ def run(*, url: str, state_path: Path, minutes: float, folder: Path, start: Call
     before = set(folder.glob("*.mkv"))
     try:
         with viewer._sync_playwright() as pw:
-            browser = viewer._launch(pw, headless=headless, args=[*viewer.CI_ARGS, "--window-position=0,0"])
+            browser = _open(pw, headless)
             try:
                 ctx = browser.new_context(storage_state=str(state_path), no_viewport=True)
                 page = ctx.new_page()
@@ -309,10 +335,10 @@ def run(*, url: str, state_path: Path, minutes: float, folder: Path, start: Call
                     if not headless:
                         page.wait_for_timeout(5000)     # '전체 화면을 끝내려면 Esc' 안내가 사라질 시간
                     live.tidy()
-                    proc = start()
-                    watch(live, rep, proc, minutes * 60)
+                    proc = start(page)
+                    watch(live, rep, proc, minutes * 60, halt=halt)
                     if proc.poll() is not None:
-                        rep.problems.append(f"녹화 프로그램(ffmpeg)이 {rep.recorded:.0f}초 만에 끝났습니다. {tail(errlog)}")
+                        rep.problems.append(f"녹화가 {rep.recorded:.0f}초 만에 끊겼습니다. {getattr(proc, 'why', '') or tail(errlog)}")
                     else:
                         code = 0
                     stop(proc)                          # 화면을 닫기 전에 먼저

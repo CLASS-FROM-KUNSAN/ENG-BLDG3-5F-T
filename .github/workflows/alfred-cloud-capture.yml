@@ -111,6 +111,12 @@ jobs:
           MIN: ${{ github.event.inputs.minutes }}
           ALFRED_EXPECT_ACCOUNT: ${{ secrets.ALFRED_EXPECT_ACCOUNT }}
           ALFRED_EXPECT_DEVICE: ${{ secrets.ALFRED_EXPECT_DEVICE }}
+          # 녹화 PC 가 알린 시간표와 수업 녹화의 시작·끝(gate.py). PC 가 수업을 녹화하는 동안은 여기서 녹화하지 않음
+          ALFRED_TIMETABLE: ${{ vars.ALFRED_TIMETABLE }}
+          ALFRED_CLASS_START: ${{ vars.ALFRED_CLASS_START }}
+          ALFRED_CLASS_END: ${{ vars.ALFRED_CLASS_END }}
+          # 도는 동안 새로 읽을 토큰(Variables 읽기). Actions 의 자동 토큰으로는 읽을 수 없음
+          ALFRED_VARS_TOKEN: ${{ secrets.SYNCNOTE_GITHUB_TOKEN }}
         run: |
           python -c "import os; m=float(os.environ['MIN']); assert 0 < m <= 320, '녹화 길이는 1~320분이어야 합니다'"
           python -m syncnote.alfred capture --state alfred_session.json --minutes "$MIN" --require
