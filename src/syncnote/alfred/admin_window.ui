@@ -485,9 +485,53 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
            <number>0</number>
           </property>
           <item>
+           <widget class="QLabel" name="browser_lbl">
+            <property name="text">
+             <string>브라우저</string>
+            </property>
+            <property name="role" stdset="0">
+             <string notr="true">hint</string>
+            </property>
+            <property name="buddy">
+             <cstring>browser_box</cstring>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QComboBox" name="browser_box">
+            <property name="toolTip">
+             <string>평소 alfred.camera 에 로그인해 둔 브라우저.
+자동: alfred.camera 를 쓴 흔적이 있는 쪽, 없으면 Windows 기본 브라우저.
+다른 쪽이 열리면 직접 고르세요.
+로그인을 가져오지 못하면 Alfred 전용 창이 열립니다. 거기서 로그인하고 라이브뷰를 확인한 뒤 창을 닫으면 저장됩니다.</string>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>90</width>
+              <height>30</height>
+             </size>
+            </property>
+            <item>
+             <property name="text">
+              <string>자동</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string notr="true">Chrome</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string notr="true">Edge</string>
+             </property>
+            </item>
+           </widget>
+          </item>
+          <item>
            <widget class="QLabel" name="profile_lbl">
             <property name="text">
-             <string>Chrome 프로필</string>
+             <string>프로필</string>
             </property>
             <property name="role" stdset="0">
              <string notr="true">hint</string>
@@ -503,7 +547,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
              <string>Default</string>
             </property>
             <property name="toolTip">
-             <string>Chrome 서브프로필 이름(보통 Default).</string>
+             <string>브라우저 서브프로필 이름(보통 Default).</string>
             </property>
             <property name="minimumSize">
              <size>
@@ -558,11 +602,11 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
           <item>
            <widget class="QCheckBox" name="copy_cb">
             <property name="text">
-             <string>Chrome 안 닫고 복사</string>
+             <string>브라우저 안 닫고 복사</string>
             </property>
             <property name="toolTip">
-             <string>켜짐: 실행 중인 Chrome 을 닫지 않고 프로필을 복사해 세션을 가져옵니다.
-꺼짐: Chrome 을 완전히 닫고 실제 프로필을 직접 엽니다(가장 확실).</string>
+             <string>켜짐: 실행 중인 브라우저를 닫지 않고 프로필을 복사해 세션을 가져옵니다.
+꺼짐: 브라우저를 완전히 닫고 실제 프로필을 직접 엽니다(가장 확실).</string>
             </property>
             <property name="checked">
              <bool>true</bool>
@@ -1393,6 +1437,36 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
       </widget>
      </item>
      <item>
+      <widget class="QPushButton" name="forget_btn">
+       <property name="text">
+        <string>전용 브라우저 삭제</string>
+       </property>
+       <property name="toolTip">
+        <string>이 PC 에 남은 Alfred 전용 브라우저를 지웁니다.</string>
+       </property>
+       <property name="cursor">
+        <cursorShape>PointingHandCursor</cursorShape>
+       </property>
+       <property name="minimumSize">
+        <size>
+         <width>0</width>
+         <height>30</height>
+        </size>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="detect_cb">
+       <property name="text">
+        <string>감지 녹화 차단</string>
+       </property>
+       <property name="toolTip">
+        <string>켜면 Zoom·Chrome 같은 프로그램이 열려도 녹화를 시작하지 않고, 감지로 시작한 녹화는 저장하고 끝냅니다.
+시간표 녹화와 수동 녹화는 그대로입니다.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <spacer name="spacer8">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>
@@ -1534,6 +1608,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
   </layout>
  </widget>
  <tabstops>
+  <tabstop>browser_box</tabstop>
   <tabstop>profile_edit</tabstop>
   <tabstop>wait_spin</tabstop>
   <tabstop>copy_cb</tabstop>
@@ -1550,6 +1625,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
   <tabstop>upload_btn</tabstop>
   <tabstop>settings_btn</tabstop>
   <tabstop>folder_btn</tabstop>
+  <tabstop>forget_btn</tabstop>
+  <tabstop>detect_cb</tabstop>
   <tabstop>stop_btn</tabstop>
   <tabstop>clear_btn</tabstop>
   <tabstop>copy_btn</tabstop>

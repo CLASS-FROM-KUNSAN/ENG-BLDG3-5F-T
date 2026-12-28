@@ -20,8 +20,10 @@ from datetime import date
 from pathlib import Path
 
 from ..alfred import admin_gui as ag
+from ..alfred import login
 from ..incidents import redact
 from ..logging_setup import get as get_logger
+from ..recorder import detect
 from . import errors
 
 log = get_logger("admin_server.apps")
@@ -30,7 +32,9 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _PROFILE = re.compile(r"[\w가-힣][\w가-힣 .-]{0,39}")
 STEP_OF = {"login": 1, "verify": 2, "secret": 3, "cloud": 4}
 TITLES = {"login": "로그인 · 세션 저장", "verify": "세션 점검", "secret": "시크릿 업로드",
-          "cloud": "클라우드 녹화 실행", "doctor": "설정 점검", "upload": "조각 업로드"}
+          "cloud": "클라우드 녹화 실행", "doctor": "설정 점검", "upload": "조각 업로드",
+          "forget": "전용 브라우저 삭제", "detect_off": "감지 녹화 차단", "detect_on": "감지 녹화 차단 풀기"}
+SWITCH = {"detect_off": True, "detect_on": False}      # 하위프로세스 없이 바로. 다른 작업이 도는 중에도 됨
 
 
 class AppError(Exception):
@@ -48,7 +52,8 @@ def needs_approval(action: str, opts: dict) -> bool:
     """승인 코드가 필요한 작업인가. 모호하면 필요하다고 봅니다."""
     if action in ("cloud", "upload"):
         return opts.get("dry_run") is not True
-    return action not in ("verify", "doctor")
+    # forget 은 이 PC 의 로그인을 줄이는 쪽(화면이 한 번 더 물음). 감지는 막기는 바로, 풀기(다시 녹화)는 승인
+    return action not in ("verify", "doctor", "forget", "detect_off")
 
 
 def _int(opts: dict, key: str, lo: int, hi: int, default: int) -> int:
@@ -64,13 +69,16 @@ class AlfredContext:
     repo: str
     expect_ready: bool          # 신원 기대값(계정·기기)이 둘 다 있나
     config: str | None = None
+    watch_on: bool = True       # config.toml 의 감지 녹화 스위치
 
 
 def load_context() -> AlfredContext:
     ac, session, repo, _disp, _data = ag._load_config(None)
     acc = os.environ.get("ALFRED_EXPECT_ACCOUNT") or ac.expect_account
     dev = os.environ.get("ALFRED_EXPECT_DEVICE") or ac.expect_device
-    return AlfredContext(session, repo, bool(acc and dev))
+    from .. import config as _config
+    on = _config.load(None, lenient=True).get("recording.triggers.watch", True) is not False
+    return AlfredContext(session, repo, bool(acc and dev), watch_on=on)
 
 
 def _no_audit(*_args, **_kw) -> None:
@@ -124,7 +132,8 @@ class AlfredRunner:
                     "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
-                    "expect_ready": ctx.expect_ready, "seq": self._seq,
+                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": detect.is_off(ctx.session.parent),
+                    "detect_since": detect.since(ctx.session.parent), "watch_on": ctx.watch_on, "seq": self._seq,
                     "log": [t for n, t in self._lines if n > since]}
 
     def _argv(self, action: str, opts: dict, ctx: AlfredContext) -> list[str]:
@@ -132,13 +141,18 @@ class AlfredRunner:
         if action == "login":
             profile = opts.get("profile", "Default")
             if not isinstance(profile, str) or not _PROFILE.fullmatch(profile) or ".." in profile:
-                raise AppError("bad_value", "Chrome 프로필 이름을 확인하세요.")
+                raise AppError("bad_value", "브라우저 프로필 이름을 확인하세요.")
+            browser = opts.get("browser", "auto")
+            if browser not in ag.BROWSER_ITEMS:
+                raise AppError("bad_value", "브라우저는 자동, Chrome, Edge 가운데서 고르세요.")
             return ag.alfred_argv("login", copy_profile=opts.get("copy_profile") is not False,
-                                  chrome_profile=profile, wait=_int(opts, "wait", 10, 600, 45), **base)
+                                  chrome_profile=profile, browser=browser, wait=_int(opts, "wait", 10, 600, 45), **base)
         if action == "verify":
             return ag.alfred_argv("verify-session", **base) + ["--require"]
         if action == "doctor":
             return ag.alfred_argv("doctor", **base)
+        if action == "forget":
+            return ag.alfred_argv("forget", **base)
         if action == "upload":
             return ag.alfred_argv("upload", dry_run=opts.get("dry_run") is True, **base)
         if not ctx.repo:
@@ -153,12 +167,22 @@ class AlfredRunner:
             raise AppError("unknown_action")
         if not isinstance(opts, dict):
             raise AppError("bad_value", "요청 형식이 올바르지 않습니다. 화면을 새로 고친 뒤 다시 하세요.")
-        self._argv(action, opts, self._context())
+        if action not in SWITCH:
+            self._argv(action, opts, self._context())
 
     def run(self, action: str, opts: dict, *, device: str = "", ip: str = "", ref: str = "") -> None:
         if action not in TITLES:
             raise AppError("unknown_action")
         ctx = self._context()
+        if action in SWITCH:
+            try:
+                detect.set_off(ctx.session.parent, SWITCH[action])
+            except OSError as exc:
+                self._audit(TITLES[action], device=device, ip=ip, ok=False, detail="저장 실패", ref=ref)
+                raise AppError("save_switch") from exc
+            self._say(f"── [{time.strftime('%H:%M:%S')}] {TITLES[action]}")
+            self._audit(TITLES[action], device=device, ip=ip, detail="완료", ref=ref)
+            return
         sig = self._sig(ctx.session)
         with self._lock:
             if self._proc is not None:

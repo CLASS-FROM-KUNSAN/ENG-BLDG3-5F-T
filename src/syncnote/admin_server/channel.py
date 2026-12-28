@@ -95,7 +95,7 @@ class Channel:
                     body = json.dumps(e, ensure_ascii=False).encode("utf-8") if api else web.error_page(status, e)
                 else:
                     r = self._handle(req, self.peer_pid(peer))
-                    head = {"status": r.status, "type": r.type, "cookie": r.cookie, "location": r.location}
+                    head = {"status": r.status, "type": r.type, "cookie": r.cookie, "location": r.location, "keep": r.keep}
                     body = r.body
                 conn.send_bytes(json.dumps(head).encode("utf-8"))
                 conn.send_bytes(body)
@@ -108,10 +108,10 @@ class Channel:
         finally:
             self._slots.release()
 
-    def publish(self, link: Path, *, host: str, port: int, https: bool) -> None:
+    def publish(self, link: Path, *, host: str, port: int, https: bool, name: str = "") -> None:
         """웹 쪽이 따라 열 주소와 열쇠. 같은 폴더에서 바꿔치기하므로 권한은 폴더 것을 물려받습니다."""
         tmp = link / "web.json.new"
-        tmp.write_text(json.dumps({"host": host, "port": port, "https": https, "core_port": self.port,
+        tmp.write_text(json.dumps({"host": host, "port": port, "https": https, "name": name, "core_port": self.port,
                                    "key": self.key.hex()}), encoding="utf-8")
         tmp.replace(link / "web.json")
 

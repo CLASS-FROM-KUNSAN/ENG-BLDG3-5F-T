@@ -10,11 +10,23 @@ const local=(error,status=0)=>({ok:false,status,error,title:LOCAL[error][0],mess
 const never=()=>new Promise(()=>{});
 /* 저장하지 않은 것이 있으면 다른 화면으로 보내지 않음. 화면이 바꿔 끼움 */
 const self={hold:()=>false};
+const send=async(path,sec,more,all=[])=>{
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),sec*1000);
+  all.push(c);
+  try{const r=await fetch(path,{cache:"no-store",signal:c.signal,...more});return {r,text:await r.text()}}
+  catch{return {why:c.signal.aborted?"slow":"offline"}}finally{clearTimeout(t)}
+};
+/* 읽기가 막혔을 때: 여러 개를 한꺼번에 보내 먼저 온 것을 씀. 와이파이에서 LTE 로 바뀌면 붙어 있던 연결 몇 개가 답 없이 멈추는데,
+   하나씩 다시 보내면 브라우저가 멈춘 연결을 차례로 집음. 쓰기는 두 번 실행될 수 있어 다시 보내지 않음 */
+const race=(path,sec)=>new Promise(ok=>{
+  const all=[];let left=5;
+  for(let i=left;i;i--)send(path,sec,{},all).then(g=>{if(!g.why){ok(g);all.forEach(c=>c.abort())}else if(!--left)ok(g)});
+});
 self.api=async(path,body)=>{
-  const c=new AbortController(),t=setTimeout(()=>c.abort(),body===undefined?20000:190000);
-  let r,text;
-  try{r=await fetch(path,{cache:"no-store",signal:c.signal,...(body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});text=await r.text()}
-  catch{return local(c.signal.aborted?"slow":"offline")}finally{clearTimeout(t)}
+  let got=await send(path,body===undefined?5:190,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(got.why&&body===undefined){await new Promise(ok=>setTimeout(ok,300));got=await race(path,20)}
+  if(got.why)return local(got.why);
+  const {r,text}=got;
   let d;try{d=JSON.parse(text)}catch{/* 아래에서 */}
   if(!d||typeof d!=="object"||Array.isArray(d)||(!r.ok&&!(d.error&&d.message)))return local("bad_reply",r.status);
   if(r.ok)return {ok:true,status:r.status,data:d};

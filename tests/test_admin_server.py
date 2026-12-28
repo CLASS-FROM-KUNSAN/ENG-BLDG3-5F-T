@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import re
 import threading
 
 import pytest
@@ -13,6 +14,7 @@ from syncnote.admin_server import apps, checks, gate, link, owner_token, report
 from syncnote.admin_server.audit import Audit
 from syncnote.admin_server.gate import Gatekeeper
 from syncnote.admin_server.server import make_server
+from syncnote.admin_server.settings import SettingsStore
 from syncnote.stream import tailnet
 
 
@@ -322,7 +324,7 @@ def test_link_is_checked_every_five_minutes_and_put_back(tmp_path, monkeypatch):
     monkeypatch.setattr(channel, "installed", lambda: False)
     monkeypatch.setattr(server, "port_busy", lambda h, p: False)
     monkeypatch.setattr(link, "_routes", lambda o, r: [t])
-    monkeypatch.setattr(server.web, "make_http", lambda *a: NS(serve_forever=lambda: None, shutdown=lambda: None))
+    monkeypatch.setattr(server.web, "make_http", lambda *a: NS(serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
     for name in ("Keeper", "Watcher", "Sweeper"):
         monkeypatch.setattr(server, name, lambda *a, **k: NS(start=lambda: None, stop=lambda: None, every=lambda *a: None, run=None, kick=None))
     monkeypatch.setattr(server.console, "Console", lambda *a: NS(start=lambda: None, close=lambda: None))
@@ -577,7 +579,7 @@ def web(tmp_path):
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
                     student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
-                    alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
+                    alfred=runner, timetable=(tt := apps.TimetableStore(lambda: cfg)), settings=SettingsStore(tt, state=lambda: tmp_path / "state"),
                     approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit,
                     token_check=lambda t, o, r: owner_token.verify(t, o, r, http=api, server_token=lambda: SERVER_TOKEN),
                     token_revoke=lambda t: [f() for f in slow] and None or revoked.append(t) or owner_token.REVOKED)
@@ -1009,3 +1011,71 @@ def test_static_files_exist_and_have_no_inline_script():
         text = (core.STATIC / name).read_text(encoding="utf-8")
         if name.endswith(".html"):                                # CSP default-src 'self'
             assert not re.search(r"<script(?![^>]*src=)|<style|\sstyle=|\son\w+=", text), name
+
+
+def test_the_web_login_opens_the_chosen_browser(tmp_path):
+    """화면의 고르기 → 명령줄의 --browser. 화면·서버·명령줄이 같은 값을 씀."""
+    from pathlib import Path
+
+    from syncnote.alfred import admin_gui as ag
+    from syncnote.alfred import viewer
+    r, ctx = apps.AlfredRunner(lambda: None), apps.AlfredContext(tmp_path / "s.json", "o/r", True)
+    assert "--browser" not in r._argv("login", {}, ctx) and "--browser" not in r._argv("login", {"browser": "auto"}, ctx)
+    argv = r._argv("login", {"browser": "edge"}, ctx)
+    assert argv[argv.index("--browser") + 1] == "edge"
+    for bad in ("firefox", "", None, ["edge"], "edge --wait 1"):
+        with pytest.raises(apps.AppError):
+            r._argv("login", {"browser": bad}, ctx)
+    html = (Path(apps.__file__).parent / "static" / "alfred.html").read_text(encoding="utf-8")
+    assert tuple(re.findall(r'name="browser" value="(\w+)"', html)) == ag.BROWSER_ITEMS == viewer.BROWSER_CHOICES
+
+
+def test_the_own_browser_can_be_deleted_from_the_web(web):
+    import json as _json
+    c, d = enter(web), web.x["session"].parent
+    assert c.req("GET", "/api/alfred").json["own"] == []
+    (d / "alfred_browser" / "chrome").mkdir(parents=True)
+    assert c.req("GET", "/api/alfred").json["own"] == ["Chrome"]
+    assert run(c, "forget").status == 202 and web.x["calls"][-1][-2:] == ["login", "--forget"]      # 승인 코드 없이
+    settle(c)
+    assert "전용 브라우저 삭제" in _json.dumps(c.req("GET", "/api/overview").json, ensure_ascii=False)   # 활동 기록에 남음
+
+
+def test_detection_can_be_blocked_at_once_but_unblocking_needs_approval(web):
+    from syncnote.recorder import detect
+    c, state = enter(web), web.x["session"].parent
+    n = len(web.x["calls"])
+    assert c.req("GET", "/api/alfred").json["detect_off"] is False
+    assert run(c, "detect_off").status == 202
+    assert detect.is_off(state) and c.req("GET", "/api/alfred").json["detect_off"] is True
+    o = c.req("GET", "/api/overview").json
+    assert o["alfred"]["detect_off"] is True and "감지 녹화 차단" in json.dumps(o["events"], ensure_ascii=False)
+    r = run(c, "detect_on")
+    assert r.status == 403 and detect.is_off(state)              # 승인 전에는 그대로
+    assert len(web.x["calls"]) == n                              # 하위프로세스를 띄우지 않음
+
+
+def test_the_detect_switch_works_while_another_job_runs(tmp_path):
+    from syncnote.recorder import detect
+    seen = []
+    r = apps.AlfredRunner(lambda: apps.AlfredContext(tmp_path / "s.json", "o/r", True),
+                          audit=lambda what, **k: seen.append((what, k["detail"])))
+    r._proc, r._action = object(), "login"                       # 로그인 창이 열려 있는 동안이 바로 막고 싶은 때
+    r.run("detect_off", {})
+    assert detect.is_off(tmp_path) and r.state()["running"]
+    r.run("detect_on", {})
+    assert not detect.is_off(tmp_path) and seen == [("감지 녹화 차단", "완료"), ("감지 녹화 차단 풀기", "완료")]
+
+
+def test_settings_are_saved_only_after_approval(web):
+    c = enter(web)
+    d = c.req("GET", "/api/settings").json
+    body = {"base": d["base"], "changes": {"recording.video.fps": 11}, "fill": False}
+    before = web.x["cfg"].read_bytes()
+    r = c.req("POST", "/api/settings", body)
+    assert r.status == 403 and r.json["error"] == "approve" and "recording.video.fps=11" in r.json["summary"]
+    assert web.x["cfg"].read_bytes() == before
+    r = c.req("POST", "/api/settings", {**body, "changes": {"admin_server.repo": "x/y"}})
+    assert r.status == 403 and r.json["error"] == "pc_only"            # 승인으로도 못 바꿈
+    assert c.req("GET", "/api/overview").json["settings"]["new"] > 0
+    assert c.req("POST", "/api/settings/seen", {}).status == 200 and web.x["cfg"].read_bytes() == before

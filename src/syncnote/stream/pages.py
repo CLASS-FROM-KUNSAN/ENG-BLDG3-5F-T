@@ -39,22 +39,33 @@ document.querySelectorAll('input[type=password]').forEach(i=>{
 
 JS = """
 const a=document.querySelector('audio'),v=document.querySelector('.screen'),s=document.getElementById('state'),m=document.getElementById('msg');
-let timer=0;
+let timer=0,miss=0,at=0,still=0;
 function say(text,tone,more){s.textContent=text;s.dataset.tone=tone;m.hidden=!more;m.dataset.tone=tone;m.firstElementChild.textContent=more||''}
+function redo(e){delete e.dataset.off;e.src=e.dataset.src+'?'+Date.now();if(e===a){still=0;a.playbackRate=1;a.play().catch(()=>{})}}
+/* 소리가 나아가고 있는지. 멈춘 채 두 번 이어지면 다시 연결 */
+function moving(){const go=a.currentTime!==at;at=a.currentTime;still=go||a.paused?0:still+1;return go}
+/* 끊겼다 이어지면 그만큼 늦은 소리가 남음. 조금 빠르게 틀어 따라잡음 */
+function catchUp(){const b=a.buffered,left=b.length?b.end(b.length-1)-a.currentTime:0;if(left>12)a.playbackRate=1.1;else if(left<8)a.playbackRate=1}
 async function again(){
   clearTimeout(timer);
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),8000),go=moving();
   try{
-    const r=await fetch('/status',{cache:'no-store'});
+    const r=await fetch('/status',{cache:'no-store',signal:c.signal});
     if(r.status===401){location.reload();return}
-    const d=await r.json();
+    const d=await r.json();miss=0;
     if(d.screen_error)say('소리만 연결됨','warn','화면을 잡지 못하고 있습니다. 다시 시도하는 중입니다.');else say('연결됨','ok');
-    if(a.dataset.off){delete a.dataset.off;a.src=a.dataset.src+'?'+Date.now();a.play().catch(()=>{})}
-    if(v&&v.dataset.off){delete v.dataset.off;v.src=v.dataset.src+'?'+Date.now()}
-  }catch(e){say('끊김','bad','연결이 끊겼습니다. 다시 연결하는 중입니다.');a.dataset.off=1;if(v)v.dataset.off=1}
-  timer=setTimeout(again,5000);
+    if(a.dataset.off||still>1)redo(a);else catchUp();
+    if(v&&v.dataset.off)redo(v);
+  }catch(e){
+    miss++;
+    if(go)say('연결 느림','warn');       // 소리는 나오고 있음 — 잘 되는 것을 끊지 않음
+    else{say('끊김','bad','연결이 끊겼습니다. 다시 연결하는 중입니다.');a.dataset.off=1;if(v)v.dataset.off=1}
+  }finally{clearTimeout(t)}
+  timer=setTimeout(again,miss?Math.min(1000*2**miss,15000):document.hidden?15000:5000);
 }
-function lost(e){if(e.target)e.target.dataset.off=1;clearTimeout(timer);timer=setTimeout(again,3000)}
+function lost(e){if(e.target)e.target.dataset.off=1;clearTimeout(timer);timer=setTimeout(again,1000)}
 a.addEventListener('error',lost);a.addEventListener('ended',lost);if(v)v.addEventListener('error',lost);
+addEventListener('online',again);document.addEventListener('visibilitychange',()=>{if(!document.hidden)again()});
 again();
 """
 

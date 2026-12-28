@@ -52,9 +52,15 @@
 | `no_expect` | 409 | 기대 계정과 기기가 없습니다 | 기대 계정·기기 없음 |
 | `not_verified` | 409 | 점검을 통과하지 않은 세션입니다 | 점검 전 업로드 |
 | `spawn` | 500 | 작업을 시작하지 못했습니다 | 프로세스를 못 띄움 |
+| `save_switch` | 500 | 스위치를 바꾸지 못했습니다 | 감지 녹화 차단 파일을 데이터 폴더에 못 씀 |
 | `broken` | 409 | 시간표를 읽을 수 없습니다 | config.toml 을 못 읽음 |
 | `conflict` | 409 | 그사이 시간표가 바뀌었습니다 | 읽은 뒤 바뀜 |
 | `save` | 500 | 저장하지 못했습니다 | 파일에 못 씀 |
+| `no_config` | 409 | 설정 파일이 없습니다 | config.toml 또는 config.example.toml 없음 |
+| `settings_broken` | 409 | 설정 파일을 읽을 수 없습니다 | 깨진 곳을 빼고도 못 읽음 |
+| `settings_conflict` | 409 | 그사이 설정이 바뀌었습니다 | 읽은 뒤 config.toml 이 바뀜 |
+| `settings_invalid` | 400 | 이 값으로는 저장할 수 없습니다 | 저장하면 설정 검사에 새 문제가 생김 |
+| `pc_only` | 403 | 웹에서 바꿀 수 없는 설정입니다 | 서버 PC 전용 설정(`settings.PC_ONLY`) |
 
 ## 서버에 닿지 못했을 때(`static/net.js`)
 

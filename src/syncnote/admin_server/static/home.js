@@ -38,15 +38,18 @@ function drawSeal(s){
     `봉인된 기록 ${s.count}개, ${stamp(s.checked)}에 점검. ${s.anchored?`GitHub에는 ${stamp(s.anchored)}까지 남겼습니다.`:"GitHub에는 아직 남기지 못했습니다."}`;
 }
 function draw(o){
-  last=o;const a=o.alfred;drawControl(o.alarm);drawSeal(o.seal);
-  if(a.running)state("#st-alfred",`${a.running} 실행 중`,"warn");
-  else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요","bad");
-  else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요`,"bad");
-  else if(a.verified)state("#st-alfred","세션 점검 통과","ok");
-  else state("#st-alfred","세션 있음. 2단계에서 점검하세요","warn");
+  last=o;const a=o.alfred;drawControl(o.alarm);drawSeal(o.seal);const off=a.detect_off?" · 감지 녹화 차단 중":"";
+  if(a.running)state("#st-alfred",`${a.running} 실행 중${off}`,"warn");
+  else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요"+off,"bad");
+  else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요${off}`,"bad");
+  else if(a.verified)state("#st-alfred","세션 점검 통과"+off,off?"warn":"ok");
+  else state("#st-alfred","세션 있음. 2단계에서 점검하세요"+off,"warn");
   if(o.timetable_error)state("#st-timetable",o.timetable_error,"bad");
   else if(o.upcoming){const d=new Date(o.upcoming.start);state("#st-timetable",`다음 수업 ${o.upcoming.name}, ${d.getMonth()+1}/${d.getDate()}(${DAY[d.getDay()]}) ${p2(d.getHours())}:${p2(d.getMinutes())}`)}
   else state("#st-timetable","예정된 수업 없음");
+  const c=o.settings;if(c.error)state("#st-settings",c.error,"bad");
+  else if(c.new||c.changed)state("#st-settings",[c.new?`새 설정 ${c.new}개`:"",c.changed?`예시 값 바뀜 ${c.changed}개`:""].filter(Boolean).join(" · "),"warn");
+  else state("#st-settings","최신 상태","ok");
   q("#no-key").hidden=o.approval_ready;
   q("#sessions").replaceChildren(...o.sessions.map(s=>{const li=row(s.device+(s.me?" (이 기기)":""),`${s.user} · ${s.ip}`,stamp(s.since));
     return s.me||!o.alarm.totp?li:act(li,"차단",`${s.device} 차단`,()=>control("기기 차단",`${s.device}의 접속을 끊고 다시 들어오지 못하게 합니다.`,"차단",{action:"block",ip:s.ip,device:s.device}))}));
@@ -57,7 +60,7 @@ function draw(o){
 }
 async function load(poll){if(q("#home").hidden)return;const my=++turn,r=await net.api("/api/overview"+(poll?"?poll":""));if(my!==turn)return;      // 늦게 온 예전 답이 새 내용을 덮지 않게
   if(r.ok){readAt=Date.now()/1000;draw(r.data);trouble(null);return}
-  trouble(r,!!last);if(!last){state("#st-alfred","상태를 읽지 못했습니다","bad");state("#st-timetable","상태를 읽지 못했습니다","bad")}}
+  trouble(r,!!last);if(!last){state("#st-alfred","상태를 읽지 못했습니다","bad");state("#st-timetable","상태를 읽지 못했습니다","bad");state("#st-settings","상태를 읽지 못했습니다","bad")}}
 q("#alarm-clear").addEventListener("click",()=>control("경보 해제","평소처럼 다른 승인 방법도 다시 쓸 수 있게 합니다.","경보 해제",{action:"clear"}));
 q("#lock").addEventListener("click",()=>confirmBox("긴급 잠금","모든 접속을 끊고 실행 중인 작업을 멈춥니다. 웹에서는 풀 수 없습니다. 서버 PC에서 scripts\\admin_unlock.bat을 실행해 학번, 비밀번호, GitHub 토큰, 인증 앱을 모두 맞춰야 풀립니다.","잠그기",false,async()=>{const r=await net.api("/api/control/lock",{});
   if(!r.ok)return {...r,title:(r.error==="slow"?"잠겼는지 알 수 없습니다. ":"잠그지 못했습니다. ")+r.title,message:r.message+" 급하면 서버 PC의 전원이나 네트워크를 끊으세요."};
@@ -66,5 +69,5 @@ q("#more").addEventListener("click",()=>{all=!all;draw(last)});
 q("#revoke").addEventListener("click",async()=>{const b=q("#revoke");b.disabled=true;const r=await net.api("/api/sessions/revoke",{});b.disabled=false;if(r.ok)load();else trouble({...r,title:"다른 접속을 끊지 못했습니다. "+r.title})});
 q("#home-fail button").addEventListener("click",()=>load());
 new MutationObserver(()=>load()).observe(q("#home"),{attributes:true,attributeFilter:["hidden"]});
-setInterval(()=>{if(!document.hidden)load(true)},15000);load();
+setInterval(()=>{if(!document.hidden)load(true)},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)load(true)});load();
 })();

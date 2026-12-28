@@ -86,10 +86,19 @@ class Watcher:
     window_titles: Iterable[str] = ()
     interval_sec: float = 15.0
     stop_grace_sec: float = 60.0
+    blocked: Callable[[], bool] | None = None      # 차단 스위치(detect.is_off). 볼 때마다 다시 물음
 
     def __post_init__(self) -> None:
         self._procs = {p.lower() for p in self.processes if p}
         self._titles = [t.lower() for t in self.window_titles if t]
+        self._was_blocked = False
+
+    def _blocked(self) -> bool:
+        now = self.blocked is not None and self.blocked()
+        if now != self._was_blocked:
+            self._was_blocked = now
+            log.info("감지 녹화 %s", "차단됨 — 관리 화면에서 풀 때까지 녹화하지 않습니다." if now else "차단이 풀렸습니다.")
+        return now
 
     @staticmethod
     def _sleep(seconds: float, stop_check: Callable[[], bool] | None) -> bool:
@@ -155,7 +164,7 @@ class Watcher:
                 log.info("감시 중단")
                 return
 
-            hit = self.matched()
+            hit = None if self._blocked() else self.matched()
             if not hit:
                 if not self._sleep(self.interval_sec, stop_check):
                     return
@@ -173,6 +182,10 @@ class Watcher:
 
             if stop_check is not None and stop_check():
                 return
+
+            if self._blocked():         # 스위치로 끝낸 것은 실패가 아님
+                fast_failures = 0
+                continue
 
             if session_sec < min_session_sec:
                 # 너무 빨리 끝났습니다 = 녹화가 제대로 시작조차 못 했습니다. 포기하지 않고
@@ -216,6 +229,9 @@ class Watcher:
                     "watch_processes / watch_window_titles 조건이 너무 넓지 않은지 확인하세요.",
                     max_wait_sec / 3600,
                 )
+                return
+            if self._blocked():
+                log.info("감지 녹화를 차단해 지금 녹화를 끝냅니다(여기까지는 저장).")
                 return
             if self.matched():
                 gone_since = None

@@ -4,7 +4,7 @@ Alfred 계정은 Google 로그인이라 CI 에서 이메일/비번 자동입력�
 사람이 **한 번** 로컬에서 로그인한 브라우저 세션(storage_state: 쿠키+localStorage)을 저장하고,
 그걸 GitHub 시크릿으로 올려 CI 의 Playwright 가 그대로 씁니다(두 과정 = login + session-secret).
 
-  login          : 창 있는 브라우저로 alfred.camera 를 열고, 사람이 Google 로그인한 뒤 세션 저장.
+  login          : 평소 브라우저에서 가져오고, 안 되면 전용 창에서 사람이 로그인(login.py).
   session-secret : 저장된 세션을 base64 로 GitHub 시크릿(ALFRED_SESSION_B64)에 올림.
   view (CI)      : 저장된 세션으로 라이브뷰를 열고 N 분 유지 — 그동안 alfred record 가 x11grab.
 
@@ -58,10 +58,115 @@ def _launch(pw, *, headless: bool, args: list[str] | None = None):
         raise
 
 
-def chrome_user_data_dir() -> Path:
-    """이 PC 의 '평소 쓰는 Chrome' 사용자 데이터 폴더."""
-    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(local) / "Google" / "Chrome" / "User Data"
+# 평소 쓰는 브라우저 프로필로 로그인 세션을 가져올 수 있는 것. 둘 다 Chromium 이라 같은 방식으로 엽니다.
+#   channel   : Playwright 가 설치된 브라우저를 고르는 이름
+#   exe       : 실행 중인지 볼 프로세스 이름(프로필을 직접 열 때는 닫혀 있어야 함)
+#   data      : %LOCALAPPDATA% 아래 사용자 데이터 폴더
+#   installed : 설치 확인용 실행 파일 위치(Program Files 기준)
+BROWSERS: dict[str, dict] = {
+    "chrome": {"name": "Chrome", "channel": "chrome", "exe": "chrome.exe",
+               "data": ("Google", "Chrome", "User Data"),
+               "installed": ("Google/Chrome/Application/chrome.exe",)},
+    "edge": {"name": "Edge", "channel": "msedge", "exe": "msedge.exe",
+             "data": ("Microsoft", "Edge", "User Data"),
+             "installed": ("Microsoft/Edge/Application/msedge.exe",)},
+}
+BROWSER_CHOICES = ("auto", *BROWSERS)
+NO_BROWSER = ("Chrome 도 Edge 도 찾지 못했습니다. 둘 중 하나를 설치하고 그 브라우저로 alfred.camera 에 로그인한 뒤 "
+              "다시 하세요.")
+
+
+def _local() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local"))
+
+
+def user_data_dir(browser: str = "chrome") -> Path:
+    """이 PC 에서 평소 쓰는 그 브라우저의 사용자 데이터 폴더."""
+    return _local().joinpath(*BROWSERS[browser]["data"])
+
+
+def exe_path(browser: str) -> Path | None:
+    """그 브라우저의 실행 파일(Playwright 가 찾는 곳과 같음). 없으면 None.
+    사용자 데이터 폴더는 브라우저를 지워도 남으므로 보지 않음."""
+    spec = BROWSERS[browser]
+    roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")] + [str(_local())]
+    return next((p for r in roots if r for rel in spec["installed"] if (p := Path(r, rel)).exists()), None)
+
+
+def installed(browser: str) -> bool:
+    return exe_path(browser) is not None
+
+
+def has_alfred_login(browser: str, profile: str = "Default") -> bool:
+    """그 브라우저 프로필의 쿠키 파일에 alfred.camera 가 들어 있는가(값은 암호화돼 있어도 도메인은 그대로 적힘).
+    실행 중이라 파일이 잠겨 있으면 모른다고 보고 False."""
+    base = user_data_dir(browser) / profile
+    for rel in ("Network/Cookies", "Cookies"):
+        try:
+            with (base / rel).open("rb") as f:
+                if b"alfred.camera" in f.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def visited_alfred(browser: str, profile: str = "Default") -> bool:
+    """그 프로필로 alfred.camera 를 쓴 흔적(사이트 설정·로컬 저장소)이 있는가. 쿠키 파일과 달리 실행 중에도 읽힘.
+    로그인돼 있다는 뜻은 아니라, 쿠키로 알 수 없을 때만 봄."""
+    base = user_data_dir(browser) / profile
+    try:
+        files = [base / "Preferences", *sorted((base / "Local Storage" / "leveldb").glob("*.l*"))]
+    except OSError:
+        files = [base / "Preferences"]
+    for p in files:
+        try:
+            if b"alfred.camera" in p.read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def default_browser() -> str:
+    """Windows 의 기본 브라우저가 Chrome·Edge 면 그 이름, 아니거나 모르면 빈 글."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice") as k:
+            prog = str(winreg.QueryValueEx(k, "ProgId")[0]).lower()
+    except (ImportError, OSError):
+        return ""
+    return "chrome" if prog.startswith("chromehtml") else "edge" if prog.startswith("msedgehtm") else ""
+
+
+def pick_browser(choice: str = "auto", profile: str = "Default") -> str:
+    """쓸 브라우저 이름(chrome|edge). auto: Alfred 쿠키가 있는 쪽 → 쓴 흔적이 있는 쪽 → Windows 기본 브라우저 → Chrome.
+    직접 고른 것이 없으면 그 이유로 RuntimeError."""
+    choice = (choice or "auto").strip().lower()
+    if choice in BROWSERS:
+        if not installed(choice):
+            other = next(b for b in BROWSERS if b != choice)
+            raise RuntimeError(f"{BROWSERS[choice]['name']} 가 이 PC 에 없습니다. 설치하거나 브라우저를 "
+                               f"'{BROWSERS[other]['name']}' 또는 '자동' 으로 바꾸세요.")
+        return choice
+    if choice != "auto":
+        raise RuntimeError(f"모르는 브라우저입니다: {choice!r} (auto · chrome · edge)")
+    found = [b for b in BROWSERS if installed(b)]
+    if not found:
+        raise RuntimeError(NO_BROWSER)
+    usual = default_browser()
+    rules = (("alfred.camera 쿠키 있음", lambda b: has_alfred_login(b, profile)),
+             ("alfred.camera 를 쓴 흔적 있음", lambda b: visited_alfred(b, profile)),
+             ("Windows 기본 브라우저", lambda b: b == usual))
+    reason, hits = "설치된 것 중 먼저", found               # 아무 규칙에도 안 맞으면
+    for why, hit in rules:
+        if got := [b for b in found if hit(b)]:
+            reason, hits = why, got
+            break
+    pick = usual if usual in hits else hits[0]           # 둘 다 해당하면 기본 브라우저를 먼저
+    print(f"[alfred] 브라우저 자동 선택: {BROWSERS[pick]['name']} ({reason})")
+    return pick
 
 
 def _safe_copy(src: Path, dst: Path) -> None:
@@ -90,9 +195,13 @@ def copy_chrome_profile(user_data: Path, profile: str, dest_user_data: Path) -> 
     dp = dest_user_data / profile
     for rel in ("Preferences", "Secure Preferences",
                 "Cookies", "Cookies-journal",
-                "Network/Cookies", "Network/Cookies-journal"):
+                "Network/Cookies", "Network/Cookies-journal",
+                # 새 Chromium 은 로컬 저장소가 폴더가 아니라 SQLite 파일(실측). 계정 정보가 여기 있음
+                "LocalStorage", "LocalStorage-journal", "LocalStorage-wal", "SessionStorage", "SessionStorage-journal"):
+        if (sp / rel).is_dir():
+            continue
         _safe_copy(sp / rel, dp / rel)
-    for sub in ("Local Storage", "Session Storage", "IndexedDB"):
+    for sub in ("Local Storage", "Session Storage", "IndexedDB", "WebStorage"):
         if (sp / sub).exists():
             shutil.copytree(sp / sub, dp / sub, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("LOCK"))
@@ -101,117 +210,47 @@ def copy_chrome_profile(user_data: Path, profile: str, dest_user_data: Path) -> 
 # 세션에 담을 도메인 — Alfred 만. 실제 Chrome 프로필을 쓰면 storage_state 가 '모든 사이트' 쿠키를
 # 담으므로(은행·구글 등), Alfred 관련만 남겨 시크릿에 올립니다(프라이버시).
 SESSION_DOMAINS = ("alfred.camera",)
+# Alfred 의 로그인 토큰은 쿠키·localStorage 가 아니라 IndexedDB(Firebase)에 있음(2026-12-28 실측: 이것 없이 연
+# 새 브라우저는 로그인 화면으로 감). 로그인에 필요한 것만 담음 — 전부 담으면 firebase_remote_config(약 50KB)
+# 때문에 GitHub 시크릿 한도(48KB)를 넘음.
+SESSION_IDB = ("firebaseLocalStorageDb", "firebase-installations-database", "firebase-app-check-database")
+AUTH_IDB = "firebaseLocalStorageDb"
+SECRET_MAX = 48 * 1024              # GitHub 시크릿 한 개의 최대 크기(바이트)
 
 
 def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
-    """storage_state 를 지정 도메인(기본 alfred.camera)만 남깁니다."""
+    """storage_state 를 지정 도메인(기본 alfred.camera)만, IndexedDB 는 로그인에 필요한 것만 남깁니다."""
     def keep(val: str) -> bool:
         v = str(val or "").lower()
         return any(n in v for n in needles)
     cookies = [c for c in state.get("cookies", []) if keep(c.get("domain", ""))]
-    origins = [o for o in state.get("origins", []) if keep(o.get("origin", ""))]
+    origins = []
+    for o in state.get("origins", []):
+        if keep(o.get("origin", "")):
+            o = dict(o)
+            if "indexedDB" in o:
+                o["indexedDB"] = [d for d in o["indexedDB"] if d.get("name") in SESSION_IDB]
+            origins.append(o)
     return {"cookies": cookies, "origins": origins}
 
 
-def _chrome_running() -> bool:
-    """이 Windows 사용자 세션에 chrome.exe 가 떠 있는지(프로필 잠금 판단용)."""
+def has_auth_token(state: dict) -> bool:
+    """새 브라우저에서도 로그인돼 있을 만큼 담겼는지(Alfred 로그인 토큰 IndexedDB)."""
+    return any(d.get("name") == AUTH_IDB for o in state.get("origins", []) for d in o.get("indexedDB", []))
+
+
+def _running(browser: str = "chrome") -> bool:
+    """이 Windows 사용자 세션에 그 브라우저가 떠 있는지(프로필 잠금 판단용)."""
     if os.name != "nt":
         return False
+    exe = BROWSERS[browser]["exe"]
     try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH"],
                              capture_output=True, text=True, encoding="utf-8",
                              errors="replace", check=False).stdout or ""
     except OSError:
         return False
-    return "chrome.exe" in out.lower()
-
-
-def save_session(*, url: str = DEFAULT_URL, state_path: Path, wait: float | None = None,
-                 channel: str = "chrome", profile_dir: Path | None = None,
-                 use_real_chrome: bool = False, chrome_profile: str = "Default",
-                 copy_profile: bool = False) -> Path:
-    """창 있는 **진짜 Chrome** 으로 url 을 열고, (이미 로그인돼 있으면) 세션을 state_path 에 저장.
-
-    Google OAuth 는 Playwright 가 제어하는 브라우저에서 '안전하지 않은 브라우저' 로 끝내 막습니다
-    (빈 팝업에서 멈춤). 가장 확실한 길은 **로그인을 새로 하지 않고**, 당신이 **평소 쓰는 Chrome
-    프로필(이미 Alfred/Google 로그인됨)을 그대로 여는 것**입니다(use_real_chrome=True). 그러면
-    OAuth 없이 라이브뷰가 바로 뜨고, 그 쿠키/스토리지를 세션으로 저장합니다.
-
-    use_real_chrome=True + copy_profile=False(기본, **권장**): **Chrome 을 완전히 닫고** 평소
-      프로필을 **직접** 엽니다. 세션이 그대로 있으니 로그인 화면이 안 뜹니다(가장 확실).
-    use_real_chrome=True + copy_profile=True: Chrome 을 안 닫아도 되게 프로필을 임시 복사해
-      사본으로 엽니다. 단, 실행 중 Chrome 이 Cookies/localStorage 를 잠그면 사본에 세션이 빠져
-      로그인 화면이 뜰 수 있습니다(그때는 copy_profile 없이 Chrome 닫고 다시 하세요).
-    use_real_chrome=False 면 전용 프로필에서 직접 로그인(대개 Google 이 막음 — 되면 좋고).
-    wait(초)를 주면 그만큼 기다렸다 저장(무인), 아니면 콘솔에서 Enter 를 기다립니다.
-    """
-    state_path = Path(state_path)
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    copy_dir = None
-    if use_real_chrome and copy_profile:
-        copy_dir = state_path.parent / "alfred_chrome_copy"
-        shutil.rmtree(copy_dir, ignore_errors=True)
-        print("[alfred] 실행 중인 Chrome 을 닫지 않도록 프로필을 임시 복사합니다(쿠키 복호화는 같은 "
-              "사용자라 가능)...")
-        copy_chrome_profile(chrome_user_data_dir(), chrome_profile, copy_dir)
-        profile = copy_dir
-        prof_args = [f"--profile-directory={chrome_profile}"]
-    elif use_real_chrome:
-        if _chrome_running():
-            raise RuntimeError(
-                "Chrome 이 실행 중입니다. 평소 프로필을 직접 열려면 Chrome 을 **완전히 닫고** 다시 "
-                "실행하세요(트레이·백그라운드 포함). 닫기 싫으면 --copy-profile 로 복사본을 쓰세요.")
-        profile = chrome_user_data_dir()
-        print(f"[alfred] 평소 Chrome 프로필을 직접 엽니다: {profile} (프로필 '{chrome_profile}')")
-        prof_args = [f"--profile-directory={chrome_profile}"]
-    else:
-        profile = Path(profile_dir) if profile_dir else state_path.parent / "alfred_chrome_profile"
-        profile.mkdir(parents=True, exist_ok=True)
-        prof_args = []
-    launch = {
-        "user_data_dir": str(profile),
-        "headless": False,
-        "no_viewport": True,
-        "ignore_default_args": ["--enable-automation"],
-        "args": ["--disable-blink-features=AutomationControlled", "--start-maximized", *prof_args],
-    }
-    filtered: dict = {"cookies": [], "origins": []}
-    try:
-        with _sync_playwright() as pw:
-            try:
-                ctx = pw.chromium.launch_persistent_context(channel=channel, **launch)
-            except Exception as exc:            # noqa: BLE001 — Chrome 없으면 번들로
-                if use_real_chrome:
-                    raise                       # 사본엔 번들 폴백이 의미 없음(복사/경로 문제면 재시도)
-                log.warning("진짜 Chrome(channel=%s) 실행 실패 — 번들 Chromium 으로 폴백"
-                            "(Google 로그인이 막힐 수 있음): %s", channel, exc)
-                ctx = pw.chromium.launch_persistent_context(**launch)
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(url, wait_until="domcontentloaded")
-            if use_real_chrome:
-                print("\n[alfred] 당신의 Chrome 프로필(사본)로 열었습니다 — 이미 로그인돼 있으면 로그인 불필요.")
-                print("[alfred] 카메라 **라이브뷰**가 보이는지 확인하세요(안 보이면 거기서 라이브뷰로 이동).")
-            else:
-                print("\n[alfred] 열린 Chrome 에서 Google 로그인을 끝내고, 카메라 **라이브뷰**가 보이게 하세요.")
-            if wait:
-                print(f"[alfred] {int(wait)}초 뒤 세션을 저장합니다...")
-                time.sleep(float(wait))
-            else:
-                try:
-                    input("[alfred] 다 됐으면 이 터미널에서 Enter 를 누르세요... ")
-                except EOFError:
-                    time.sleep(60)              # 무인(파이프) 이면 60초 뒤 저장
-            filtered = _filter_state(ctx.storage_state())
-            state_path.write_text(json.dumps(filtered), encoding="utf-8")
-            ctx.close()
-    finally:
-        if copy_dir is not None:
-            shutil.rmtree(copy_dir, ignore_errors=True)   # 사본(쿠키 포함) 정리
-    nc = len(filtered.get("cookies", []))
-    print(f"[alfred] 세션 저장됨: {state_path}  (alfred.camera 쿠키 {nc}개만; 다른 사이트 제외)")
-    if nc == 0:
-        print("[alfred] [!] alfred.camera 쿠키가 0개 - 라이브뷰가 로그인된 상태가 아니었을 수 있습니다.")
-    return state_path
+    return exe in out.lower()
 
 
 def open_live_view(*, url: str = DEFAULT_URL, state_path: Path, keep_sec: float,
@@ -245,6 +284,12 @@ def session_to_secret(*, state_path: Path, name: str = SECRET_NAME, repo: str = 
     if not state_path.exists():
         raise FileNotFoundError(f"세션 파일이 없습니다: {state_path} (먼저 'alfred login')")
     b64 = base64.b64encode(state_path.read_bytes()).decode("ascii")
+    if len(b64) > SECRET_MAX:
+        raise ValueError(f"세션이 GitHub 시크릿 한도를 넘습니다({len(b64)} > {SECRET_MAX} 바이트). "
+                         "'alfred login' 으로 다시 저장하세요(필요한 것만 담음).")
+    if not has_auth_token(json.loads(state_path.read_bytes())):
+        print("[alfred] [!] 세션에 로그인 토큰(IndexedDB)이 없습니다 — 클라우드에서 로그인 화면이 뜹니다. "
+              "'alfred login' 으로 다시 저장하세요.", flush=True)
     if do_set:
         cmd = ["gh", "secret", "set", name]
         if repo:

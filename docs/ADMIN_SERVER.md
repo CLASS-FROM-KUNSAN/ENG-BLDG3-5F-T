@@ -1,8 +1,8 @@
 # 상시 관리 서버 (Tailscale 망 안)
 
 각 PC 가 로그온하면 작업 스케줄러 **AdminServer**(`scripts/admin_server.bat`)가
-`python -m syncnote admin-server` 를 띄웁니다. 주소는 `http://<이 PC 의 태일넷 IP>:8765`
-(설정으로 https) 이고, **같은 tailnet 에 로그인한 기기에서만** 열립니다.
+`python -m syncnote admin-server` 를 띄웁니다. 주소는 `https://<이 PC 의 Tailscale 이름>:8765`
+(아래 "HTTPS") 이고, **같은 tailnet 에 로그인한 기기에서만** 열립니다.
 
 ## 게이트 3개 (화면: `src/syncnote/admin_server/static/`, 모양 규칙은 [DESIGN.md](DESIGN.md))
 
@@ -29,8 +29,27 @@
 - 태일넷 IPv4 에만 바인딩(0.0.0.0 아님). 포트가 이미 쓰이면 "실행 중" 으로 보고 끝냄.
 - 쿠키 HttpOnly·SameSite=Strict(https 면 Secure). POST 는 `application/json` + 같은 Origin 만.
 - CSP `default-src 'self'`(인라인 스크립트 없음), X-Frame-Options DENY, no-store, no-referrer.
+  no-store 의 예외는 주소에 내용의 해시가 든 화면 파일(`/static/ui.css?v=…`)뿐. 비밀이 없는 파일이고, 내용이 바뀌면 주소가 바뀜.
+- 한 연결을 이어 씀(HTTP/1.1, 쉬면 75초 뒤 끊음). 권한은 연결이 아니라 **요청마다** 다시 봄. 읽지 않은 본문이 남은 연결은 끊어
+  다음 요청으로 읽히지 않게 하고, 서버를 닫거나 열쇠를 바꾸면 열린 연결도 같이 끊음.
+- gzip: 쿠키가 SameSite=Strict 라 다른 사이트가 로그인된 요청을 보내 압축 크기를 재어 볼 수 없음(BREACH).
 - 비밀번호는 비교만 하고 로그·이슈에 남기지 않음(통과·실패·잠김만 IP·기기 이름과 함께 기록).
-- https = true 면 `tailscale cert` 로 받은 인증서(TLS 1.3).
+- `https = true`(기본)면 `tailscale cert` 로 받은 인증서(TLS 1.3). 아래 "HTTPS".
+
+## HTTPS
+
+**준비(한 번)**: Tailscale 관리 콘솔 → DNS → MagicDNS 와 **HTTPS Certificates** 켜기. 인증서를 받으면 이 PC 의 전체 이름이 공개
+인증서 장부(Certificate Transparency)에 남고 지울 수 없습니다. 중계를 `serve` 로 연 적이 있으면 이미 켜져 있고 이미 남아 있습니다.
+
+| 상황 | 하는 일(`cert.py`) |
+|---|---|
+| 30일 안에 끝남, PC 이름이 바뀜 | 새로 받음. 12시간마다 봄. 다시 켜지 않아도 새 연결부터 새 인증서 |
+| 새로 받지 못함 | 지금 것이 아직 맞으면 그대로 쓰고 1시간마다 다시 해 봄 |
+| 처음부터 없거나 끝내 만료됨 | `http://<태일넷 IP>` 로 엶. 나중에 받으면 스스로 https 로 바꾸고 설명란 링크도 고침 |
+| 옛 `http://` 즐겨찾기 | 이 서버의 https 주소로 보냄 |
+
+http 로 열렸으면 `scripts\admin_link.bat` 이나 `doctor.bat` 의 `관리 서버` 칸에 이유가 나옵니다. 예전에 만든 `config.toml` 에
+`https = false` 가 적혀 있으면 그것이 이기므로 지우거나 `true` 로 바꾸세요.
 
 ## 접속 링크 게시
 
@@ -39,7 +58,7 @@
 
 `publish_link = true`(기본)면 그 저장소 **설명란**에 `관리 서버: <URL>` 구간을 넣고,
 서버가 켜져 있는 동안 **5분마다** 설명란을 읽어, 링크가 없거나 IP·포트가 바뀌었으면 그 구간만 고칩니다(다른 글은 그대로).
-다른 PC 의 관리 서버 링크가 있고 그 서버가 열려 있으면 덮어쓰지 않습니다. 100.x 주소는 망 밖에서
+다른 PC 의 관리 서버 링크가 있고 그 서버가 열려 있으면 덮어쓰지 않습니다. 이 주소들은 망 밖에서
 열리지 않지만 **공개 저장소면 기기 이름·주소는 보입니다**.
 미리 보기: `python -m syncnote admin-server --publish-only --dry-run`.
 
@@ -54,8 +73,18 @@
 | `/` 홈 | Alfred·시간표 상태, 접속 중인 기기, 최근 활동, **다른 접속 끊기** | |
 | `/alfred` | 1~4 단계 실행·중지, 가린 로그 | 라이브뷰·설정 편집기(서버 PC 창), **신원 기대값 변경** |
 | `/timetable` | 수업·휴일 추가·수정·삭제, 겹침 경고, 다음 녹화 | 시간표 밖의 설정 |
+| `/settings` | config.toml 값 편집, config.example.toml 에 새로 생긴 설정 추가, 예시 값이 바뀐 설정 알림 | 접속 조건·보내는 곳·실행 파일·개인 값(`settings.PC_ONLY`). 서버 PC 의 `scripts\timetable_edit.bat` 에서 |
 
-로그인(1단계)은 **서버 PC 화면에** Chrome 을 엽니다. 그 PC 앞에 있을 때만 쓸 수 있습니다.
+로그인(1단계)은 **서버 PC 화면에** 브라우저(자동·Chrome·Edge 가운데 고름)를 엽니다. 그 PC 앞에 있을 때만 쓸 수 있습니다.
+
+### 설정 편집
+
+- `scripts\timetable_edit.bat` 의 설정 창과 같은 함수(`settings_schema`)로 읽고 씀. 항목·설명은 예시 파일에서 옴.
+- 기존 값은 사람이 고친 것만 바뀜. 주석과 줄 순서, 시간표는 그대로. 이전 파일은 `config.toml.bak`.
+- **모두 추가**는 예시 값이 코드 기본값과 같은 새 설정만 넣음(이미 그 값으로 돌고 있으므로 동작이 안 바뀜). 다른 것은 하나씩 정함.
+- 예시 값이 바뀐 것은 데이터 폴더의 `settings_seen.json`(마지막으로 확인한 예시 값)과 견주어 알림. 처음 연 때가 기준이라 그 전에 바뀐 것은 모름.
+- 저장은 승인이 필요하고 활동 기록에 이름이 남음. 글자 값은 적지 않음. 저장하면 설정 검사에 새 문제가 생기는 값은 거절.
+- 웹에서 못 바꾸는 것: 웹이 뚫렸을 때 eClass 비밀번호를 다른 주소로 보내거나 승인 코드·녹화를 다른 저장소로 보내게 하지 못하도록. 승인으로도 안 됨.
 
 ## 침투 가정 · 제로 트러스트
 
@@ -92,10 +121,11 @@
 | 상태 | 언제 | 들어오기 · 승인 | 풀기 |
 |---|---|---|---|
 | 평소 | | 세 게이트 · 세 방법 모두 | |
-| 경보 | 10분 안에 모든 기기를 합쳐 10번 틀림, 확인되지 않는 접속이 20번 | 세 게이트 + 인증 앱(들어와 있던 접속도 다시) · 인증 앱만 | 웹에서 인증 앱 코드 |
+| 경보 | 10분 안에 모든 기기를 합쳐 10번 틀림, 확인되지 않는 접속이 20번 | 세 게이트 + 인증 앱(들어와 있던 접속도 다시) · 인증 앱만 | 인증 앱 코드로 웹의 [경보 해제], 또는 서버 PC 의 `scripts\admin_unlock.bat` → 경보 |
 | 잠금 | 정상 웹이 만들 수 없는 요청, 웹 파일 변조, 긴급 잠금, remote-ops `admin.lockdown` | 안 됨 | **서버 PC 의 `scripts\admin_unlock.bat` 만** |
 
 - 인증 앱 전용: 경보 해제, 기기 차단·차단 해제. 작업마다 새 코드 하나, 한 번 쓴 코드는 다시 못 씀. 5번 틀리면(모두 합쳐) 5분 잠김.
+- 경보를 끄는 곳은 웹과 `admin_unlock.bat` 둘뿐이고 모두 활동 기록에 남음. `doctor.bat`·`setup.bat` 은 끄지 않고 순서만 알려 줌.
 - 긴급 잠금은 코드 없이 누를 수 있음(잠그기는 쉽게, 풀기는 어렵게).
 - 등록(서버 PC): `scripts\setup.bat`·`scripts\doctor.bat` 이 물어봄. **보안 질문 5개 이상을 먼저 정해야** 등록됨. 예전에 질문 없이
   등록했으면 doctor.bat 이 인증 앱 코드를 확인하고 질문을 정하게 함. 폰을 바꿀 때는 `python -m syncnote admin-totp --reset`(지금 코드 필요).
@@ -298,6 +328,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\admin_web_task.ps1 -
 모두 게이트 통과가 필요합니다(아니면 401 `gate`). 승인이 필요하면 403 `approve`.
 `POST /api/gate/totp {code}`(경보 중) · `POST /api/approve/totp {code}` · `POST /api/control/lock` · `POST /api/control {action: clear|block|unblock, ip, device, code}`
 · `GET /api/overview` · `GET /api/alfred?since=N` · `POST /api/alfred/run {action,opts}` · `POST /api/alfred/stop`
+· `GET·POST /api/settings`(`base`·`changes`·`fill`, 바뀌었으면 409 `settings_conflict`) · `POST /api/settings/seen`
 · `GET·POST /api/timetable`(저장은 읽을 때 받은 `base` 를 같이 보냄, 그사이 바뀌었으면 409 `conflict`)
 · `POST /api/courses {name,course_id,professor,room,days,start,end,list: ""|all|name|course_id}`(eClass 과목 목록과 판정, 읽기만. `eclass/catalog.py` 를 그대로 부름)
 · `POST /api/approve/request`(코드를 올림) · `POST /api/approve {code}` · `POST /api/approve/token {token}`(코드를 못 올렸을 때만) · `POST /api/sessions/revoke`. 자동 새로고침은 `&poll` 을 붙입니다.

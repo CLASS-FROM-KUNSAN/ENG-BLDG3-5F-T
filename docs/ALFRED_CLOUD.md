@@ -57,18 +57,24 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
 > 가 차단).
 
 ## 준비 (사람이 하는 2단계 — 사용자 요청)
-1. **세션 저장(로컬, 창 브라우저):**
+1. **세션 저장(로컬, 창 브라우저):** 관리 창·관리 화면의 1단계와 같은 일
    ```
-   # 권장: Chrome 을 완전히 닫고(트레이·백그라운드 포함) 평소 프로필을 그대로 연다 — 이미
-   #       Alfred/Google 로그인돼 있어 OAuth 없이 라이브뷰가 바로 뜬다.
-   python -m syncnote.alfred login --real-chrome
-   # 라이브뷰가 보이면 터미널에서 Enter → state/alfred_session.json 저장(alfred.camera 쿠키만)
-   #
-   # Chrome 을 닫기 싫으면(프로필 복사본, 세션이 빠질 수 있음):
-   #   python -m syncnote.alfred login --real-chrome --copy-profile
-   # 평소 프로필이 아닌 전용 프로필로 새로 로그인(대개 Google 이 자동화 브라우저를 막음):
-   #   python -m syncnote.alfred login
+   python -m syncnote.alfred login --real-chrome --copy-profile --wait 45
    ```
+   | 순서 | 하는 일 |
+   |---|---|
+   | ① 평소 브라우저 | 프로필을 복사해 열어 봄. Alfred 계정이 보이면 저장하고 끝 |
+   | ② 안 되면 전용 창 | `state/alfred_browser/<chrome\|edge>` 폴더로 **자동화 없는** 창을 띄움. 사람이 로그인하고 라이브뷰를 본 뒤 **창을 닫으면** 저장(15분) |
+   | ③ 다음부터 | 전용 폴더에서 바로 꺼냄. 로그인이 풀렸으면 다시 ② |
+
+   - 계정(`expect_account`)·기기(`expect_device`)를 적어 뒀으면 그것까지 같아야 저장. 실패하면 **예전 세션 파일은 그대로** 두고 코드 1.
+   - 왜 전용 폴더: Chrome 136 부터 평소 폴더는 자동화로 못 열고, 다른 폴더는 암호화 열쇠가 다름
+     (https://developer.chrome.com/blog/remote-debugging-port). ①은 그래서 안 될 수 있음.
+   - 전용 폴더에는 Google 로그인이 남음. 데이터 폴더 안이라 `backup.home` 에는 안 들어감.
+   - 지우기: 시크릿으로 올리면(`session-secret --set`) **자동**(올리기에 실패하면 그대로, 남기려면 `--keep-browser`). 직접은 관리 창·
+     관리 화면의 "전용 브라우저 삭제" 또는 `login --forget`. 세션 파일·시크릿은 그대로이고, 다음 로그인은 ②부터.
+   - `--source own` 처음부터 전용 창 · `--source usual` 평소 브라우저만 · `--browser auto|chrome|edge`
+     (auto: 되는 전용 폴더 → alfred.camera 쿠키 → 쓴 흔적 → Windows 기본 브라우저 → Chrome).
 2. **세션을 GitHub 시크릿으로:**
    ```
    python -m syncnote.alfred session-secret --set        # gh 로 ALFRED_SESSION_B64 설정(값은 stdin)

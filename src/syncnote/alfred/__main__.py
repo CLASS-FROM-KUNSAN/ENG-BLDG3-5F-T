@@ -163,13 +163,20 @@ def _viewer_url(args, cfg) -> str:
 
 
 def cmd_login(args) -> int:
-    """창 있는 브라우저로 alfred.camera 를 열고 세션을 저장. --real-chrome 면 평소 Chrome 프로필 재사용."""
-    from . import viewer
-    cfg, layout, _ac = _load(args)
-    viewer.save_session(url=_viewer_url(args, cfg), state_path=_session_path(args, layout),
-                        wait=(args.wait or None), use_real_chrome=args.real_chrome,
-                        chrome_profile=args.chrome_profile, copy_profile=args.copy_profile)
-    return 0
+    """평소 브라우저에서 Alfred 로그인을 가져와 세션을 저장. 안 되면 전용 창에서 사람이 로그인(login.py)."""
+    from . import login
+    cfg, layout, ac = _load(args)
+    state = _session_path(args, layout)
+    if args.forget:
+        return login.forget(state)
+    acc, dev = _resolve_expect(args, ac)
+    source = args.source or ("auto" if args.real_chrome else "own")
+    try:
+        return login.run(login.Want(_viewer_url(args, cfg), acc, dev), state, wait=(args.wait or None),
+                         profile=args.chrome_profile, copy=args.copy_profile, browser=args.browser, source=source)
+    except RuntimeError as exc:                       # 브라우저가 없음 등 — 무엇을 할지 적혀 있음
+        print(f"[alfred] [X] {exc}", flush=True)
+        return 1
 
 
 def _resolve_expect(args, ac) -> tuple[str, str]:
@@ -232,11 +239,14 @@ def cmd_view(args) -> int:
 
 def cmd_session_secret(args) -> int:
     """저장된 세션을 base64 로 GitHub 시크릿에 올림(값은 stdin — argv/로그에 안 남음)."""
-    from . import viewer
+    from . import login, viewer
     cfg, layout, ac = _load(args)
     repo = args.repo or (f"{ac.owner}/{ac.repo}" if ac.owner and ac.repo else "")
-    viewer.session_to_secret(state_path=_session_path(args, layout), name=args.name,
-                             repo=repo, do_set=args.set)
+    state = _session_path(args, layout)
+    viewer.session_to_secret(state_path=state, name=args.name, repo=repo, do_set=args.set)      # 실패하면 여기서 예외
+    if args.set and not args.keep_browser and login.leftovers(state):
+        ok, text = login.clear(state)                 # 올린 뒤에는 이 PC 에 로그인을 남겨 둘 까닭이 없음
+        print(f"[alfred] {'[OK]' if ok else '[!] 시크릿은 올렸지만 전용 폴더가 남았습니다.'} {text}", flush=True)
     return 0
 
 
@@ -307,18 +317,23 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--dry-run", action="store_true")
 
     # 웹뷰어(Google 로그인 세션) 명령 — Alfred 클라우드 녹화용(docs/ALFRED_CLOUD.md)
-    sp = sub.add_parser("login", help="창 브라우저로 alfred.camera 로그인 후 세션 저장")
+    sp = sub.add_parser("login", help="alfred.camera 로그인을 가져와 세션 저장(안 되면 전용 창에서 직접 로그인)")
     sp.set_defaults(func=cmd_login)
     sp.add_argument("--url", default="")
     sp.add_argument("--state", default="")
-    sp.add_argument("--wait", type=float, default=0.0, help="무인: N초 뒤 저장(없으면 Enter 대기)")
+    sp.add_argument("--wait", type=float, default=0.0, help="평소 브라우저에서 가져올 때 라이브뷰를 기다릴 시간(초). 없으면 Enter 대기")
     sp.add_argument("--real-chrome", action="store_true",
-                    help="평소 쓰는 Chrome 프로필 재사용(이미 로그인됨 — Google OAuth 건너뜀). "
-                         "기본은 프로필을 직접 열므로 Chrome 을 완전히 닫고 실행하세요.")
+                    help="평소 쓰는 브라우저에서 먼저 가져와 보고, 안 되면 전용 창. 없으면 처음부터 전용 창.")
+    sp.add_argument("--source", choices=("auto", "usual", "own"), default="",
+                    help="auto: 위와 같음 · usual: 평소 브라우저만 · own: 전용 창만(다시 로그인할 때)")
+    sp.add_argument("--forget", action="store_true", help="전용 폴더(그 안의 로그인)를 지우고 끝냄")
     sp.add_argument("--copy-profile", action="store_true",
                     help="(--real-chrome 와 함께) Chrome 을 안 닫아도 되게 프로필을 임시 복사해 사용"
                          "(실행 중 잠금이면 세션이 빠질 수 있음).")
-    sp.add_argument("--chrome-profile", default="Default", help="Chrome 서브프로필(기본 Default)")
+    sp.add_argument("--chrome-profile", default="Default", help="브라우저 서브프로필(기본 Default)")
+    sp.add_argument("--browser", choices=("auto", "chrome", "edge"), default="auto",
+                    help="평소 프로필을 열 브라우저(auto: alfred.camera 를 쓴 흔적이 있는 쪽 → "
+                         "Windows 기본 브라우저 → Chrome).")
 
     sp = sub.add_parser("view", help="(CI) 저장된 세션으로 라이브뷰 유지")
     sp.set_defaults(func=cmd_view)
@@ -342,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("session-secret", help="저장된 세션을 GitHub 시크릿으로 올림")
     sp.set_defaults(func=cmd_session_secret)
+    sp.add_argument("--keep-browser", action="store_true", help="올린 뒤에도 Alfred 전용 브라우저 폴더를 지우지 않음")
     sp.add_argument("--state", default="")
     sp.add_argument("--name", default="ALFRED_SESSION_B64")
     sp.add_argument("--repo", default="", help="owner/repo (비우면 alfred/github 설정에서)")

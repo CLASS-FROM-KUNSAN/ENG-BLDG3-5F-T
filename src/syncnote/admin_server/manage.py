@@ -211,7 +211,7 @@ class Menu:
     def _check(self, s, u) -> int:
         def go(**kw) -> int:
             return audit_check.run(u.state, u.owner, u.repo, server=FOLDER[s.key], ask=self.ask, say=self.say,
-                                   secret=u.secret, now=u.now, **kw)
+                                   secret=u.secret, now=u.now, menu=True, **kw)
         rc = go()
         if rc == 1 and not s.locked and enroll.yes(self.ask, "살펴봤으면 예전 기록을 보관하고 새로 시작할까요?"):
             return go(new_chain=True, tty=lambda: True)       # 창에서 직접 실행했는지는 admin-unlock 이 이미 봄

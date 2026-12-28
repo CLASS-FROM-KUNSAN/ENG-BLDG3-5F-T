@@ -49,6 +49,7 @@ def alfred_base(config: str | None = None) -> list[str]:
 
 def alfred_argv(action: str, *, config: str | None = None, state: str | None = None,
                 copy_profile: bool = False, chrome_profile: str = "Default",
+                browser: str = "auto",
                 wait: float | int | None = None, expect_account: str = "",
                 expect_device: str = "", minutes: float | int | None = None,
                 repo: str = "", dry_run: bool = False) -> list[str]:
@@ -62,8 +63,12 @@ def alfred_argv(action: str, *, config: str | None = None, state: str | None = N
             argv += ["--copy-profile"]
         if chrome_profile and chrome_profile != "Default":
             argv += ["--chrome-profile", chrome_profile]
+        if browser and browser != "auto":
+            argv += ["--browser", browser]
         if wait:
             argv += ["--wait", str(wait)]
+    elif action == "forget":
+        argv += ["login", "--forget"]
     elif action == "verify-session":
         argv += ["verify-session"]
         if state:
@@ -135,10 +140,14 @@ PREFERRED_SIZE_WH = (920, 820)      # 원하는 크기 — 실제로는 작업 �
 
 # admin_window.ui 에서 찾는 위젯. 이름을 바꾸면 창이 동작하지 않습니다(테스트가 확인).
 ACTION_BUTTONS = ("login_btn", "verify_btn", "secret_btn", "cloud_btn",
-                  "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn")
+                  "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn", "forget_btn")
+# 브라우저 선택 칸의 항목 순서(admin_window.ui 의 browser_box 와 같아야 함) → --browser 값
+BROWSER_ITEMS = ("auto", "chrome", "edge")
+
 REQUIRED_WIDGETS = (
     "pill", "sessionBar", "sess_state", "sess_lbl", "info_lbl", "miss_banner",
-    "copy_cb", "profile_edit", "wait_spin", "acc_edit", "dev_edit", "min_spin", "dry_cb",
+    "copy_cb", "browser_box", "profile_edit", "wait_spin", "acc_edit", "dev_edit", "min_spin", "dry_cb",
+    "detect_cb",
     "log", "stop_btn", "clear_btn", "copy_btn", "theme_box",
     *ACTION_BUTTONS,
     *(f"step{n}" for n in STEPS), *(f"step{n}_badge" for n in STEPS),
@@ -154,11 +163,11 @@ def next_step(done: set[int]) -> int | None:
     return next((n for n in STEPS if n not in done), None)
 
 
-def button_enabled(name: str, *, running: bool, session: bool, verified: bool) -> bool:
+def button_enabled(name: str, *, running: bool, session: bool, verified: bool, own: bool = True) -> bool:
     """버튼을 켤지(순수 함수 — Qt 없이 테스트)."""
     if running:
         return False
-    if name in NEEDS_SESSION and not session:
+    if name in NEEDS_SESSION and not session or name == "forget_btn" and not own:
         return False
     return not (name in NEEDS_VERIFIED and not verified)
 
@@ -174,7 +183,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
     """(QApplication, 창). 배치·문구·색은 admin_window.ui, 여기서는 동작과 상태만."""
     import time
 
-    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QProcess, QSize, Qt
+    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QProcess, QSize, Qt, QTimer
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtUiTools import QUiLoader
     from PySide6.QtWidgets import (
@@ -195,9 +204,13 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
     from .. import qt_theme
     from ..qt_screen import ScreenKeeper
+    from ..recorder import detect
+    from . import login
 
     PREFERRED_SIZE = QSize(*PREFERRED_SIZE_WH)
     ac, session_path, repo, cfg_display, data_dir = _load_config(config_path)
+    from .. import config as _config
+    watch_on = _config.load(config_path, lenient=True).get("recording.triggers.watch", True) is not False
     env = child_env()
     app = QApplication.instance() or QApplication(sys.argv)
     qt_theme.apply(app)
@@ -274,12 +287,14 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             self.session_bar: QFrame = f(QFrame, "sessionBar")
             self.sess_state: QLabel = f(QLabel, "sess_state")
             self.copy_cb: QCheckBox = f(QCheckBox, "copy_cb")
+            self.browser_box: QComboBox = f(QComboBox, "browser_box")
             self.profile_edit: QLineEdit = f(QLineEdit, "profile_edit")
             self.wait_spin: QSpinBox = f(QSpinBox, "wait_spin")
             self.acc_edit: QLineEdit = f(QLineEdit, "acc_edit")
             self.dev_edit: QLineEdit = f(QLineEdit, "dev_edit")
             self.min_spin: QSpinBox = f(QSpinBox, "min_spin")
             self.dry_cb: QCheckBox = f(QCheckBox, "dry_cb")
+            self.detect_cb: QCheckBox = f(QCheckBox, "detect_cb")
             self.log: QPlainTextEdit = f(QPlainTextEdit, "log")
             self.stop_btn: QPushButton = f(QPushButton, "stop_btn")
             self.cards = {n: f(QFrame, f"step{n}") for n in STEPS}
@@ -291,13 +306,13 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 ("secret_btn", self.on_secret), ("cloud_btn", self.on_cloud),
                 ("doctor_btn", self.on_doctor), ("view_btn", self.on_view),
                 ("upload_btn", self.on_upload), ("settings_btn", self.on_settings),
-                ("folder_btn", self.on_folder),
+                ("folder_btn", self.on_folder), ("forget_btn", self.on_forget),
             ):
                 b: QPushButton = f(QPushButton, name)
                 b.clicked.connect(slot)
                 self.actions_[name] = b
             theme: QComboBox = f(QComboBox, "theme_box")
-            for x in (self.wait_spin, self.min_spin, theme):
+            for x in (self.wait_spin, self.min_spin, theme, self.browser_box):
                 qt_theme.no_wheel(x)
             theme.setCurrentIndex(list(qt_theme.MODES).index(qt_theme.mode()))
             theme.activated.connect(lambda i: qt_theme.set_mode(list(qt_theme.MODES)[i]))
@@ -305,6 +320,13 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             f(QPushButton, "clear_btn").clicked.connect(self.log.clear)
             f(QPushButton, "copy_btn").clicked.connect(self._copy_log)
             self.dry_cb.toggled.connect(self._sync_dry)
+            self.detect_cb.clicked.connect(self.on_detect)
+            self.detect_cb.setEnabled(watch_on)
+            self.detect_tip = self.detect_cb.toolTip()
+            self.detect_timer = QTimer(self)          # 웹에서 바꾼 것도 따라 보이게
+            self.detect_timer.timeout.connect(self._sync_detect)
+            self.detect_timer.start(3000)
+            self._sync_detect()
 
             Elider(f(QLabel, "info_lbl"), f"레포 {repo or '(미설정)'}  ·  설정 {cfg_display}",
                    Qt.TextElideMode.ElideRight)
@@ -345,6 +367,18 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             set_prop(cloud, "live", live)
             set_prop(upload, "live", live)
 
+        def _sync_detect(self) -> None:
+            self.detect_cb.setChecked(watch_on and detect.is_off(session_path.parent))
+            self.detect_cb.setToolTip(f"지금: {detect.line(session_path.parent, watch_on)}\n{self.detect_tip}")
+
+        def on_detect(self, off: bool) -> None:
+            try:
+                detect.set_off(session_path.parent, off)
+                self.append(f"[관리] 프로그램 감지 녹화 {'차단' if off else '차단 해제'}")
+            except OSError as exc:
+                self.append(f"[관리] 바꾸지 못했습니다: {exc}")
+            self._sync_detect()
+
         def _refresh(self) -> None:
             """세션 파일·실행 상태를 다시 읽어 화면 전체에 반영(작업이 끝날 때마다)."""
             running = self.proc is not None
@@ -382,8 +416,12 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 set_prop(self.cards[n], "state", state)
                 self.badges[n].setText(mark)
 
+            own = login.owned(session_path)
             for name, b in self.actions_.items():
-                b.setEnabled(button_enabled(name, running=running, session=exists, verified=verified))
+                b.setEnabled(button_enabled(name, running=running, session=exists, verified=verified, own=bool(own)))
+            self.actions_["forget_btn"].setToolTip(
+                f"이 PC 에 남은 Alfred 전용 브라우저({', '.join(own)})를 그 안의 로그인과 함께 지웁니다." if own
+                else "지울 전용 브라우저가 없습니다. 시크릿으로 올리면 자동으로 지워집니다.")
             secret = self.actions_["secret_btn"]
             secret.setToolTip("gh 로 세션 시크릿을 설정합니다(외부 전송 — 확인 후 실행)." if verified
                               else "2단계 세션 점검을 통과해야 올릴 수 있습니다(신원 게이트).")
@@ -460,6 +498,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
         def on_login(self) -> None:
             self._start(self._av("login", copy_profile=self.copy_cb.isChecked(),
+                                  browser=BROWSER_ITEMS[max(0, self.browser_box.currentIndex())],
                                   chrome_profile=self.profile_edit.text().strip() or "Default",
                                   wait=self.wait_spin.value()), "로그인 · 세션 저장", step=1)
 
@@ -481,7 +520,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 self.append("[관리] 레포가 설정되지 않았습니다(alfred.owner/repo 또는 github).")
                 return
             if not self._confirm(f"세션을 GitHub 시크릿(ALFRED_SESSION_B64)으로 올립니다.\n"
-                                 f"레포: {repo}\n계속할까요?"):
+                                 f"레포: {repo}\n올린 뒤 이 PC 의 Alfred 전용 브라우저 폴더를 지웁니다.\n계속할까요?"):
                 return
             self._start(self._av("session-secret", repo=repo), "시크릿 업로드", step=3)
 
@@ -501,6 +540,11 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
 
         def on_settings(self) -> None:
             self._start(timetable_edit_argv(), "설정 편집기 열기")
+
+        def on_forget(self) -> None:
+            if self._confirm("Alfred 전용 브라우저 폴더를 그 안의 로그인과 함께 지웁니다. 되돌릴 수 없습니다.\n"
+                             "저장된 세션과 GitHub 시크릿은 그대로입니다. 다음 로그인 때는 직접 로그인해야 합니다.\n지울까요?"):
+                self._start(self._av("forget"), "전용 브라우저 삭제")
 
         def on_folder(self) -> None:
             folder = session_path.parent

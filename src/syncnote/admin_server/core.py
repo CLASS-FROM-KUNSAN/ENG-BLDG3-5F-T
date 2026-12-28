@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import threading
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -31,6 +32,7 @@ from .audit import Audit
 from .control import Control
 from .gate import Gatekeeper
 from .report import ReportCode, ReportError
+from .settings import SettingsStore
 from .web import MAX_BODY as MAX_BODY_TIMETABLE
 
 log = get_logger("admin_server")
@@ -39,8 +41,8 @@ STATIC = Path(__file__).with_name("static")
 _CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
 _HTML, _TEXT, _JSON = "text/html; charset=utf-8", "text/plain; charset=utf-8", "application/json; charset=utf-8"
 STATIC_FILES = {"tokens.css": _CSS, "ui.css": _CSS, "theme.js": _JS, "net.js": _JS, "gate.js": _JS, "common.js": _JS, "home.js": _JS,
-                "alfred.js": _JS, "timetable.js": _JS}
-APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html"}
+                "alfred.js": _JS, "timetable.js": _JS, "settings.js": _JS}
+APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html", "/settings": "settings.html"}
 MAX_BODY = 4096
 
 # ---------------------------------------------------------------------------
@@ -67,6 +69,8 @@ RULES: dict[tuple[str, str], int] = {
     ("POST", "/api/alfred/stop"): DONE, ("POST", "/api/sessions/revoke"): DONE,   # 막는 동작이라 승인 없이 바로
     ("POST", "/api/alfred/run"): BY_ACTION,
     ("POST", "/api/timetable"): APPROVED,
+    ("GET", "/api/settings"): DONE, ("POST", "/api/settings"): APPROVED,
+    ("POST", "/api/settings/seen"): DONE,         # 예시가 바뀐 것을 확인했다는 표시만. 설정은 안 바뀜
     ("POST", "/api/courses"): DONE,               # 읽기만 함. 수업명을 주소에 남기지 않으려고 POST
 }
 # 분리 모드에서는 소유자 토큰을 웹으로 받지 않음(서버 PC 콘솔에서만) — 장악한 웹이 폐기 전에 먼저 쓰지 못하게
@@ -81,6 +85,7 @@ SCHEMA: dict[str, frozenset[str]] = {
     "/api/approve/token": frozenset({"token"}), "/api/alfred/run": frozenset({"action", "opts"}),
     "/api/alfred/stop": frozenset(), "/api/sessions/revoke": frozenset(),
     "/api/timetable": frozenset({"courses", "holidays", "base"}), "/api/courses": frozenset({"name", "course_id", "professor", "room", "days", "start", "end", "list"}),
+    "/api/settings": frozenset({"base", "changes", "fill"}), "/api/settings/seen": frozenset(),
     "/api/gate/totp": frozenset({"code"}), "/api/approve/totp": frozenset({"code"}),
     "/api/control/lock": frozenset(), "/api/control": frozenset({"action", "ip", "device", "code"}),
 }
@@ -96,6 +101,7 @@ class Reply:
     type: str
     cookie: str = ""
     location: str = ""
+    keep: bool = False      # 브라우저가 오래 갖고 있어도 됨(주소에 해시가 든 화면 파일만)
 
 
 ConnCheck = Callable[[dict, "int | None"], "str | None"]
@@ -107,6 +113,7 @@ class Core:
                  student_check: Callable[[str, str], bool] = checks.check_student,
                  pc_check: Callable[[str, str], tuple[bool, str]] = checks.check_pc,
                  alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
+                 settings: SettingsStore | None = None,
                  approval: ReportCode | None = None, token_check=owner_token.verify,
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
@@ -119,6 +126,7 @@ class Core:
         self.audit = audit or Audit()
         self.alfred = alfred or apps.AlfredRunner(audit=self.audit.add)
         self.timetable = timetable or apps.TimetableStore()
+        self.settings = settings or SettingsStore(self.timetable)
         self.approval = approval or ReportCode("", "")
         self.control = control or Control(None)
         self.alarm = alarm or AL.Alarm()
@@ -186,7 +194,7 @@ class Core:
         if rule is None:
             return _fail("not_found")
         if rule == OPEN:
-            return _open(url.path)
+            return _open(url.path, url.query)
         call = _Call(self, ip, cookie)
         if method == "GET":
             if url.path in APPS:
@@ -194,7 +202,7 @@ class Core:
             if rule == GATE:
                 return call.gate_state()
             return call.get(url.path, dict(parse_qsl(url.query, keep_blank_values=True)))
-        data = _parse(body, MAX_BODY_TIMETABLE if url.path == "/api/timetable" else MAX_BODY)
+        data = _parse(body, MAX_BODY_TIMETABLE if url.path in ("/api/timetable", "/api/settings") else MAX_BODY)
         if data is None or not set(data) <= SCHEMA.get(url.path, frozenset()):
             return _fail("bad_request")
         return call.gate(url.path, data) if rule == GATE else call.post(url.path, data, rule)
@@ -323,17 +331,32 @@ def _parse(body: str, limit: int) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _open(path: str) -> Reply:
+def _static(name: str) -> bytes:
+    if name == "tokens.css":
+        return tokens_css().encode("utf-8")            # 기기의 라이트·다크 규칙을 덧붙여
+    return (STATIC / name).read_bytes()
+
+
+def _mark(name: str) -> str:
+    return hashlib.sha256(_static(name)).hexdigest()[:16]
+
+
+def _page(name: str) -> Reply:
+    """화면 한 장. 파일 주소에 내용의 해시를 붙여, 브라우저가 한 번 받은 파일을 다시 받지 않게(바뀌면 주소가 달라져 새로 받음)."""
+    text = (STATIC / name).read_bytes().decode("utf-8")
+    return Reply(200, re.sub(r'(?<=")/static/([\w.]+)(?=")', lambda m: f"{m[0]}?v={_mark(m[1])}", text).encode("utf-8"), _HTML)
+
+
+def _open(path: str, query: str = "") -> Reply:
     if path == "/healthz":
         return Reply(200, b"ok", _TEXT)
     if path == "/favicon.ico":
         return Reply(204, b"", "image/x-icon")
     if path == "/":
-        return Reply(200, (STATIC / "gate.html").read_bytes(), _HTML)
+        return _page("gate.html")
     name = path[len("/static/"):]
-    if name == "tokens.css":
-        return Reply(200, tokens_css().encode("utf-8"), _CSS)      # 기기의 라이트·다크 규칙을 덧붙여
-    return Reply(200, (STATIC / name).read_bytes(), STATIC_FILES[name])
+    body = _static(name)
+    return Reply(200, body, STATIC_FILES[name], keep=query == "v=" + hashlib.sha256(body).hexdigest()[:16])
 
 
 class _Call:
@@ -417,7 +440,7 @@ class _Call:
         new = self._new(s)
         if not d.ok or self._step(s) != "done":
             return Reply(303, b"", _TEXT, cookie=new, location=f"/?expired={self.ended}" if new and self.cookie else "/")
-        return Reply(200, (STATIC / APPS[path]).read_bytes(), _HTML, cookie=new)
+        return replace(_page(APPS[path]), cookie=new)
 
     def get(self, path: str, query: dict) -> Reply:
         s, d, no = self._enter(touch="poll" not in query)
@@ -431,6 +454,8 @@ class _Call:
                 return _json(200, {**base, **c.alfred.state(int(since) if since.isdecimal() else 0)})
             if path == "/api/timetable":
                 return _json(200, {**base, **c.timetable.read()})
+            if path == "/api/settings":
+                return _json(200, {**base, **c.settings.read()})
         except apps.AppError as exc:
             return _app_error(exc)
         a = c.alfred.state(1 << 60)
@@ -439,9 +464,9 @@ class _Call:
         except apps.AppError as exc:
             up, tt_error = [], exc.message
         return _json(200, {**base, "approval_ready": c.approval.configured(),
-                           "alfred": {k: a[k] for k in ("running", "session", "verified", "failed")},
+                           "alfred": {k: a[k] for k in ("running", "session", "verified", "failed", "detect_off")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
-                           "timetable_error": tt_error, "alarm": c.alarm.public(),
+                           "timetable_error": tt_error, "settings": c.settings.counts(), "alarm": c.alarm.public(),
                            "sessions": self.gk.active(s), "events": c.audit.recent(), "seal": c.audit.public()})
 
     # -- 동작 -----------------------------------------------------------------
@@ -466,6 +491,13 @@ class _Call:
                 n = self.gk.revoke_others(s)
                 c.audit.add("다른 접속 끊기", detail=f"{n}개", **who)
                 return _json(200, {"revoked": n})
+            if path == "/api/settings/seen":
+                return _json(200, c.settings.seen())
+            if path == "/api/settings":
+                what = c.settings.describe(data)
+                saved = c.settings.write(data)
+                c.audit.add("설정 저장", detail=what.partition(": ")[2], **who, ref=self.ref)
+                return _json(200, saved)
             if path == "/api/courses":
                 return _json(200, c.timetable.courses(data))
             if path == "/api/alfred/stop":
@@ -492,6 +524,8 @@ class _Call:
                 return None
             extra = [f"{k}={opts[k]}" for k in ("minutes", "dry_run") if k in opts]
             return apps.TITLES[action] + (f" ({', '.join(extra)})" if extra else "")
+        if path == "/api/settings":
+            return self.core.settings.describe(data)
         tt = apps.parse_timetable(data)
         return f"시간표 저장 — 수업 {len(tt.courses)}개 · 휴일 {len(tt.holidays)}개"
 

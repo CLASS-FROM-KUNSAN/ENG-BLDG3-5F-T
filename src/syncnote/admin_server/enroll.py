@@ -1,4 +1,6 @@
-"""서버 PC 에서 하는 일: 인증 앱 등록과 경보 해제(python -m syncnote admin-totp). 침해 잠금은 unlock.py.
+"""서버 PC 에서 하는 일: 인증 앱 등록(python -m syncnote admin-totp). 침해 잠금은 unlock.py.
+
+경보는 여기서 끄지 않고 끄는 순서만 알려 줍니다. 여기서 끄면 접속과 활동 기록을 보지 않고 지나가고, 기록도 남지 않습니다.
 
 setup.bat · doctor.bat 이 --offer 로 부릅니다. 이미 등록됐고 질문도 있고 경보가 없으면 한 줄만 말하고 끝냅니다.
 등록하려면 보안 질문 5개 이상을 먼저 정해야 합니다(recovery.py). 폰을 잃어버렸을 때는 totp_reset.py.
@@ -83,6 +85,12 @@ def _code(g: Alarm, tries: Tries, text: str, *, ask, say) -> bool:
     return False
 
 
+def _tell_alarm(g: Alarm, say, *, used: bool) -> None:
+    from .audit_check import alarm_steps  # audit_check → unlock → 이 파일 순으로 불러와 여기서 늦게
+    for line in alarm_steps(None, g, used=used):
+        say(line)
+
+
 def run(g: Alarm, control: Control, rec: recovery.Recovery, tries: Tries, *, offer: bool = False, reset: bool = False,
         ask=input, hidden=None, say=print, save=save_secret, interactive: bool | None = None,
         known: tuple[str, ...] = ()) -> int:
@@ -111,10 +119,9 @@ def run(g: Alarm, control: Control, rec: recovery.Recovery, tries: Tries, *, off
             return 1 if g.on else 0
         if not register(g, rec, ask=ask, hidden=hidden, say=say, save=save, known=known):
             return 1
-        if g.on and yes(ask, f"경보 중입니다({g.public()['why']}). 지금 해제할까요?"):
-            g.clear()                                # 방금 이 PC 에서 등록했으니 코드를 또 묻지 않음
-            say("경보를 해제했습니다.")
+        _tell_alarm(g, say, used=True)
         return 0
+    used = False
     if rec.state() != "ok":                          # 질문이 생기기 전에 등록했거나 파일이 바뀜 — 앱을 가진 사람만 정함
         say("관리 서버 인증 앱: 등록됨. 그런데 보안 질문이 " + ("없습니다" if rec.state() == "none" else "바뀌었거나 일부가 없습니다")
             + ". 이대로 폰을 잃어버리면 등록을 지울 수 없습니다.")
@@ -123,19 +130,18 @@ def run(g: Alarm, control: Control, rec: recovery.Recovery, tries: Tries, *, off
             return 1
         rec.save(recovery.choose(ask=ask, hidden=hidden, say=say, known=known, book=rec.book))
         say("보안 질문을 저장했습니다.")
+        used = True
     elif not rec.apart():                            # 규칙이 생기기 전에 정함 — 바꾸지 않아도 그대로 쓸 수 있음
         say("보안 질문의 주제가 겹치거나, 지금 목록에 없는 질문이 있습니다. 한 사람이 여러 답을 알 수 있으니 주제마다 하나씩 다시 정하세요.")
         if _code(g, tries, "다시 정하려면 인증 앱의 6자리 코드(그대로 두려면 Enter): ", ask=ask, say=say):
             rec.save(recovery.choose(ask=ask, hidden=hidden, say=say, known=known, book=rec.book))
             say("보안 질문을 새로 저장했습니다. 예전 답은 더 쓰지 않습니다.")
+            used = True
         else:
             say("예전 질문을 그대로 씁니다.")
     if not g.on:
         say(f"관리 서버 인증 앱: 등록됨. 폰을 잃어버렸으면 {RESET_BAT}")
         return 0
-    say(f"관리 서버 경보: {g.public()['why']}")
-    if not _code(g, tries, "해제하려면 인증 앱의 6자리 코드(그만두려면 Enter): ", ask=ask, say=say):
-        return 1
-    g.clear()
-    say("경보를 해제했습니다.")
-    return 0
+    say("관리 서버 인증 앱: 등록됨.")
+    _tell_alarm(g, say, used=used)
+    return 1

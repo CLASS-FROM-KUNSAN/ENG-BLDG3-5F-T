@@ -32,7 +32,7 @@ def _ask(c, target="/api/gate", method="GET", body="", cookie=""):
 def _raised() -> set[str]:
     """코드가 실제로 내는 오류 코드."""
     out = set()
-    for name in ("core.py", "channel.py", "web.py", "apps.py"):
+    for name in ("core.py", "channel.py", "web.py", "apps.py", "settings.py"):
         t = (SRC / name).read_text(encoding="utf-8")
         out |= set(re.findall(r'(?:_fail|self\._error|errors\.make)\(\s*"(\w+)"', t))
         out |= set(re.findall(r'AppError\("(\w+)"', t))
