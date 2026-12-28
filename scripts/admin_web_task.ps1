@@ -10,6 +10,9 @@
 #   %ProgramFiles%\sync-note-web\.python   its own Python (pinned + verified by bootstrap_python.ps1)
 #   %ProgramFiles%\sync-note-web\link      owner: modify, this ONE task: read, nobody else
 #   task "\Sync Note\AdminWeb"             LOCAL SERVICE, own task SID, all privileges but one removed
+#   task "\Sync Note\AdminWebStop"         SYSTEM; disables and ends AdminWeb, nothing else. The admin
+#                                          server core starts it on a lockdown (it cannot end a
+#                                          process of another account itself). Only the owner may run it.
 #   firewall                               in: tailnet only; out: blocked (loopback is not filtered)
 #   the repo folder (and -Deny folders)    this task is denied access
 #
@@ -24,6 +27,7 @@ $ErrorActionPreference = "Stop"
 $Folder = "\Sync Note"
 $Name = "AdminWeb"
 $Full = "$Folder\$Name"
+$StopName = "AdminWebStop"
 $Repo = Split-Path -Parent $PSScriptRoot
 $Root = Join-Path $env:ProgramFiles "sync-note-web"
 $Link = Join-Path $Root "link"
@@ -77,6 +81,7 @@ function Get-TaskSid {
 function Remove-Web {
     try { $folderObj.GetTask($Name).Stop(0) } catch {}
     try { $folderObj.DeleteTask($Name, 0) } catch {}
+    try { $folderObj.DeleteTask($StopName, 0) } catch {}
     Get-NetFirewallRule -Name $RuleIn, $RuleOut -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     # Only processes started from OUR python.exe.
     Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Py } | Stop-Process -Force
@@ -135,6 +140,29 @@ try {
     $sddl = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)"
     $folderObj.RegisterTask($Name, $xml, 6, "S-1-5-19", $null, 5, $sddl) | Out-Null
     $sid = Get-TaskSid
+
+    # Fixed commands, no arguments from outside: whoever starts it can only stop our own web task.
+    $sch = [Security.SecurityElement]::Escape((Join-Path $env:SystemRoot "System32\schtasks.exe"))
+    $stopXml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Sync Note: ends the web half of the admin server on a lockdown. admin_unlock.bat turns it on again.</Description></RegistrationInfo>
+  <Triggers />
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+    <Hidden>true</Hidden>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>$sch</Command><Arguments>/Change /TN "$Full" /DISABLE</Arguments></Exec>
+    <Exec><Command>$sch</Command><Arguments>/End /TN "$Full"</Arguments></Exec>
+  </Actions>
+</Task>
+"@
+    $folderObj.RegisterTask($StopName, $stopXml, 6, "S-1-5-18", $null, 5, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;$Owner)") | Out-Null
 
     New-Item -ItemType Directory -Force -Path $Link | Out-Null
     Invoke-Icacls @($Link, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F",

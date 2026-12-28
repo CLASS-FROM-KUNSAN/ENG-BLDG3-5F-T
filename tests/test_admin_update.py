@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import socket
-import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -49,13 +48,14 @@ def test_the_server_closes_and_asks_to_be_started_again(tmp_path, monkeypatch, b
     seen = [("a", 0.0)]
     monkeypatch.setattr(server, "Updated", lambda: real(lambda: seen[0]))
 
-    def nap(_sec):
+    def nap(_down, _sec):
         naps.append(1)
         assert len(naps) < 5
         seen[0] = ("b", 0.0)
         if len(naps) == 3:
             doing[0] = False
-    monkeypatch.setattr(server, "time", NS(sleep=nap, time=time.time))
+        return False
+    monkeypatch.setattr(server, "rest", nap)
 
     class Cfg(dict):
         data_dir = tmp_path

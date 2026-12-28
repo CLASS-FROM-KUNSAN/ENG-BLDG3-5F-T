@@ -330,14 +330,14 @@ def test_link_is_checked_every_five_minutes_and_put_back(tmp_path, monkeypatch):
     monkeypatch.setattr(server.console, "Console", lambda *a: NS(start=lambda: None, close=lambda: None))
     monkeypatch.setattr(server, "forget_old_key", lambda: None)
 
-    def nap(sec):
+    def nap(_down, sec):
         naps.append(sec)
         seen.append(t.desc)
         if len(naps) == 2:
             t.desc = "녹화"                                   # 누가 링크를 지움
         if len(naps) == 4:
             raise KeyboardInterrupt
-    monkeypatch.setattr(server, "time", NS(sleep=nap, time=__import__("time").time))
+    monkeypatch.setattr(server, "rest", nap)
 
     class Cfg(dict):
         data_dir = tmp_path
@@ -1077,7 +1077,7 @@ def test_settings_are_saved_only_after_approval(web):
     assert r.status == 403 and r.json["error"] == "approve" and "recording.video.fps=11" in r.json["summary"]
     assert web.x["cfg"].read_bytes() == before
     r = c.req("POST", "/api/settings", {**body, "changes": {"admin_server.repo": "x/y"}})
-    assert r.status == 403 and r.json["error"] == "pc_only"            # 승인으로도 못 바꿈
+    assert r.status == 403 and r.json["error"] == "pc_only"            # 추가 인증을 등록하지 않았으면 못 바꿈
     assert c.req("GET", "/api/overview").json["settings"]["new"] > 0
     assert c.req("POST", "/api/settings/seen", {}).status == 200 and web.x["cfg"].read_bytes() == before
 

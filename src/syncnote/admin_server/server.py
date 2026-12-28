@@ -31,11 +31,17 @@ from .audit import Audit
 from .control import Control
 from .core import Core, make_conn_check
 from .gate import Gatekeeper
-from .guard import Integrity, Watcher
+from .guard import Integrity, Watcher, gone, stop_web_task
 from .leftover import CHECK_SEC, Sweeper
 from .notify import Notifier
+from .passkey import Passkeys
+from .passkey import path_of as passkey_path
 from .recovery import Recovery
 from .report import ReportCode, forget_old_key
+from .stepup import StepUp
+from .stepup import path_of as stepup_path
+from .strong import Strong
+from .strong import path_of as strong_path
 
 log = get_logger("admin_server")
 
@@ -89,6 +95,11 @@ def start_again() -> bool:
         log.warning("다시 띄우기를 맡기지 못했습니다(15분 안에 스스로 다시 뜸): %s", exc)
         return False
     return True
+
+
+def rest(down: threading.Event, sec: float) -> bool:
+    """다음 점검까지 쉼. 그사이 잠기면 바로 True."""
+    return down.wait(sec)
 
 
 SETTLE_SEC = 30.0           # 마지막으로 바뀐 지 이만큼 지나야 다 받은 것으로 봄
@@ -220,9 +231,15 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
 
     gk.on_global_lock = lambda gate: notifier.later("alarm", f"전역 실패 상한에 닿아 `{gate}` 게이트를 잠갔습니다(10분). "
                                                              "여러 IP 에서 대입하고 있을 수 있습니다.")
+    alarm = Alarm(alarm_path(state))
+    # 패스키는 https 주소에 묶임. 안쪽에서 https · node 가 바뀌면 따라감(이름이 바뀌면 서버를 다시 켜고, 예전 패스키는 못 씀)
+    passkeys = Passkeys(passkey_path(state), origin=lambda: f"https://{node.dns_name.lower()}:{port}" if https and node.dns_name else "",
+                        totp_secret=alarm.secret, label=node.dns_name.split(".")[0] or node.host_name)
+    strong = Strong(strong_path(state), totp_secret=alarm.secret, passkey=passkeys.required)
     core_args = {
         "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
-        "alarm": Alarm(alarm_path(state)),
+        "alarm": alarm, "strong": strong, "passkeys": passkeys, "quick": str(ac.get("quick_login", "passkey")),
+        "stepup": StepUp(stepup_path(state), owner=owner, mail_why=strong.mail_why, report_ready=approval.configured),
         "split": split, "allowed": allowed, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
         "on_alarm": lambda why: notifier("alarm", f"관리 서버 경보가 울렸습니다.\n\n- 사유: {why}\n- 이제 들어오기·승인은 "
                                                   "인증 앱 코드로만 됩니다.\n- 활동 기록이 어긋난 경보면 서버 PC 에서 "
@@ -230,9 +247,11 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                                                   "없는지 본 뒤, 서버 PC 의 `scripts\\admin_unlock.bat` 에서 관리 서버의 '경보' 를 고르거나 "
                                                   "관리 화면의 [경보 해제]. 둘 다 인증 앱 코드가 필요합니다."),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}
+    down = threading.Event()                             # 잠겨서 이 프로세스를 끝낼 때
     if control.active() is not None:
-        log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 이 PC 에서 scripts\\admin_unlock.bat",
+        log.error("관리 서버가 잠겨 있어 문을 닫은 채 해제만 기다립니다(%s). 풀려면 이 PC 에서 scripts\\admin_unlock.bat",
                   control.active().get("reason"))
+    web_now: dict = {}                                   # 한 프로세스로 열 때의 웹 서버
     if split:                                            # 이 프로세스는 망에 열리지 않음 — 웹 쪽이 염
         if channel.outdated():
             log.warning("%s", channel.OLD_WEB)
@@ -251,10 +270,11 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     else:
         log.warning("관리 서버의 웹과 본체가 같은 계정에서 돕니다. 나누려면 scripts\\admin_web_task.ps1 을 한 번 실행하세요")
         core = Core(**core_args)
-        web_now: dict = {}
 
         def reopen() -> None:
             stop()
+            if control.active() is not None:             # 잠긴 동안에는 포트를 열지 않음. 풀리면 Watcher 가 부름
+                return
             ctx = web.tls_context(*pair) if https else None
             srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx, node.dns_name)
             web_now.update(srv=srv, ctx=ctx, stamp=_stamp(pair[0]))
@@ -266,7 +286,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 srv.shutdown()
                 srv.server_close()
         reopen()
-        republish = rotate = lambda: None  # noqa: E731
+        republish, rotate = reopen, lambda: None
 
     def seal_broken(why: str) -> None:
         quiet = control.active() is not None or core.alarm.on       # 이미 울리는 중이면 core.ring 이 알리지 않음
@@ -274,10 +294,17 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         if quiet:
             alert(f"{why}\n\n서버 PC 에서 `scripts\\admin_audit.bat` 으로 자세히 보세요. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.4.")
 
+    def shut() -> None:
+        """잠기자마자: 도는 작업을 멈추고 문을 닫음. 잠갔다는 답이 화면에 닿을 틈만 둠."""
+        core.alfred.stop()
+        time.sleep(1.0)
+        stop()
+
     keeper = Keeper(audit, Anchors(owner, repo), on_break=seal_broken)
     watcher = Watcher(control=control, gatekeeper=gk, audit=audit, integrity=Integrity(state),
                       lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert,
-                      anchor=keeper.kick)
+                      anchor=keeper.kick, close=shut, down=down.set,
+                      stop_web=lambda: (stop_web_task() if split else True) and gone(lambda: port_busy(node.ipv4, port)))
     sweeper = Sweeper(state, core.alarm, Recovery(state, now=time.time), control, audit, ring=core.ring, tell=alert, times=2)
     watcher.every(CHECK_SEC, sweeper.run)
     holder["watcher"] = watcher
@@ -299,14 +326,17 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                     url = link.server_url(node.ipv4, port, https=https, dns_name=node.dns_name)
                     log.warning("관리 서버 주소가 바뀌었습니다: %s", url)
                     reopen()
-            if https and not split and _stamp(pair[0]) != web_now["stamp"]:      # admin_link.bat 이 받아 놓은 것도.
+            if https and "srv" in web_now and _stamp(pair[0]) != web_now["stamp"]:      # admin_link.bat 이 받아 놓은 것도.
                 web_now["ctx"].load_cert_chain(*pair)    # 새 연결부터 새 인증서(나뉜 웹은 파일을 보고 스스로 바꿈)
                 web_now["stamp"] = _stamp(pair[0])
-            if bool(ac.get("publish_link", True)):       # 매번 설명란을 읽어 보고, 없거나 다르면 다시 올림
+            if bool(ac.get("publish_link", True)) and control.active() is None:       # 매번 설명란을 읽어 보고, 없거나 다르면 다시 올림
                 changed, msg = link.publish(url, owner, repo, ip=node.ipv4)
                 ok = changed or msg == link.SAME
                 link.Status(state).write(ok=ok, msg=msg, url=url, repo=f"{owner}/{repo}", tls=got.why)
-            time.sleep(link.CHECK_SEC)
+            if rest(down, link.CHECK_SEC):
+                log.error("잠겨서 관리 서버 프로세스를 끝냅니다. 새 프로세스가 문을 닫은 채 해제를 기다립니다")
+                start_again()
+                return 0
             # 예전에는 업데이트를 받아도 다시 로그온할 때까지 옛 본체가 돌아, 새 화면의 버튼과 어긋났음.
             # Alfred 로그인·업로드 같은 작업이 도는 중이면 끝난 뒤에
             if not core.alfred.busy and updated.ready(time.time()):

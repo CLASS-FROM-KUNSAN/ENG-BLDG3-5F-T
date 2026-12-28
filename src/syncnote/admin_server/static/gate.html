@@ -19,6 +19,18 @@
 
   <section class="note" id="down" data-tone="bad" role="alert" hidden><span><b id="down-title"></b><br><span id="down-msg"></span></span><button class="btn" type="button" id="down-retry">다시 확인</button></section>
 
+  <section class="stack" id="quick" hidden>
+    <button class="btn btn-primary btn-block" type="button" id="q-pk" hidden>패스키로 바로 접속</button>
+    <form class="stack" id="f-quick" hidden novalidate>
+      <div class="field"><label for="qcode">인증 앱 6자리 코드로 바로 접속</label><input class="key" id="qcode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" spellcheck="false" required></div>
+      <p class="err" role="alert" hidden></p>
+      <button class="btn btn-block" type="submit">코드로 접속</button>
+    </form>
+    <p class="err" role="alert" id="q-err" hidden></p>
+    <p class="sub">또는 아래 단계를 차례로 확인하세요.</p>
+  </section>
+  <p class="note" id="extra-off" data-tone="bad" role="alert" hidden><span></span></p>
+
   <ol class="steps" id="gates" aria-label="접속 확인 단계">
     <li class="step" id="g-device" data-state="next">
       <div class="step-head"><span class="badge" aria-hidden="true">1</span><h2><span class="step-name">이 기기</span></h2><span class="step-sum" role="status">확인 중…</span></div>
@@ -43,8 +55,52 @@
         <button class="btn btn-primary btn-block" type="submit">접속</button>
       </form>
     </li>
+    <li class="step" id="g-owner" data-state="todo" hidden>
+      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name">소유자 메일</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-owner" hidden novalidate>
+        <p class="sub" id="extra-why"></p>
+        <div class="field"><label for="xo">저장소 소유자의 비공개 메일 주소</label><input id="xo" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
+        <p class="sub">GitHub에서 공개하지 않은 주소입니다. 프로필이나 커밋에 보이는 주소가 아닙니다.</p>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">확인</button>
+      </form>
+    </li>
+    <li class="step" id="g-server" data-state="todo" hidden>
+      <div class="step-head"><span class="badge" aria-hidden="true">5</span><h2><span class="step-name">서버 PC 정보</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-server" hidden novalidate>
+        <div class="field"><label for="xn">기기 이름</label><input id="xn"  autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
+        <div class="field"><label for="xs">운영체제</label><input id="xs" placeholder="예: Windows 11" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
+        <div class="field"><label for="xv">버전이나 빌드 번호</label><input id="xv" placeholder="예: 24H2 또는 26100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>
+        <p class="sub">그 PC에서 Windows 키 + R을 누르고 winver를 실행하면 나옵니다.</p>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">확인</button>
+      </form>
+    </li>
+    <li class="step" id="g-mail" data-state="todo" hidden>
+      <div class="step-head"><span class="badge" aria-hidden="true">6</span><h2><span class="step-name">메일 토큰</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-mail" hidden novalidate>
+        <p class="sub">등록해 둔 메일로 한 번 쓰는 토큰을 보냅니다.</p>
+        <button class="btn btn-block" type="button" id="xm-send">메일로 토큰 받기</button>
+        <p class="sub" id="xm-sent" role="status" hidden></p>
+        <div class="field"><label for="xm-token">받은 토큰 24자</label><input class="key" id="xm-token" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" placeholder="전체를 복사해 붙여 넣기" required></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">확인</button>
+      </form>
+    </li>
+    <li class="step" id="g-report" data-state="todo" hidden>
+      <div class="step-head"><span class="badge" aria-hidden="true">7</span><h2><span class="step-name">GitHub 토큰</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-report" hidden novalidate>
+        <p class="sub">저장소 관리자만 볼 수 있는 비공개 보안 권고에 토큰을 올립니다.</p>
+        <button class="btn btn-block" type="button" id="xr-send">GitHub에 토큰 올리기</button>
+        <a class="btn btn-block" id="xr-link" target="_blank" rel="noopener noreferrer" hidden>GitHub에서 토큰 보기</a>
+        <p class="sub" id="xr-sent" role="status" hidden></p>
+        <div class="field"><label for="xr-token">받은 토큰 24자</label><input class="key" id="xr-token" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" placeholder="전체를 복사해 붙여 넣기" required></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">확인</button>
+      </form>
+    </li>
     <li class="step" id="g-totp" data-state="todo" hidden>
-      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name">인증 앱</span></h2><span class="step-sum"></span></div>
+      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name" id="last-name">인증 앱</span></h2><span class="step-sum"></span></div>
       <form class="step-body" id="f-totp" hidden novalidate>
         <p class="sub" id="totp-why"></p>
         <div class="field"><label for="tcode">인증 앱 6자리 코드</label><input class="key" id="tcode" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" spellcheck="false" required></div>
@@ -54,6 +110,11 @@
       <div class="step-body" id="totp-none" hidden>
         <p>비정상 접속이 의심되어 인증 앱 코드가 필요한데, 아직 등록되지 않았습니다. 서버 PC에서 <code>scripts\setup.bat</code> 또는 <code>scripts\doctor.bat</code>을 실행해 등록하세요.</p>
         <button class="btn btn-block" type="button" id="totp-retry">다시 확인</button>
+      </div>
+      <div class="step-body" id="pk-gate" hidden>
+        <p class="sub" id="pk-why"></p>
+        <p class="err" role="alert" id="pk-err" hidden></p>
+        <button class="btn btn-primary btn-block" type="button" id="pk-go">패스키로 확인</button>
       </div>
     </li>
   </ol>
@@ -72,6 +133,10 @@
     <div id="blocked-box" hidden><div class="section-head"><h2>차단한 기기</h2></div><ul class="list" id="blocked"></ul></div>
     <div class="section-head"><h2>통제권</h2><button type="button" class="btn btn-danger" id="lock">긴급 잠금</button></div>
     <p class="sub" id="totp-state"></p>
+    <div class="section-head"><h2>패스키</h2><button type="button" class="btn" id="pk-add" hidden>패스키 등록</button></div>
+    <p class="sub" id="pk-state"></p>
+    <div class="section-head"><h2>로그인 추가 확인</h2></div>
+    <p class="sub" id="login-state"></p>
     <div class="section-head"><h2>최근 활동</h2><button type="button" class="btn btn-quiet" id="more" aria-expanded="false" hidden></button></div>
     <p class="sub" id="seal"></p>
     <ul class="list" id="events"></ul>
@@ -79,6 +144,7 @@
   </section>
 </main>
 <script src="/static/net.js" defer></script>
+<script src="/static/passkey.js" defer></script>
 <script src="/static/gate.js" defer></script>
 <script src="/static/home.js" defer></script>
 </body>

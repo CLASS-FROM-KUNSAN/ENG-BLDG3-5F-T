@@ -2,7 +2,8 @@
 
 - 무결성: 설치된 웹 파일(Program Files\\sync-note-web\\web.py)의 해시를 처음 본 값과 비교. 바뀌었으면 잠금.
   레포의 web.py 와 다른 것(업데이트 뒤 재설치 전)은 변조가 아니라 '오래됨' 으로 보고 경고만.
-- 잠금 때: 통로 열쇠 폐기, 웹 작업 정지 시도, GitHub 비공개 권고로 경보(비밀 없음).
+- 잠금 때: 통로 열쇠 폐기 → 포트 닫기 → 웹 프로세스 끝내기 → GitHub 비공개 권고로 경보(비밀 없음) → **본체도 끝냄**.
+  본체는 작업 스케줄러가 새로 띄우고, 잠금 파일이 있으므로 문을 닫은 채 해제만 기다림(메모리에 남은 것을 버림).
 - 깃발: revoke_sessions · rotate · unlock.request(네 가지 확인의 증명과 무결성을 통과해야 풂, reinstall 이
   남아 있으면 안 풂).
 """
@@ -22,6 +23,7 @@ from .control import Control
 
 log = get_logger("admin_server.guard")
 WEB_TASK = r"\Sync Note\AdminWeb"
+STOP_TASK = WEB_TASK + "Stop"           # SYSTEM 으로 도는, 웹 작업을 끄는 일 하나만 하는 작업(admin_web_task.ps1 이 만듦)
 INTEGRITY_SEC = 15 * 60
 TICK_SEC = 5.0
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -79,13 +81,25 @@ class Integrity:
 
 
 def stop_web_task(run=subprocess.run) -> bool:
-    """웹 작업을 멈춰 봄(작업 권한이 없으면 실패할 수 있음 — 그래도 통로 열쇠는 이미 바뀜)."""
-    try:
-        cp = run(["schtasks", "/End", "/TN", WEB_TASK], capture_output=True, text=True, encoding="utf-8",
-                 errors="replace", timeout=30, creationflags=_NO_WINDOW)
-        return cp.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    """웹 프로세스를 끝냄. 웹은 다른 계정(LOCAL SERVICE)이라 본체가 직접 못 끝내고, 끄는 작업을 시킴. 그 작업이 없는
+    예전 설치면 직접 해 봄(권한이 없어 실패할 수 있음 — 그래도 통로 열쇠는 이미 바뀜)."""
+    for argv in (["schtasks", "/Run", "/TN", STOP_TASK], ["schtasks", "/End", "/TN", WEB_TASK]):
+        try:
+            if run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                   creationflags=_NO_WINDOW).returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def gone(busy: Callable[[], bool], *, tries: int = 20, sleep: Callable[[float], None] = time.sleep) -> bool:
+    """포트가 정말 닫혔는지(명령의 성공 여부가 아니라 결과를 봄)."""
+    for _ in range(tries):
+        if not busy():
+            return True
+        sleep(0.5)
+    return False
 
 
 class Watcher:
@@ -95,21 +109,30 @@ class Watcher:
                  lockdown: Callable[[str, str], None],
                  rotate: Callable[[], None] = lambda: None, republish: Callable[[], None] = lambda: None,
                  alert: Callable[[str], None] = lambda _t: None, anchor: Callable[[], None] = lambda: None, stop_web: Callable[[], bool] = stop_web_task,
-                 now: Callable[[], float] = time.time,
+                 now: Callable[[], float] = time.time, close: Callable[[], None] = lambda: None,
+                 down: Callable[[], None] = lambda: None,
                  secret: Callable[[], str] = alarm.stored_secret) -> None:
         self.c, self.gk, self.audit, self.integrity = control, gatekeeper, audit, integrity
         self.lockdown, self.rotate, self.republish, self.alert, self.stop_web = lockdown, rotate, republish, alert, stop_web
-        self.now, self.secret, self.anchor = now, secret, anchor
+        self.now, self.secret, self.anchor, self.close, self.down = now, secret, anchor, close, down
         self._seen_lock = control.active() is not None
         self._checked = 0.0
         self._jobs: list[list] = []                      # [간격, 마지막, 할 일]
 
     def on_lockdown(self, reason: str, detail: str) -> None:
         """잠기면 할 일(core.lockdown · 원격 잠금 모두)."""
-        self.anchor()
-        self.rotate()
-        stopped = self.stop_web()
-        self.alert(f"관리 서버를 잠갔습니다.\n\n- 사유: `{reason}`\n- 웹 작업 정지: {'됨' if stopped else '못 함'}\n"
+        try:
+            for step in (self.anchor, self.rotate, self.close):
+                try:
+                    step()
+                except Exception:  # noqa: BLE001 — 하나가 안 돼도 나머지 문은 닫음
+                    log.exception("관리 서버를 내리는 중 실패")
+            self._tell(reason, detail, self.stop_web())
+        finally:
+            self.down()                                  # 알리지 못해도 본체는 끝냄
+
+    def _tell(self, reason: str, detail: str, stopped: bool) -> None:
+        self.alert(f"관리 서버를 잠갔습니다.\n\n- 사유: `{reason}`\n- 관리 서버 포트: {'닫힘' if stopped else '아직 열려 있음. 서버 PC 의 네트워크를 끊으세요'}\n"
                    f"- 요청 요약: `{detail[:300]}`\n\n서버 PC 에서 scripts\\admin_unlock.bat 으로만 풀 수 있습니다. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.3 을 보세요.")
 
     def every(self, sec: float, job: Callable[[], object]) -> None:

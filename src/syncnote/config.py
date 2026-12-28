@@ -565,6 +565,7 @@ DEFAULTS: dict[str, Any] = {
         "https": True,                   # tailscale cert 로 https://<기기>.<tailnet>.ts.net:<포트>. 못 받으면 http
         "allowed_devices": [],           # 비우면 같은 tailnet 의 모든 기기. 적으면 그 기기 이름만
         "session_idle_minutes": 30,
+        "quick_login": "passkey",        # 학번·PC 계정 건너뛰기: off | passkey | both(인증 앱 코드도)
         "repo": "",                      # "owner/repo". 승인 코드·소유자 확인·접속 링크. 비우면 github.owner/repo
         "publish_link": True,            # 접속 링크를 위 저장소 설명란에 올림
         # 웹의 설정 편집에서 고를 수 있는 전사 모델. 비우면 웹에서는 모델을 못 바꿈
@@ -836,6 +837,7 @@ def _matches_everything(pattern: str) -> bool:
 
 
 def _validate_stream(cfg: Config, errors: list[str]) -> None:
+    _choice(cfg, "admin_server.quick_login", {"off", "passkey", "both"}, errors)
     _choice(cfg, "stream.server", {"builtin", "icecast"}, errors)
     _choice(cfg, "stream.auth", {"login", "token"}, errors)
     login = cfg.get("stream.auth") == "login" and cfg.get("stream.server") == "builtin"

@@ -23,7 +23,8 @@ from .gate import Gatekeeper
 
 WHAT = ("fails", "alarm", "unblock")
 APP_ONLY = frozenset(("alarm", "unblock"))
-GATES = {"student": "학번", "pc": "PC 계정", "approve": "승인 코드", "totp": "인증 앱 코드"}
+GATES = {"student": "학번", "pc": "PC 계정", "approve": "승인 코드", "totp": "인증 앱 코드", "strong": "메일 토큰·PC 인증서", "passkey": "패스키",
+         "quick": "바로 접속", "owner": "소유자 메일", "server": "서버 PC 정보", "mail": "메일 토큰", "report": "GitHub 토큰"}
 CONSOLE = ("@console", "console")          # 이 창에서 틀린 횟수(본체 쪽). 되돌리지 않음
 
 

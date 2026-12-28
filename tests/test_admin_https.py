@@ -193,7 +193,7 @@ def test_the_running_server_moves_to_https_and_back(tmp_path, monkeypatch):
     real = cert.ensure
     monkeypatch.setattr(cert, "ensure", lambda n, p: real(n, p, ask=say[0], now=lambda: clock[0]))
 
-    def nap(_sec):
+    def nap(_down, _sec):
         step[0] += 1
         assert step[0] < 6
         if step[0] == 1:                                        # 처음: 인증서가 없어 http
@@ -214,7 +214,10 @@ def test_the_running_server_moves_to_https_and_back(tmp_path, monkeypatch):
             assert links[-1].startswith("http://") and not server.speaks_https("127.0.0.1", port)
             node.dns_name = "renamed.tail0.ts.net"
 
-    monkeypatch.setattr(server, "time", NS(sleep=nap, time=lambda: clock[0]))
+        return False
+
+    monkeypatch.setattr(server, "rest", nap)
+    monkeypatch.setattr(server, "time", NS(sleep=lambda _s: None, time=lambda: clock[0]))
 
     class Cfg(dict):
         data_dir = tmp_path

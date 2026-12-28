@@ -93,7 +93,7 @@ def test_files_are_kept_by_content_and_pages_are_not(admin, monkeypatch):
     c = http.client.HTTPConnection(*admin.server_address, timeout=5)
     r, page = ask(c, "/")
     urls = re.findall(r'"(/static/[^"]+)"', page.decode())
-    assert r.headers["Cache-Control"] == "no-store" and len(urls) == 6
+    assert r.headers["Cache-Control"] == "no-store" and len(urls) == 7          # 게이트 화면의 css 2 · js 5(passkey.js 포함)
     for u in urls:
         r, _ = ask(c, u)
         assert r.status == 200 and r.headers["Cache-Control"] == web.KEEP, u

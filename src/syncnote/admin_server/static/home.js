@@ -10,19 +10,22 @@ function trouble(r,old){const n=q("#home-fail");n.hidden=!r;if(r)n.firstElementC
 function state(id,text,tone){const e=q(id);e.textContent=text;if(tone)e.dataset.tone=tone;else delete e.dataset.tone}
 function row(main,sub,time,bad){const li=el("li"),g=el("div",bad?"bad":"",main);g.append(el("small","",sub));li.append(g,el("time","",time));return li}
 /* 확인 창. code=true 면 이 작업 하나에만 쓰는 인증 앱 코드를 받음. send 가 끝나면 닫음 */
-function confirmBox(title,text,label,code,send){
-  const d=el("dialog"),f=el("div","dialog-body"),h=el("h2","",title),box=el("div","field"),l=el("label","","인증 앱 6자리 코드"),i=el("input","key"),
+function confirmBox(title,text,label,code,send,say="인증 앱 6자리 코드",set={}){
+  const d=el("dialog"),f=el("div","dialog-body"),h=el("h2","",title),box=el("div","field"),l=el("label","",say),i=el("input","key"),
     e=el("p","err"),acts=el("div","dialog-acts"),no=el("button","btn","취소"),go=el("button",code?"btn btn-primary":"btn btn-danger",label);
-  h.id="cf-h";d.setAttribute("aria-labelledby","cf-h");i.id="cf-code";l.htmlFor=i.id;i.inputMode="numeric";i.autocomplete="one-time-code";i.maxLength=7;i.spellcheck=false;
+  h.id="cf-h";d.setAttribute("aria-labelledby","cf-h");i.id="cf-code";l.htmlFor=i.id;i.inputMode="numeric";i.autocomplete="one-time-code";i.maxLength=7;i.spellcheck=false;Object.assign(i,set);
   e.setAttribute("role","alert");e.hidden=true;no.type=go.type="button";box.append(l,i);acts.append(e,no,go);f.append(h,el("p","sub",text));if(code)f.append(box);f.append(acts);d.append(f);document.body.append(d);
-  const run=async()=>{if(go.disabled)return;const v=i.value.trim();if(code&&!v){e.textContent="6자리 코드를 입력하세요.";e.hidden=false;i.focus();return}
+  const run=async()=>{if(go.disabled)return;const v=i.value.trim();if(code&&!v){e.textContent=`${say}를 입력하세요.`;e.hidden=false;i.focus();return}
     go.disabled=true;const r=await send(v);go.disabled=false;i.value="";
     if(r.ok){d.close();return}
     e.textContent=r.error==="totp"?r.message:net.say(r);e.hidden=false;if(code)i.focus()};
   go.addEventListener("click",run);no.addEventListener("click",()=>d.close());i.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();run()}});
   d.addEventListener("close",()=>{d.remove();load()});d.showModal();
 }
-const control=(title,text,label,body)=>confirmBox(title,text,label,true,code=>net.api("/api/control",{...body,code}));
+/* 통제권: 패스키를 등록했으면 그것으로만, 아니면 인증 앱 코드로 */
+const control=(title,text,label,body)=>last&&last.passkey.required?confirmBox(title,text+" 패스키로 확인합니다.",label,false,async()=>{
+    const p=await passkey.ask("/api/passkey/start",{for:"control",...body});return p.ok?net.api("/api/control",{...body,passkey:p.proof}):p})
+  :confirmBox(title,text,label,true,code=>net.api("/api/control",{...body,code}));
 function act(li,label,name,fn){const b=el("button","btn btn-quiet",label);b.type="button";b.setAttribute("aria-label",name);b.addEventListener("click",fn);li.append(b);return li}
 function drawControl(c){
   const alarm=c.on;
@@ -31,6 +34,17 @@ function drawControl(c){
   q("#blocked-box").hidden=!c.blocked.length;
   q("#blocked").replaceChildren(...c.blocked.map(b=>act(row(b.name||b.ip,b.ip,""),"해제",`${b.name||b.ip} 차단 해제`,()=>control("기기 차단 해제",`${b.name||b.ip}에서 다시 접속할 수 있게 합니다.`,"해제",{action:"unblock",ip:b.ip,device:b.name}))));
 }
+function drawLogin(l){
+  const e=q("#login-state");e.className=l.why?"err":"sub";
+  e.textContent=(l.why?`추가 확인이 고장 나 처음 보는 기기는 패스키로만 들어올 수 있습니다. ${l.why}`:l.extra?"처음 보는 기기, 비정상 접속, 경보 때 소유자 메일, 서버 PC 정보, 메일 토큰, GitHub 토큰을 더 묻습니다.":
+    "꺼져 있습니다. 처음 보는 기기도 학번과 PC 계정만으로 들어올 수 있습니다. 서버 PC에서 scripts\\admin_login.bat을 실행하면 켜집니다.")
+    +({passkey:" 패스키로 바로 접속할 수 있습니다.",both:" 패스키나 인증 앱 코드로 바로 접속할 수 있습니다."}[l.quick]||"");
+}
+function drawKeys(k){
+  const n=k.keys.length;q("#pk-add").hidden=!k.https;
+  q("#pk-state").textContent=(n?`${k.keys.map(x=>`${x.name}(${stamp(x.at)})`).join(", ")}에서 등록했습니다. 경보 해제, 기기 차단, 서버 PC 전용 설정은 패스키로만 됩니다.`:"등록하면 Face ID나 지문으로 승인하고, 경보 해제와 기기 차단은 패스키로만 할 수 있게 됩니다.")
+    +(k.https?"":" 지금은 https로 열리지 않아 패스키를 쓸 수 없습니다.");
+}
 function drawSeal(s){
   const e=q("#seal"),bad=s.state==="broken";e.className=bad?"err":"sub";
   e.textContent=bad?`기록이 바뀌었거나 빠졌습니다: ${s.why}. 서버 PC에서 scripts\\admin_audit.bat을 실행하세요.`:
@@ -38,7 +52,7 @@ function drawSeal(s){
     `봉인된 기록 ${s.count}개, ${stamp(s.checked)}에 점검. ${s.anchored?`GitHub에는 ${stamp(s.anchored)}까지 남겼습니다.`:"GitHub에는 아직 남기지 못했습니다."}`;
 }
 function draw(o){
-  last=o;const a=o.alfred;drawControl(o.alarm);drawSeal(o.seal);const off=a.detect_off?" · 감지 녹화 차단 중":"";
+  last=o;const a=o.alfred;drawControl(o.alarm);drawKeys(o.passkey);drawLogin(o.login);if(o.passkey.required&&o.alarm.totp)q("#totp-state").textContent="경보 해제와 기기 차단은 패스키로만 됩니다. 인증 앱 코드는 보통 승인에 씁니다.";drawSeal(o.seal);const off=a.detect_off?" · 감지 녹화 차단 중":"";
   if(a.running)state("#st-alfred",`${a.running} 실행 중${off}`,"warn");
   else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요"+off,"bad");
   else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요${off}`,"bad");
@@ -62,9 +76,11 @@ async function load(poll){if(q("#home").hidden)return;const my=++turn,r=await ne
   if(r.ok){readAt=Date.now()/1000;draw(r.data);trouble(null);return}
   trouble(r,!!last);if(!last){state("#st-alfred","상태를 읽지 못했습니다","bad");state("#st-timetable","상태를 읽지 못했습니다","bad");state("#st-settings","상태를 읽지 못했습니다","bad")}}
 q("#alarm-clear").addEventListener("click",()=>control("경보 해제","평소처럼 다른 승인 방법도 다시 쓸 수 있게 합니다.","경보 해제",{action:"clear"}));
-q("#lock").addEventListener("click",()=>confirmBox("긴급 잠금","모든 접속을 끊고 실행 중인 작업을 멈춥니다. 웹에서는 풀 수 없습니다. 서버 PC에서 scripts\\admin_unlock.bat을 실행해 학번, 비밀번호, GitHub 토큰, 인증 앱을 모두 맞춰야 풀립니다.","잠그기",false,async()=>{const r=await net.api("/api/control/lock",{});
+q("#lock").addEventListener("click",()=>confirmBox("긴급 잠금","모든 접속을 끊고, 실행 중인 작업을 멈추고, 관리 서버를 내립니다. 녹화는 계속됩니다. 웹에서는 풀 수 없습니다. 서버 PC에서 scripts\\admin_unlock.bat을 실행해 학번, 비밀번호, GitHub 토큰, 인증 앱을 모두 맞춰야 풀립니다.","잠그기",false,async()=>{const r=await net.api("/api/control/lock",{});
   if(!r.ok)return {...r,title:(r.error==="slow"?"잠겼는지 알 수 없습니다. ":"잠그지 못했습니다. ")+r.title,message:r.message+" 급하면 서버 PC의 전원이나 네트워크를 끊으세요."};
   location.reload();return new Promise(()=>{})}));
+q("#pk-add").addEventListener("click",()=>confirmBox("패스키 등록","서버 PC에서 scripts\\admin_passkey.bat을 실행하면 나오는 번호를 넣으세요. 이어서 이 기기가 얼굴, 지문, PIN 가운데 하나로 확인합니다.","등록",true,
+  code=>passkey.create(code),"등록 번호",{inputMode:"text",autocomplete:"off",autocapitalize:"characters",maxLength:12}));
 q("#more").addEventListener("click",()=>{all=!all;draw(last)});
 q("#revoke").addEventListener("click",async()=>{const b=q("#revoke");b.disabled=true;const r=await net.api("/api/sessions/revoke",{});b.disabled=false;if(r.ok)load();else trouble({...r,title:"다른 접속을 끊지 못했습니다. "+r.title})});
 q("#home-fail button").addEventListener("click",()=>load());
