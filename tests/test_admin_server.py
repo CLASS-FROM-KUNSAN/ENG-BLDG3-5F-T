@@ -1079,12 +1079,3 @@ def test_settings_are_saved_only_after_approval(web):
     assert r.status == 403 and r.json["error"] == "pc_only"            # 승인으로도 못 바꿈
     assert c.req("GET", "/api/overview").json["settings"]["new"] > 0
     assert c.req("POST", "/api/settings/seen", {}).status == 200 and web.x["cfg"].read_bytes() == before
-
-
-def test_a_block_set_in_config_toml_shows_on_the_web(tmp_path):
-    from syncnote.recorder import detect
-    cfg = tmp_path / "config.toml"
-    cfg.write_text("[recording.triggers]\nwatch_blocked = true\n", encoding="utf-8")
-    r = apps.AlfredRunner(lambda: apps.AlfredContext(tmp_path / "s.json", "o/r", True, config=str(cfg)))
-    s = r.state()
-    assert s["detect_off"] is True and s["detect_cfg"] is True and not detect.is_off(tmp_path)

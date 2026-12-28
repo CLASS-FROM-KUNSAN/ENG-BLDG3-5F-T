@@ -190,7 +190,6 @@ DEFAULTS: dict[str, Any] = {
             # 업데이트하는 순간 자동 녹화가 멈춥니다. 그래서 새 이름으로 바꿨습니다.
             "schedule": True,
             "watch": True,
-            "watch_blocked": False,      # 감지 녹화 차단(관리 화면 스위치와 OR). recorder/detect.py
             # 예시 파일(config.example.toml)과 같은 값이어야 합니다.
             # 다르면 사용자가 이 줄을 지웠을 때 감시가 조용히 아무것도
             # 하지 않게 됩니다. tests/test_config.py 가 둘을 대조합니다.
@@ -567,7 +566,6 @@ DEFAULTS: dict[str, Any] = {
         "session_idle_minutes": 30,
         "repo": "",                      # "owner/repo". 승인 코드·소유자 확인·접속 링크. 비우면 github.owner/repo
         "publish_link": True,            # 접속 링크를 위 저장소 설명란에 올림
-        "web_models": ["tiny", "base", "small", "medium", "large-v3"],   # 웹 설정 편집에서 고를 수 있는 전사 모델
     },
     # Alfred 카메라 독립 채널(강의 녹화와 분리). python -m syncnote.alfred
     "alfred": {

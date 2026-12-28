@@ -132,8 +132,7 @@ class AlfredRunner:
                     "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
-                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": detect.blocked(ctx.session.parent, ctx.config),
-                    "detect_cfg": detect.config_blocked(ctx.config),
+                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": detect.is_off(ctx.session.parent),
                     "detect_since": detect.since(ctx.session.parent), "watch_on": ctx.watch_on, "seq": self._seq,
                     "log": [t for n, t in self._lines if n > since]}
 
