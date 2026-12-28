@@ -73,8 +73,18 @@ http 로 열렸으면 `scripts\admin_link.bat` 이나 `doctor.bat` 의 `관리 �
 | `/` 홈 | Alfred·시간표 상태, 접속 중인 기기, 최근 활동, **다른 접속 끊기** | |
 | `/alfred` | 1~4 단계 실행·중지, 가린 로그 | 라이브뷰·설정 편집기(서버 PC 창), **신원 기대값 변경** |
 | `/timetable` | 수업·휴일 추가·수정·삭제, 겹침 경고, 다음 녹화 | 시간표 밖의 설정 |
+| `/settings` | config.toml 값 편집, config.example.toml 에 새로 생긴 설정 추가, 예시 값이 바뀐 설정 알림 | 접속 조건·보내는 곳·실행 파일·개인 값(`settings.PC_ONLY`). 서버 PC 의 `scripts\timetable_edit.bat` 에서 |
 
 로그인(1단계)은 **서버 PC 화면에** 브라우저(자동·Chrome·Edge 가운데 고름)를 엽니다. 그 PC 앞에 있을 때만 쓸 수 있습니다.
+
+### 설정 편집
+
+- `scripts\timetable_edit.bat` 의 설정 창과 같은 함수(`settings_schema`)로 읽고 씀. 항목·설명은 예시 파일에서 옴.
+- 기존 값은 사람이 고친 것만 바뀜. 주석과 줄 순서, 시간표는 그대로. 이전 파일은 `config.toml.bak`.
+- **모두 추가**는 예시 값이 코드 기본값과 같은 새 설정만 넣음(이미 그 값으로 돌고 있으므로 동작이 안 바뀜). 다른 것은 하나씩 정함.
+- 예시 값이 바뀐 것은 데이터 폴더의 `settings_seen.json`(마지막으로 확인한 예시 값)과 견주어 알림. 처음 연 때가 기준이라 그 전에 바뀐 것은 모름.
+- 저장은 승인이 필요하고 활동 기록에 이름이 남음. 글자 값은 적지 않음. 저장하면 설정 검사에 새 문제가 생기는 값은 거절.
+- 웹에서 못 바꾸는 것: 웹이 뚫렸을 때 eClass 비밀번호를 다른 주소로 보내거나 승인 코드·녹화를 다른 저장소로 보내게 하지 못하도록. 승인으로도 안 됨.
 
 ## 침투 가정 · 제로 트러스트
 
@@ -318,6 +328,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\admin_web_task.ps1 -
 모두 게이트 통과가 필요합니다(아니면 401 `gate`). 승인이 필요하면 403 `approve`.
 `POST /api/gate/totp {code}`(경보 중) · `POST /api/approve/totp {code}` · `POST /api/control/lock` · `POST /api/control {action: clear|block|unblock, ip, device, code}`
 · `GET /api/overview` · `GET /api/alfred?since=N` · `POST /api/alfred/run {action,opts}` · `POST /api/alfred/stop`
+· `GET·POST /api/settings`(`base`·`changes`·`fill`, 바뀌었으면 409 `settings_conflict`) · `POST /api/settings/seen`
 · `GET·POST /api/timetable`(저장은 읽을 때 받은 `base` 를 같이 보냄, 그사이 바뀌었으면 409 `conflict`)
 · `POST /api/courses {name,course_id,professor,room,days,start,end,list: ""|all|name|course_id}`(eClass 과목 목록과 판정, 읽기만. `eclass/catalog.py` 를 그대로 부름)
 · `POST /api/approve/request`(코드를 올림) · `POST /api/approve {code}` · `POST /api/approve/token {token}`(코드를 못 올렸을 때만) · `POST /api/sessions/revoke`. 자동 새로고침은 `&poll` 을 붙입니다.

@@ -14,6 +14,7 @@ from syncnote.admin_server import apps, checks, gate, link, owner_token, report
 from syncnote.admin_server.audit import Audit
 from syncnote.admin_server.gate import Gatekeeper
 from syncnote.admin_server.server import make_server
+from syncnote.admin_server.settings import SettingsStore
 from syncnote.stream import tailnet
 
 
@@ -578,7 +579,7 @@ def web(tmp_path):
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
                     student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
-                    alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
+                    alfred=runner, timetable=(tt := apps.TimetableStore(lambda: cfg)), settings=SettingsStore(tt, state=lambda: tmp_path / "state"),
                     approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit,
                     token_check=lambda t, o, r: owner_token.verify(t, o, r, http=api, server_token=lambda: SERVER_TOKEN),
                     token_revoke=lambda t: [f() for f in slow] and None or revoked.append(t) or owner_token.REVOKED)
@@ -1064,3 +1065,17 @@ def test_the_detect_switch_works_while_another_job_runs(tmp_path):
     assert detect.is_off(tmp_path) and r.state()["running"]
     r.run("detect_on", {})
     assert not detect.is_off(tmp_path) and seen == [("감지 녹화 차단", "완료"), ("감지 녹화 차단 풀기", "완료")]
+
+
+def test_settings_are_saved_only_after_approval(web):
+    c = enter(web)
+    d = c.req("GET", "/api/settings").json
+    body = {"base": d["base"], "changes": {"recording.video.fps": 11}, "fill": False}
+    before = web.x["cfg"].read_bytes()
+    r = c.req("POST", "/api/settings", body)
+    assert r.status == 403 and r.json["error"] == "approve" and "recording.video.fps=11" in r.json["summary"]
+    assert web.x["cfg"].read_bytes() == before
+    r = c.req("POST", "/api/settings", {**body, "changes": {"admin_server.repo": "x/y"}})
+    assert r.status == 403 and r.json["error"] == "pc_only"            # 승인으로도 못 바꿈
+    assert c.req("GET", "/api/overview").json["settings"]["new"] > 0
+    assert c.req("POST", "/api/settings/seen", {}).status == 200 and web.x["cfg"].read_bytes() == before

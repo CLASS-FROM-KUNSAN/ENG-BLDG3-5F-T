@@ -40,6 +40,9 @@ class World:
             def read(self, count=4):
                 return {"upcoming": [], "courses": []}
 
+            def counts(self):
+                return {"new": 0, "changed": 0}
+
         class Codes(report.ReportCode):
             def send(self, key, **kw):
                 w.sent = True
@@ -51,7 +54,7 @@ class World:
             def check(self, key, code):
                 return code == "12345678"
 
-        self.core = core.Core(label="srv", gatekeeper=self.gk, alarm=self.alarm, control=control.Control(tmp_path), alfred=Alfred(), timetable=Times(),
+        self.core = core.Core(label="srv", gatekeeper=self.gk, alarm=self.alarm, control=control.Control(tmp_path), alfred=Alfred(), timetable=Times(), settings=Times(),
                               device_check=lambda ip, f: checks.DeviceResult(True, ip, name=NAMES.get(ip, "x")),
                               student_check=lambda i, p: p == "ok", pc_check=lambda u, p: (p == "ok", u),
                               approval=Codes("o", "r"))

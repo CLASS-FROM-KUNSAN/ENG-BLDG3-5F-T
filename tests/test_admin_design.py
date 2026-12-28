@@ -152,7 +152,7 @@ def test_the_relay_uses_these_very_files():
 
 def test_the_home_button_says_where_it_goes():
     """글자 없이 그림만 있는 버튼이라 화면 낭독기와 마우스 설명에는 이름이 있어야 함."""
-    for n in ("alfred.html", "timetable.html"):
+    for n in APPS.values():
         assert '<a class="back" href="/" aria-label="홈으로" title="홈으로"><svg' in HTML[n], n
 
 
