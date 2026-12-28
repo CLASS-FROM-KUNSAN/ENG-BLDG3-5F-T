@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from syncnote.admin_server import alarm as AL
+pytest.importorskip("cryptography", reason="cryptography 미설치(CI 는 최소 패키지만 설치)")
+
+from syncnote.admin_server import alarm as AL  # noqa: E402
 from syncnote.admin_server import (
     apps,
     audit,
