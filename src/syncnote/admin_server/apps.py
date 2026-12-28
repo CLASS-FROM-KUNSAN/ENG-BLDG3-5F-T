@@ -205,7 +205,7 @@ class AlfredRunner:
                 cameras.apply(ctx.toml, ctx.session, str(opts["account"]), str(opts["camera"]))
         except (cameras.Failed, OSError, ValueError) as exc:
             self._audit(TITLES["pick"], device=device, ip=ip, ok=False, detail="저장 실패", ref=ref)
-            raise AppError("save_pick", str(exc) if isinstance(exc, cameras.Failed) else "") from exc
+            raise AppError("save_pick", str(exc) if isinstance(exc, cameras.Failed) else getattr(exc, "why", "")) from exc
         self._say(f"── [{time.strftime('%H:%M:%S')}] {TITLES['pick']}: {name}. config.toml 과 세션에 적었습니다.")
         self._verified_sig = None
         self._done -= {n for n in ag.STEPS if n >= 2}
@@ -222,7 +222,7 @@ class AlfredRunner:
                     detect.set_block(ctx.toml, SWITCH[action])
             except (OSError, ValueError) as exc:
                 self._audit(TITLES[action], device=device, ip=ip, ok=False, detail="저장 실패", ref=ref)
-                raise AppError("save_switch") from exc
+                raise AppError("save_switch", getattr(exc, "why", "")) from exc
             self._say(f"── [{time.strftime('%H:%M:%S')}] {TITLES[action]}")
             self._audit(TITLES[action], device=device, ip=ip, detail="완료", ref=ref)
             return
@@ -408,7 +408,7 @@ class TimetableStore:
             try:
                 M.save(self._path(), tt)
             except (OSError, ValueError) as exc:
-                raise AppError("save") from exc
+                raise AppError("save", getattr(exc, "why", "")) from exc
         return self.read()
 
 

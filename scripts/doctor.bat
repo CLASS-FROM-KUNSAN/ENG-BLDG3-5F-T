@@ -19,6 +19,8 @@ if /i not "%~1"=="--json" (
     echo.
     call "%~dp0_say.bat" doctor_tasks
     "%PY%" -m syncnote tasks ensure
+    REM config.toml under Program Files: let the admin page save it (UAC only if denied).
+    "%PY%" -m syncnote.config_write
     REM VB-CABLE (Alfred channel): check and, if missing, install (self-elevates
     REM via UAC). Idempotent - does nothing once 'CABLE Output' exists. Not with
     REM --json: the timetable editor parses doctor output.
