@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import re
 import secrets as _rand
@@ -43,14 +44,13 @@ class Issuer:
     st: strong.Strong
     folder: Callable[[], Path] = lambda: Path.home() / "Downloads"
     ask: Callable[[str], str] = input
-    hidden: Callable[[str], str] | None = None
+    hidden: Callable[[str], str] = getpass.getpass
     say: Callable[[str], None] = print
     save: Callable[[str], None] = save_password
     tty: Callable[[], bool] = person_here
 
     def run(self, *, remove: bool = False) -> int:
-        import getpass
-        say, self.hidden = self.say, self.hidden or getpass.getpass
+        say = self.say
         if not self.tty():
             say("사람이 서버 PC 의 창에서 직접 실행해야 합니다: scripts\\admin_cert.bat")
             return 1

@@ -364,6 +364,20 @@ def test_addresses_in_the_commit_history_are_public(monkeypatch):
     assert "프로필" in login_setup.exposed("pub@example.com", "o", pub) and login_setup.exposed(OWNER, "o", pub) == ""
 
 
+def test_the_command_works_with_nothing_filled_in(tmp_path, monkeypatch):
+    """cli 가 만드는 모양 그대로(묻는 함수를 넣어 주지 않음). 메일을 아직 등록하지 않은 PC."""
+    import getpass
+    s = Setup(tmp_path, ["APP", OWNER, "me@gmail.com", "", "MAIL", "POST"])
+    s.w.st.path.unlink()
+    given = s.s.issuer
+    asked = []
+    real = issue.Issuer(given.alarm, given.control, given.tries, given.audit, given.st)
+    assert real.hidden is getpass.getpass
+    real.ask, real.say, real.save, real.tty, real.hidden = given.ask, given.say, given.save, given.tty, lambda q: asked.append(q) or "pw"
+    s.s.issuer = real
+    assert s.s.run() == 0 and asked == ["앱 비밀번호(보이지 않음): "]
+
+
 def test_the_script_keeps_the_rules():
     t = (ROOT / "scripts" / "admin_login.bat").read_bytes().decode("ascii")
     assert '"%PY%" -m syncnote admin-login %*\r\n' in t and "exit /b %SN_LOGIN_RC%" in t
