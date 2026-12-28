@@ -1,7 +1,7 @@
 /* GET /api/settings · POST /api/settings {base,changes,fill} · POST /api/settings/seen
    읽기·검사·쓰기는 서버(admin_server/settings.py). 서버 PC 의 설정 창과 같은 함수. 여기서는 고친 값만 모음 */
 "use strict";
-let C=null,F=new Map(),edits=new Map(),bad=new Map(),fill=false,open=new Set(),only=null,wait=0;
+let C=null,F=new Map(),edits=new Map(),bad=new Map(),fill=false,open=new Set(),freed=new Set(),only=null,wait=0;
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const all=()=>[...F.values()];
 const news=()=>all().filter(f=>f.new),changed=()=>all().filter(f=>f.changed),differs=()=>all().filter(f=>f.differs&&!f.changed);
@@ -16,17 +16,17 @@ const tag=(text,tone)=>{const t=el("span","tag",text);t.dataset.tone=tone;return
 function parse(f,text){
   if(f.kind==="int"||f.kind==="float"){const t=text.trim(),n=Number(t);return t===""||!Number.isFinite(n)||f.kind==="int"&&!Number.isInteger(n)?undefined:n}
   if(f.kind!=="list")return text;
-  const rows=text.split("\n").map(x=>x.trim()).filter(Boolean),like=f.value&&f.value.length?f.value:f.example;
+  const rows=text.split("\n").map(x=>x.trim()).filter(Boolean),like=(f.value&&f.value.length?f.value:f.example)||[];
   if(!like.length||typeof like[0]!=="number")return rows;
   const n=rows.map(Number);return n.every(Number.isFinite)?n:undefined;
 }
 function put(f,v){
   if(v===undefined){bad.set(f.key,1);edits.delete(f.key)}
-  else{bad.delete(f.key);if(!f.new&&eq(v,f.value))edits.delete(f.key);else edits.set(f.key,v)}
+  else{bad.delete(f.key);if(!f.new&&eq(v,f.value)||f.hidden&&!v.length)edits.delete(f.key);else edits.set(f.key,v)}
   count();
 }
 function editor(f,id,desc){
-  const v=nowOf(f);let i;
+  const like=f.kind==="list"?[]:"",v=nowOf(f)??like;let i;
   if(f.kind==="bool"){i=el("input");i.type="checkbox";i.setAttribute("role","switch");i.checked=v;i.addEventListener("change",()=>{put(f,i.checked);desc()});const w=el("label","check switch"),s=el("span","",v?"켬":"끔");i.addEventListener("change",()=>s.textContent=i.checked?"켬":"끔");w.append(i,s);i.id=id;return w}
   if(f.choices.length){i=el("select");for(const c of [...new Set([...f.choices,v])]){const o=el("option","",c===""?"(비움)":String(c));o.value=JSON.stringify(c);i.append(o)}i.value=JSON.stringify(v);i.addEventListener("change",()=>{put(f,JSON.parse(i.value));desc()});i.id=id;const w=el("div","choose");w.append(i);return w}
   else{
@@ -40,21 +40,24 @@ function editor(f,id,desc){
   i.id=id;return i;
 }
 function row(f){
-  const box=el("div","set"),head=el("div","set-head"),id="f-"+f.key,name=el(f.lock?"b":"label","",f.title);
-  if(!f.lock)name.htmlFor=id;
+  const box=el("div","set"),head=el("div","set-head"),id="f-"+f.key,shut=!!f.lock&&!freed.has(f.key),name=el(shut?"b":"label","",f.title);
+  if(!shut)name.htmlFor=id;
   head.append(name);
-  if(f.new)head.append(tag("새 설정","info"));if(f.changed)head.append(tag("예시 값 바뀜","warn"));if(f.lock)head.append(tag("서버 PC에서만","warn"));
+  if(f.new)head.append(tag("새 설정","info"));if(f.changed)head.append(tag("예시 값 바뀜","warn"));if(f.lock)head.append(tag(f.strong&&C.strong.ready?"추가 인증 필요":"서버 PC에서만","warn"));
   box.append(head,el("code","",f.key));
   const d=el("p","sub"),back=el("button","btn","예시 값으로");back.type="button";
   const desc=()=>{const v=nowOf(f),p=[];
     if(bad.has(f.key))p.push(f.kind==="int"?"정수로 적으세요.":"숫자로 적으세요.");
     else if(f.kind==="bool"&&(v?f.on:f.off))p.push((v?f.on:f.off)+".");
+    if(f.lock&&!shut)p.push(f.lock+(f.hidden?" 지금 값은 보여 주지 않습니다. 비워 두면 그대로입니다.":""));
     if(f.kind==="list")p.push("한 줄에 하나씩 적습니다.");
-    if(f.new)p.push(f.fill?"지금도 이 값으로 동작하고 있습니다.":f.lock?"":"추가하면 동작이 달라집니다. 확인하고 정하세요.");
+    if(f.new)p.push(f.fill?"지금도 이 값으로 동작하고 있습니다.":shut?"":"추가하면 동작이 달라집니다. 확인하고 정하세요.");
     else if(f.changed)p.push(`예시가 ${show(f.was)}에서 ${show(f.example)}(으)로 바뀌었습니다. 내 값은 그대로입니다.`);
     else if(f.differs&&!f.hidden)p.push(`예시 값: ${show(f.example)}`);
-    d.textContent=p.filter(Boolean).join(" ");d.hidden=!d.textContent;back.hidden=!!f.lock||f.new||!f.changed&&!f.differs||eq(v,f.example)&&!bad.has(f.key)};
-  if(f.lock){box.append(el("p","sub pre",(f.hidden?"값은 서버 PC에서만 보입니다.":f.value===null?"":`지금 값: ${show(f.value)}`)+` ${f.lock}`))}
+    d.textContent=p.filter(Boolean).join(" ");d.hidden=!d.textContent;back.hidden=!!f.lock&&(shut||f.hidden)||f.new||!f.changed&&!f.differs||eq(v,f.example)&&!bad.has(f.key)};
+  if(shut){box.append(el("p","sub pre",(f.hidden?"값은 서버 PC에서만 보입니다.":f.value===null?"":`지금 값: ${show(f.value)}.`)+` ${f.lock}`));
+    if(f.strong&&C.strong.ready){const b=el("button","btn","고치기");b.type="button";b.addEventListener("click",()=>{freed.add(f.key);const r=row(f);box.replaceWith(r);const i=r.querySelector("input,textarea,select");if(i)i.focus()});box.append(b)}
+    else if(f.strong)box.append(el("p","sub",C.strong.why))}
   else{const e=editor(f,id,()=>desc());box.append(e);d.id=id+"-d";(e.matches("label,div")?e.firstElementChild:e).setAttribute("aria-describedby",d.id)}
   back.addEventListener("click",()=>{put(f,f.example);box.replaceWith(row(f))});
   desc();box.append(d,back);
@@ -110,7 +113,7 @@ function count(){
   if(dirty())status("저장 안 됨","warn");else status(u?"업데이트 있음":"최신 상태",u?"info":"ok");
 }
 function take(d){
-  C=d;F=new Map(d.cats.flatMap(c=>c.sections).flatMap(s=>s.fields).map(f=>[f.key,f]));edits.clear();bad.clear();fill=false;only=null;
+  C=d;F=new Map(d.cats.flatMap(c=>c.sections).flatMap(s=>s.fields).map(f=>[f.key,f]));edits.clear();bad.clear();freed.clear();fill=false;only=null;
   if(d.server)$("#server").textContent=[d.server,d.file].join(" · ");if("approved" in d)showApproval(d.approved);
   const b=[];if(d.note)b.push(d.note);
   if(d.broken.length)b.push(`${d.file}에서 읽지 못한 줄이 ${d.broken.length}곳 있습니다. 저장하면 그 줄은 주석으로 남깁니다. ${d.broken.slice(0,3).join(" / ")}`);
@@ -127,13 +130,13 @@ async function seen(){
 $("#problems").lastElementChild.addEventListener("click",()=>{only=new Set(C.problems.flatMap(p=>p.keys));draw();$("#list").scrollIntoView()});
 document.querySelectorAll("[name=view]").forEach(x=>x.addEventListener("change",()=>{only=null;$("#q").value="";if(C)draw()}));
 $("#q").addEventListener("input",()=>{clearTimeout(wait);wait=setTimeout(()=>{only=null;if(C)draw()},150)});
-$("#undo").addEventListener("click",()=>{edits.clear();bad.clear();fill=false;draw()});
+$("#undo").addEventListener("click",()=>{edits.clear();bad.clear();freed.clear();fill=false;draw()});
 $("#dosave").addEventListener("click",async()=>{
-  const b=$("#dosave"),n=edits.size,k=fills().length;b.disabled=true;b.textContent="저장 중…";msg("");
+  const b=$("#dosave"),srv=[...edits.keys()].some(k=>k.startsWith("admin_server.")),n=edits.size,k=fills().length;b.disabled=true;b.textContent="저장 중…";msg("");
   const r=await guarded("/api/settings",{base:C.base,changes:Object.fromEntries(edits),fill},[n?`설정 ${n}개를 바꿉니다: ${[...edits.keys()].slice(0,5).join(", ")}${n>5?` 외 ${n-5}개`:""}.`:"",k?`새 설정 ${k}개를 지금 동작 그대로 추가합니다.`:""].filter(Boolean).join(" "));
   b.textContent="저장";count();
   if(!r)return;
-  if(r.ok){$("[value=news]").checked=true;take(r.data);msg(`저장했습니다. 이전 파일은 서버 PC에 ${C.file}.bak 으로 남았습니다. 돌고 있는 녹화와 중계에는 다음에 시작할 때 적용됩니다.`,null,"ok")}
+  if(r.ok){$("[value=news]").checked=true;take(r.data);msg(`저장했습니다. 이전 파일은 서버 PC에 ${C.file}.bak 으로 남았습니다. 돌고 있는 녹화와 중계에는 다음에 시작할 때 적용됩니다.${srv?" 관리 서버 설정은 관리 서버를 다시 켜야 적용됩니다.":""}`,null,"ok")}
   else if(r.error==="settings_conflict")msg(`${failText(r)} 불러오면 여기서 고친 내용은 사라집니다.`,["최신 설정 불러오기",load]);
   else msg(failText(r));
   scrollTo({top:0});

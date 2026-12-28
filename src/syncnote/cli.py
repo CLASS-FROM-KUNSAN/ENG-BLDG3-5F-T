@@ -1972,6 +1972,24 @@ def cmd_admin_totp_reset(args) -> int:
         return 1
 
 
+def cmd_admin_cert(args) -> int:
+    """서버 PC 전용 설정을 웹에서 바꿀 때 쓸 메일과 이 PC 의 인증서(서버 PC 에서만)."""
+    import time
+
+    from .admin_server import alarm, audit, control, issue, local, strong
+
+    _cfg, layout = _load(args)
+    a = alarm.Alarm(alarm.path_of(layout.state))
+    try:
+        return issue.Issuer(a, control.Control(layout.state),
+                            local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
+                            audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+                            strong.Strong(strong.path_of(layout.state), totp_secret=a.secret)).run(remove=args.remove)
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다. 등록하지 않았습니다.")
+        return 1
+
+
 def cmd_admin_unlock(args) -> int:
     """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함.
     잠겨 있지 않으면 관리 서버와 중계의 접속 · 틀린 횟수 · 경보 · 활동 기록 · 허용 기기 관리."""
@@ -3412,6 +3430,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("admin-totp-reset", help="인증 앱을 잃어버렸을 때: 보안 질문으로 등록 지우기(scripts\\admin_totp_reset.bat)")
     p.set_defaults(func=cmd_admin_totp_reset, lenient_config=True)
+
+    p = sub.add_parser("admin-cert", help="서버 PC 전용 설정을 웹에서 바꿀 때 쓸 메일과 PC 인증서 등록(scripts\\admin_cert.bat)")
+    p.add_argument("--remove", action="store_true", help="등록한 메일과 인증서 지우기")
+    p.set_defaults(func=cmd_admin_cert, lenient_config=True)
 
     p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 관리 서버와 중계 관리(scripts\\admin_unlock.bat)")
     p.add_argument("--new-app", action="store_true", help="잠겼는데 폰도 잃어버렸을 때: 나머지 세 가지와 보안 질문을 확인한 뒤 새로 등록")

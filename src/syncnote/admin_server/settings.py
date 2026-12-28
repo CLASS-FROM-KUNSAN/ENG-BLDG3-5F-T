@@ -3,7 +3,8 @@
 - 항목·설명·예시 값은 config.example.toml, 지금 값은 config.toml 에서 읽음. 목록을 코드에 적어 두지 않음.
 - 기존 값은 사람이 고친 것만 바뀜. 예시와 달라도 알리기만 함.
 - '새 설정 모두 추가' 는 넣어도 동작이 그대로인 것(예시 값 = 코드 기본값)만 넣음.
-- 문지기 노릇을 하는 설정은 웹에서 못 바꿈(PC_ONLY). 웹이 뚫려도 접속 조건·보내는 곳·실행할 파일을 못 바꾸게.
+- 문지기 노릇을 하는 설정(PC_ONLY)은 강한 승인(strong.py: 메일 코드 + 이 PC 의 인증서 + 인증 앱)으로만 바꿈.
+  보통 승인으로는 안 됨. 웹이 뚫려도 접속 조건·보내는 곳·실행할 파일을 못 바꾸게.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ EXAMPLE = "config.example.toml"
 SEEN = "settings_seen.json"                       # 마지막으로 확인한 예시 값. 예시가 바뀐 것을 가려내는 기준
 MAX_CHANGES, MAX_STR, MAX_ITEMS = 200, 4000, 200
 
-# 서버 PC 에서만 바꾸는 설정: (이름 규칙, 이유). 새 설정도 이름이 맞으면 저절로 잠김
+# 서버 PC 에서, 또는 웹에서 강한 승인으로만 바꾸는 설정: (이름 규칙, 이유). 새 설정도 이름이 맞으면 저절로 잠김
 PC_ONLY: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), why) for p, why in (
     (r"admin_server\.", "이 관리 서버의 접속 조건입니다."),
     (r"(remote_ops|update)\.", "이 PC에서 실행할 코드를 정합니다."),
@@ -60,7 +61,7 @@ def choices(dotted: str, values: dict[str, Any]) -> list | None:
 
 
 def pc_only(dotted: str) -> str:
-    """웹에서 못 바꾸는 이유. 바꿀 수 있으면 빈 글자."""
+    """보통 승인으로는 못 바꾸는 이유. 바꿀 수 있으면 빈 글자."""
     return next((why for p, why in PC_ONLY if p.match(dotted)), "")
 
 
@@ -160,8 +161,9 @@ class SettingsStore:
         def one(f: S.Field) -> dict:
             d, has = f.dotted, f.dotted in snap.values
             value = snap.values.get(d, f.value)
-            lock = pc_only(d)
-            if not lock and (f.kind == "other" or _kind(value) == "other"):
+            lock, table = pc_only(d), f.kind == "other" or _kind(value) == "other"
+            strong = bool(lock) and not table                       # 강한 승인으로는 바꿀 수 있음
+            if table and not lock:
                 lock = "표로 적은 값이라 웹에서 고칠 수 없습니다."
             can = choices(d, snap.values)
             if not lock and can == []:
@@ -172,7 +174,7 @@ class SettingsStore:
                     "value": None if hide or _kind(value) == "other" else value, "example": None if hide else f.value,
                     "on": tg.on if tg else "", "off": tg.off if tg else "", "choices": can or [],
                     "new": not has, "fill": d in fill, "differs": has and value != f.value,
-                    "was": seen[d] if d in changed and not hide else None, "changed": d in changed, "lock": lock, "hidden": hide}
+                    "was": seen[d] if d in changed and not hide else None, "changed": d in changed, "lock": lock, "strong": strong, "hidden": hide}
         return {"base": snap.base, "file": Path(self._path()).name, "example": EXAMPLE,
                 "note": " ".join(x for x in (f"지금은 저장할 수 없습니다. {bad.why}" if bad else "", snap.note) if x),
                 "broken": [b.describe() for b in snap.broken], "example_broken": snap.example_broken,
@@ -228,7 +230,7 @@ class SettingsStore:
             f = snap.fields.get(d)
             if f is None:
                 raise AppError("bad_value", "없는 설정입니다. 화면을 새로 고친 뒤 다시 하세요.")
-            if pc_only(d) or _kind(snap.values.get(d, f.value)) == "other":
+            if f.kind == "other" or _kind(snap.values.get(d, f.value)) == "other":
                 raise AppError("pc_only", f"{d} 는 서버 PC의 scripts\\timetable_edit.bat 에서 바꾸세요.")
             v = self._value(f, snap.values.get(d), v)
             can = choices(d, snap.values)
@@ -236,7 +238,7 @@ class SettingsStore:
                 more = " 다른 모델은 config.toml 의 [admin_server] web_models 에 더하세요." if _MODEL.fullmatch(d) else ""
                 raise AppError("settings_invalid", f"{d} 는 {', '.join(map(str, can)) or '웹에서 고를 수 있는 값이 없습니다'}"
                                + (" 가운데서 고르세요." if can else ".") + more)
-            if d not in snap.values or v != snap.values[d]:
+            if d not in snap.values or v != snap.values[d] or HIDDEN.match(d):      # 가린 값은 '같다' 고 알려 주지 않음
                 out[d] = v
             else:
                 out.pop(d, None)
@@ -252,6 +254,24 @@ class SettingsStore:
             raise AppError("settings_invalid", " / ".join(fresh[:3]))
         return snap, out, [d for d in out if d not in snap.values], text
 
+    @staticmethod
+    def locked(data: dict) -> list[str]:
+        """강한 승인이 필요한 설정의 이름."""
+        want = data.get("changes")
+        return [d for d in want if pc_only(str(d))] if isinstance(want, dict) else []
+
+    def detail(self, data: dict) -> list[str]:
+        """확인 메일에 적을 '무엇이 무엇으로'. 가린 값은 적지 않음."""
+        snap, out, new, _text = self.plan(data)
+
+        def show(d: str, v: Any) -> str:
+            t = S.render(v)
+            return "(값은 적지 않음)" if HIDDEN.match(d) else t if len(t) <= 300 else t[:300] + "…"
+        named = [d for d in out if d in data["changes"]]
+        rows = [f"{d}: {show(d, snap.values[d]) if d in snap.values else '(없음)'} → {show(d, out[d])}" for d in named]
+        more = len(new) - sum(d in new for d in named)
+        return rows + ([f"새 설정 {more}개를 기본값으로 추가"] if more else [])
+
     def describe(self, data: dict) -> str:
         """승인 화면과 활동 기록에 남길 요약. 글자 값은 개인정보일 수 있어 이름만."""
         _snap, out, new, _text = self.plan(data)
@@ -261,8 +281,11 @@ class SettingsStore:
         return "설정 저장: " + ", ".join(
             [*shown[:20], *([f"그 밖에 {len(shown) - 20}개"] if len(shown) > 20 else []), *([f"새 설정 {more}개를 기본값으로 추가"] if more else [])])
 
-    def write(self, data: dict) -> dict:
+    def write(self, data: dict, *, strong: bool = False) -> dict:
         from ..timetable import model as M
+        locked = self.locked(data)
+        if locked and not strong:
+            raise AppError("pc_only", f"{locked[0]} 는 추가 인증이 있어야 바꿀 수 있습니다.")
         with self._lock:
             snap, _out, _new, text = self.plan(data)
             try:

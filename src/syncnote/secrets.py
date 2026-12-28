@@ -44,6 +44,8 @@ SLOTS: dict[str, Slot] = {
                        managed="scripts\\doctor.bat(등록) · scripts\\admin_totp_reset.bat(지우기)"),
     "admin_recovery": Slot("admin_recovery_pepper", "SYNCNOTE_ADMIN_RECOVERY", "관리 서버 보안 질문 잠금값",
                            managed="scripts\\doctor.bat(정하기) · scripts\\admin_totp_reset.bat(지우기)"),
+    "admin_mail": Slot("admin_mail_password", "SYNCNOTE_ADMIN_MAIL", "관리 서버 확인 메일의 앱 비밀번호",
+                       managed="scripts\\admin_cert.bat(등록) · scripts\\admin_cert.bat --remove(지우기)"),
 }
 
 

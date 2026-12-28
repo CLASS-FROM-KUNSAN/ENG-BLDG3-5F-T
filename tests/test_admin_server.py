@@ -1077,7 +1077,7 @@ def test_settings_are_saved_only_after_approval(web):
     assert r.status == 403 and r.json["error"] == "approve" and "recording.video.fps=11" in r.json["summary"]
     assert web.x["cfg"].read_bytes() == before
     r = c.req("POST", "/api/settings", {**body, "changes": {"admin_server.repo": "x/y"}})
-    assert r.status == 403 and r.json["error"] == "pc_only"            # 승인으로도 못 바꿈
+    assert r.status == 403 and r.json["error"] == "pc_only"            # 추가 인증을 등록하지 않았으면 못 바꿈
     assert c.req("GET", "/api/overview").json["settings"]["new"] > 0
     assert c.req("POST", "/api/settings/seen", {}).status == 200 and web.x["cfg"].read_bytes() == before
 

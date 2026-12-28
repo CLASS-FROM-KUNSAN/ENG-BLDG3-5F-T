@@ -33,6 +33,7 @@ from .control import Control
 from .gate import Gatekeeper
 from .report import ReportCode, ReportError
 from .settings import SettingsStore
+from .strong import MailError, Strong
 from .web import MAX_BODY as MAX_BODY_TIMETABLE
 
 log = get_logger("admin_server")
@@ -41,7 +42,7 @@ STATIC = Path(__file__).with_name("static")
 _CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
 _HTML, _TEXT, _JSON = "text/html; charset=utf-8", "text/plain; charset=utf-8", "application/json; charset=utf-8"
 STATIC_FILES = {"tokens.css": _CSS, "ui.css": _CSS, "theme.js": _JS, "net.js": _JS, "gate.js": _JS, "common.js": _JS, "home.js": _JS,
-                "alfred.js": _JS, "timetable.js": _JS, "settings.js": _JS}
+                "alfred.js": _JS, "timetable.js": _JS, "settings.js": _JS, "strong.js": _JS}
 APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html", "/settings": "settings.html"}
 MAX_BODY = 4096
 
@@ -64,6 +65,7 @@ RULES: dict[tuple[str, str], int] = {
     ("GET", "/api/overview"): DONE, ("GET", "/api/alfred"): DONE, ("GET", "/api/timetable"): DONE,
     ("POST", "/api/approve/request"): DONE, ("POST", "/api/approve/token"): DONE, ("POST", "/api/approve"): DONE,
     ("POST", "/api/approve/totp"): DONE,
+    ("POST", "/api/strong/mail"): DONE, ("POST", "/api/strong"): DONE,     # 강한 승인(서버 PC 전용 설정)
     ("POST", "/api/control/lock"): DONE,          # 잠그기는 쉽게, 풀기는 어렵게
     ("POST", "/api/control"): CONTROL,
     ("POST", "/api/alfred/stop"): DONE, ("POST", "/api/sessions/revoke"): DONE,   # 막는 동작이라 승인 없이 바로
@@ -87,6 +89,7 @@ SCHEMA: dict[str, frozenset[str]] = {
     "/api/timetable": frozenset({"courses", "holidays", "base"}), "/api/courses": frozenset({"name", "course_id", "professor", "room", "days", "start", "end", "list"}),
     "/api/settings": frozenset({"base", "changes", "fill"}), "/api/settings/seen": frozenset(),
     "/api/gate/totp": frozenset({"code"}), "/api/approve/totp": frozenset({"code"}),
+    "/api/strong/mail": frozenset(), "/api/strong": frozenset({"mail", "sig", "code"}),
     "/api/control/lock": frozenset(), "/api/control": frozenset({"action", "ip", "device", "code"}),
 }
 # 평소에도 생길 수 있는 어긋남(폰이 요청 중에 끊김, 연결표를 못 읽음). 잠그지 않고 그 요청만 거절하고, 잦으면 경보
@@ -113,7 +116,7 @@ class Core:
                  student_check: Callable[[str, str], bool] = checks.check_student,
                  pc_check: Callable[[str, str], tuple[bool, str]] = checks.check_pc,
                  alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
-                 settings: SettingsStore | None = None,
+                 settings: SettingsStore | None = None, strong: Strong | None = None,
                  approval: ReportCode | None = None, token_check=owner_token.verify,
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
@@ -130,6 +133,7 @@ class Core:
         self.approval = approval or ReportCode("", "")
         self.control = control or Control(None)
         self.alarm = alarm or AL.Alarm()
+        self.strong = strong or Strong()
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
         self.on_alarm = on_alarm
         self.allowed = allowed if allowed is not None else []      # device_check 와 같은 목록 객체(고치면 바로 적용)
@@ -225,6 +229,8 @@ class Core:
             req.pop("token", None)
             return {"ok": False, "message": "소유자 토큰은 마지막 수단입니다 — 인증 앱이 등록돼 있으면 인증 앱 코드(또는 GitHub 승인 코드)로 승인하세요."}
         s = gk.find(str(req.get("id", "")))
+        if s is not None and s.strong:
+            return {"ok": False, "message": "서버 PC 전용 설정은 토큰으로 승인할 수 없습니다. scripts\\timetable_edit.bat 에서 바꾸세요."}
         if s is None or not s.wants_digest:
             return {"ok": False, "message": "그 세션이 없거나 승인을 기다리지 않습니다."}
         if self.alarm.on:
@@ -455,7 +461,7 @@ class _Call:
             if path == "/api/timetable":
                 return _json(200, {**base, **c.timetable.read()})
             if path == "/api/settings":
-                return _json(200, {**base, **c.settings.read()})
+                return _json(200, {**base, **self._settings(c.settings.read())})
         except apps.AppError as exc:
             return _app_error(exc)
         a = c.alfred.state(1 << 60)
@@ -468,6 +474,9 @@ class _Call:
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
                            "timetable_error": tt_error, "settings": c.settings.counts(), "alarm": c.alarm.public(),
                            "sessions": self.gk.active(s), "events": c.audit.recent(), "seal": c.audit.public()})
+
+    def _settings(self, d: dict) -> dict:
+        return {**d, "strong": self.core.strong.public()}
 
     # -- 동작 -----------------------------------------------------------------
     def post(self, path: str, data: dict, rule: int) -> Reply:
@@ -485,6 +494,8 @@ class _Call:
                 return _json(200, {"locked": True})
             if rule == CONTROL:
                 return self._control(s, data, who)
+            if path.startswith("/api/strong"):
+                return self._strong(path, s, data, who)
             if path.startswith("/api/approve"):
                 return self._approve(path, s, data, who)
             if path == "/api/sessions/revoke":
@@ -492,12 +503,13 @@ class _Call:
                 c.audit.add("다른 접속 끊기", detail=f"{n}개", **who)
                 return _json(200, {"revoked": n})
             if path == "/api/settings/seen":
-                return _json(200, c.settings.seen())
+                return _json(200, self._settings(c.settings.seen()))
             if path == "/api/settings":
                 what = c.settings.describe(data)
-                saved = c.settings.write(data)
-                c.audit.add("설정 저장", detail=what.partition(": ")[2], **who, ref=self.ref)
-                return _json(200, saved)
+                hard = bool(c.settings.locked(data))          # 여기까지 왔으면 강한 승인을 쓴 것(_need_approval · gate.approve)
+                saved = c.settings.write(data, strong=hard)
+                c.audit.add("설정 저장", detail=what.partition(": ")[2] + (" · 추가 인증" if hard else ""), **who, ref=self.ref)
+                return _json(200, self._settings(saved))
             if path == "/api/courses":
                 return _json(200, c.timetable.courses(data))
             if path == "/api/alfred/stop":
@@ -539,8 +551,18 @@ class _Call:
             self.ref = secrets.token_hex(8)
             self.core.audit.add("승인된 작업", device=d.name, ip=self.ip, detail=f"시도 · {summary}", ref=self.ref)
             return None
+        hard = path == "/api/settings" and bool(self.core.settings.locked(data))
+        if hard:
+            if self.core.alarm.on:
+                return _fail("strong_alarm")
+            why = self.core.strong.why_not()
+            if why:
+                return _fail("pc_only", why)
+            s.hard = (digest, tuple(self.core.settings.detail(data)))
+            s.strong = True                             # digest 보다 먼저: 그 사이에 보통 승인이 끼어들지 못하게
         s.wants, s.wants_digest = summary, digest       # 이미 받은 승인(다른 작업 것)은 그대로 — 그 작업에만 쓰임
-        return _fail("approve", summary=summary, check=digest[:8], totp=self.core.alarm.configured(),
+        s.strong = hard
+        return _fail("approve", summary=summary, strong=hard, check=digest[:8], totp=self.core.alarm.configured(),
                      alarm=self.core.alarm.on)
 
     def _control(self, s, data: dict, who: dict) -> Reply:
@@ -566,8 +588,50 @@ class _Call:
         c.audit.add(title, detail=("인증 앱" if action == "clear" else f"{name or ip} · 인증 앱"), **who)
         return _json(200, {"alarm": a.public()})
 
+    def _strong(self, path: str, s, data: dict, who: dict) -> Reply:
+        """서버 PC 전용 설정의 승인: 메일 코드 + 이 PC 의 인증서 서명 + 인증 앱 코드. 셋 다 같은 digest 에 묶임."""
+        c, (digest, lines) = self.core, s.hard
+        if not s.strong or not digest or digest != s.wants_digest:
+            return _fail("nothing")
+        if c.alarm.on:
+            return _fail("strong_alarm")
+        wait = self.gk.locked("*", "strong")
+        if wait:
+            return _limited(wait)
+        if path == "/api/strong/mail":
+            try:
+                got = c.strong.ask(s.sid, digest, list(lines), device=who["device"], ip=self.ip, server=c.label)
+            except MailError as exc:
+                c.audit.add("확인 메일", ok=False, detail="보내지 못함", **who)
+                return _fail("strong_mail", str(exc))
+            c.audit.add("확인 메일", detail=f"보냄 · {s.wants}", **who)
+            return _json(200, got)
+        why = c.strong.check(s.sid, digest, str(data.get("mail", "")).strip().replace(" ", ""), str(data.get("sig", "")))
+        if why == "expired":
+            return _fail("strong_expired")
+        if why:
+            left, lock = self._missed("strong", key="*")
+            what = "인증서" if why == "cert" else "메일 코드"
+            c.audit.add("추가 인증", ok=False, detail=f"{what} {'잠김' if lock else '틀림'}", **who)
+            if lock:
+                c.strong.drop(s.sid)
+                return _limited(lock)
+            return _fail("strong_wrong", ("이 PC가 지금 쓰는 인증서가 아닙니다. 가장 최근에 발급한 파일인지 확인하세요." if why == "cert"
+                                          else "메일 코드가 맞지 않습니다.") + f" {left}번 더 틀리면 잠깁니다.", left=left, what=why)
+        no = self._totp(data.get("code", ""), "추가 인증", who)      # 마지막에: 앞이 틀려 코드를 날리지 않게
+        if no:
+            return no
+        if s.wants_digest != digest or not c.strong.use(s.sid, digest):
+            return _fail("strong_expired")
+        self.gk.passed("*", "strong")
+        self.gk.approve(s, digest, strong=True)
+        c.audit.add("추가 인증", detail=f"메일 코드 · PC 인증서 · 인증 앱 · {s.wants} 승인", **who)
+        return _json(200, {"approved": self.gk.approved(s)})
+
     def _approve(self, path: str, s, data: dict, who: dict) -> Reply:
         gk, approval, audit, split = self.gk, self.core.approval, self.core.audit, self.core.split
+        if s.strong:
+            return _fail("strong_only")
         if path == "/api/approve/totp":
             if not s.wants_digest:
                 return _fail("nothing")

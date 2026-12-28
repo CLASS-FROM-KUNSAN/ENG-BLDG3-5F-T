@@ -98,13 +98,12 @@ def test_a_changed_example_is_reported_but_never_applied(st):
     ("remote_ops.enabled", True), ("remote_ops.allow_destructive", True), ("stream.auth", "none"), ("stream.bind", "0.0.0.0"),
     ("stream.token", "x"), ("stream.tailscale.exe", "x.exe"), ("general.data_dir", "x"), ("alfred.expect_account", "x"),
     ("activity.enabled", True), ("eclass.risky.exam", True), ("backup.home.exclude_names", []), ("incidents.repo", "x/y")])
-def test_gatekeeping_settings_cannot_be_changed_from_the_web(st, key, value):
-    base = st.read()["base"]
+def test_gatekeeping_settings_need_the_strong_approval(st, key, value):
+    data = {"base": st.read()["base"], "changes": {"recording.video.fps": 9, key: value}, "fill": False}
+    assert st.locked(data) == [key]                                        # 보통 설정에 섞어 보내도 가려냄
     with pytest.raises(apps.AppError) as e:
-        st.describe({"base": base, "changes": {key: value}, "fill": False})      # 승인을 묻기도 전에
+        st.write(data)
     assert e.value.error == "pc_only"
-    with pytest.raises(apps.AppError):
-        st.write({"base": base, "changes": {key: value}, "fill": False})
     assert st.cfg.read_text(encoding="utf-8") == MINE
 
 
@@ -195,9 +194,7 @@ def test_the_owner_decides_in_the_config_which_models_the_web_may_pick(st):
     with pytest.raises(apps.AppError) as e:
         st.plan({"base": d["base"], "changes": {"transcribe.batch.model": "large-v3"}, "fill": False})
     assert "web_models" in e.value.message
-    with pytest.raises(apps.AppError) as e:                                # 목록 자체는 웹에서 못 늘림
-        st.plan({"base": d["base"], "changes": {"admin_server.web_models": ["evil/x"]}, "fill": False})
-    assert e.value.error == "pc_only"
+    assert st.locked({"changes": {"admin_server.web_models": ["evil/x"]}})      # 목록 자체는 추가 인증이 있어야 늘림
 
 
 def test_an_empty_model_list_closes_the_model_on_the_web(st):

@@ -18,6 +18,9 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from ..logging_setup import get as get_logger
+
+log = get_logger("admin_server.gate")
 STEPS = ("device", "student", "pc", "done")
 MAX_FAILS = 5
 LOCK_SEC = 300
@@ -54,6 +57,8 @@ class Session:
     token_open: bool = False        # 코드를 못 올려 소유자 토큰 확인이 열렸나
     wants: str = ""                 # 승인 때문에 막힌 마지막 작업의 요약(코드 요청에 적음)
     wants_digest: str = ""          # 그 작업의 digest
+    hard: tuple[str, tuple[str, ...]] = ("", ())    # (digest, 확인 메일에 적을 내용). 한 번에 바꿔 둘이 어긋나지 않게
+    strong: bool = False            # 그 작업이 강한 승인(strong.py)으로만 되나
     online: bool = False            # Tailscale 에서 온라인인 것을 본 접속(중계: 이때부터 시간 대신 온라인 여부로 끝냄)
     off_since: float = 0.0          # 오프라인으로 보이기 시작한 때
 
@@ -177,8 +182,12 @@ class Gatekeeper:
         return s
 
     # -- 승인(위험한 작업 앞의 재확인) ------------------------------------------
-    def approve(self, s: Session, digest: str = "") -> None:
-        """작업 하나(digest)를 승인. 그 작업을 한 번 보내면 끝나고, APPROVE_SEC 이 지나도 끝."""
+    def approve(self, s: Session, digest: str = "", *, strong: bool = False) -> None:
+        """작업 하나(digest)를 승인. 그 작업을 한 번 보내면 끝나고, APPROVE_SEC 이 지나도 끝.
+        강한 승인이 필요한 작업은 어느 길로 오든 strong 없이는 승인되지 않음(승인 방법이 늘어도 여기서 막힘)."""
+        if s.strong and not strong:
+            log.warning("관리 서버: 강한 승인이 필요한 작업을 다른 방법으로 승인하려 함")
+            return
         s.grant, s.approved_until = digest or s.wants_digest, self.now() + APPROVE_SEC
 
     def approved(self, s: Session) -> int:
@@ -196,7 +205,7 @@ class Gatekeeper:
     def pending(self) -> list[Session]:
         """승인을 기다리는 세션(서버 PC 콘솔의 소유자 토큰 확인이 고를 수 있는 것)."""
         with self._lock:
-            return [s for s in self._sessions.values() if s.step == "done" and s.wants_digest and not s.grant]
+            return [s for s in self._sessions.values() if s.step == "done" and s.wants_digest and not s.grant and not s.strong]
 
     def find(self, prefix: str) -> Session | None:
         """세션 ID 앞부분(8자 이상)으로 하나만 맞으면 그 세션."""

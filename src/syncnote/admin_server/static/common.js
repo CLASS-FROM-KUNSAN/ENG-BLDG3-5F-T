@@ -98,6 +98,6 @@ function askApproval(what,by={}){
 /* 위험한 요청: 403 approve 면 승인 창을 띄우고 한 번 더 보냄. 취소하면 null */
 async function guarded(path,body,what){
   let r=await call(path,body);
-  if(r.error==="approve"){if(!await askApproval(what,r.data))return null;r=await call(path,body)}
+  if(r.error==="approve"){if(!await (r.data.strong?askStrong(what,r.data,typeof C==="object"&&C&&C.strong?C.strong.id:""):askApproval(what,r.data)))return null;r=await call(path,body)}
   return r;
 }
