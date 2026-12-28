@@ -50,9 +50,13 @@ ERROR_CSS = ("*{box-sizing:border-box}body{margin:0;min-height:100vh;background:
 CSP = ("default-src 'self'; style-src 'self' 'sha256-"
        + base64.b64encode(hashlib.sha256(ERROR_CSS.encode("utf-8")).digest()).decode("ascii")
        + "'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+AGAIN_FROM, AGAIN_TO = 2.0, 120.0   # IP 로 온 https 를 끊은 뒤, 이 사이(초)에 다시 오면 들여서 안내함
+PLAIN_PORT = 80
 AGAIN_SEC = 15                     # 기다리면 풀릴 수 있는 오류 화면이 스스로 다시 여는 간격
 # 본체에 묻지 않고 웹 쪽이 혼자 내는 오류: 코드 → (상태 번호, 제목, 할 일, 기다리면 풀릴 수 있나). 본체 것은 errors.py
 ERRORS = {
+    "wrong_address": (409, "이름 주소로 옮기는 중입니다", "이 PC의 이름 주소로 옮깁니다. 옮긴 뒤 열리지 않으면 "
+                      "이 기기의 Tailscale 앱에서 Tailscale DNS 사용을 켜세요.", False),
     "core_down": (503, "관리 서버 본체가 꺼져 있습니다", "서버 PC에 로그온돼 있는지 확인하세요. 켜지는 중이면 잠시 뒤 열립니다.", True),
     "bad_request": (400, "요청을 읽을 수 없습니다", "홈에서 다시 들어가세요. 계속 나오면 화면을 새로 고치세요.", False),
     "too_long": (414, "주소가 너무 깁니다", "홈에서 다시 들어가세요.", False),
@@ -120,19 +124,20 @@ def is_api(target: object) -> bool:
     return isinstance(target, str) and target.startswith("/api/")
 
 
-def error_page(status: int, body: dict) -> bytes:
-    """오류 화면 한 장. 스크립트·다른 파일 없이 뜸(본체가 꺼져도 보여야 하므로)."""
+def error_page(status: int, body: dict, go: str = "") -> bytes:
+    """오류 화면 한 장. go 가 있으면 저절로 그 주소로 옮김. 스크립트·다른 파일 없이 뜸(본체가 꺼져도 보여야 하므로)."""
     esc = lambda k: html.escape(str(body.get(k, "")))  # noqa: E731
     wait = bool(body.get("retry"))
+    turn = f"1;url={go}" if go else str(AGAIN_SEC) if wait else ""
     note = f"{AGAIN_SEC}초마다 스스로 다시 확인합니다. " if wait else ""
-    again = "홈으로" if status in (400, 404, 405, 413, 414) else "다시 확인"
+    again = "바로 가기" if go else "홈으로" if status in (400, 404, 405, 413, 414) else "다시 확인"
     return ('<!DOCTYPE html>\n<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
             '<meta name="color-scheme" content="dark light">'
-            + (f'<meta http-equiv="refresh" content="{AGAIN_SEC}">' if wait else "")
+            + (f'<meta http-equiv="refresh" content="{html.escape(turn)}">' if turn else "")
             + f'<title>{esc("title")} · sync-note</title><style>{ERROR_CSS}</style></head><body><main>'
               f'<h1>sync-note 관리 서버</h1><section role="alert"><h2>{esc("title")}</h2><p>{esc("message")}</p>'
-              f'<a href="/">{again}</a><small>{note}오류 {esc("error")} · {status}</small></section></main></body></html>'
+              f'<a href="{html.escape(go or "/")}">{again}</a><small>{note}오류 {esc("error")} · {status}</small></section></main></body></html>'
             ).encode("utf-8")
 
 
@@ -238,10 +243,89 @@ class Talk(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
+def _peer(sock: socket.socket) -> str:
+    try:
+        return sock.getpeername()[0]
+    except OSError:
+        return ""
+
+
+def _point(base: str, sock: socket.socket) -> None:
+    """https 주소에 http 로 온 사람(옛 즐겨찾기)을 https 로. 가는 곳은 이 서버의 이름뿐이고 상대가 적은 Host 는 안 씀."""
+    with sock.makefile("rb") as f:
+        line = f.readline(MAX_TARGET + 64).split()
+        for _ in range(100):                      # 읽지 않고 끊으면 답이 지워질 수 있음
+            if f.readline(8192) in (b"\r\n", b"\n", b""):
+                break
+    if not base or len(line) != 3 or line[0] not in (b"GET", b"HEAD"):
+        return
+    path = normalize_target(line[1].decode("latin-1")) or "/"
+    sock.sendall(f"HTTP/1.1 302 Found\r\nLocation: {base}{path}\r\nCache-Control: no-store\r\n"
+                 "Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
+
+
+class _Side(ThreadingHTTPServer):
+    """80번: 포트나 https 를 빼고 주소만 넣은 사람을 base 로 보내기만 함. 본체에는 아무것도 넘기지 않음."""
+    daemon_threads = True
+    allow_reuse_address = False
+
+    def __init__(self, host: str, port: int, base: str) -> None:
+        self.base, self._on = base, False
+        super().__init__((host, port), None)
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            request.settimeout(Talk.timeout)
+            _point(self.base, request)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
+
+    def serve_forever(self, *a, **k) -> None:
+        self._on = True
+        super().serve_forever(*a, **k)
+
+    def close(self) -> None:
+        if self._on:
+            self.shutdown()
+        self.server_close()
+
+
 class _Server(Lines, ThreadingHTTPServer):
     daemon_threads = True
     tls: ssl.SSLContext | None = None
     base = ""                                         # https 로 열 때의 주소(https://이름:포트)
+    side: _Side | None = None                         # 80번으로 온 사람을 base 로 보내는 것
+
+    def __init__(self, *a) -> None:
+        super().__init__(*a)
+        self._refused: dict[str, float] = {}
+
+    def by_name(self, sock, asked: str | None, _ctx) -> int | None:
+        """TLS 첫 인사의 이름이 인증서와 다르면(IP 로 오면 비어 있음) 경고가 뜨기 전에 끊음.
+        요즘 브라우저는 http 주소도 https 로 먼저 열어 보고, 안 되면 http 로 다시 옴 → 그때 _point 가 이름 주소로 보냄.
+        https://IP 를 직접 적은 사람은 되돌아오지 않으므로, 잠시 뒤 다시 오면 들여서(경고가 뜸) 옮기는 화면을 보여 줌."""
+        if asked and asked.lower() == (urlsplit(self.base).hostname or ""):
+            return None
+        ip, t = sock.getpeername()[0], time.monotonic()
+        first = self._refused.get(ip, 0.0)
+        if AGAIN_FROM <= t - first <= AGAIN_TO:
+            return None
+        if t - first > AGAIN_TO:                       # 브라우저가 곧바로 되풀이하는 것은 새로 세지 않음
+            self._refused = {k: v for k, v in self._refused.items() if t - v <= AGAIN_TO}
+            self._refused[ip] = t
+        return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+
+    def serve_forever(self, *a, **k) -> None:
+        if self.side is not None:
+            threading.Thread(target=self.side.serve_forever, name="admin-http", daemon=True).start()
+        super().serve_forever(*a, **k)
+
+    def server_close(self) -> None:
+        super().server_close()
+        if self.side is not None:                      # 잠글 때 이 문도 함께 닫힘
+            self.side.close()
 
     def process_request_thread(self, request, client_address) -> None:
         if self.tls is not None:                      # 첫 글자를 봐야 하므로 받는 실이 아니라 여기서(느린 상대가 다른 사람을 막지 않게)
@@ -258,17 +342,8 @@ class _Server(Lines, ThreadingHTTPServer):
         super().process_request_thread(request, client_address)
 
     def _point(self, sock: socket.socket) -> None:
-        """https 주소에 http 로 온 사람(옛 즐겨찾기)을 https 로. 가는 곳은 이 서버의 이름뿐이고 상대가 적은 Host 는 안 씀."""
-        with sock.makefile("rb") as f:
-            line = f.readline(MAX_TARGET + 64).split()
-            for _ in range(100):                      # 읽지 않고 끊으면 답이 지워질 수 있음
-                if f.readline(8192) in (b"\r\n", b"\n", b""):
-                    break
-        if not self.base or len(line) != 3 or line[0] not in (b"GET", b"HEAD"):
-            return
-        path = normalize_target(line[1].decode("latin-1")) or "/"
-        sock.sendall(f"HTTP/1.1 302 Found\r\nLocation: {self.base}{path}\r\nCache-Control: no-store\r\n"
-                     "Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
+        _point(self.base, sock)
+        self._refused.pop(_peer(sock), None)
 
     def server_bind(self) -> None:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)     # Windows: 다른 프로그램이 같은 포트를 가로채지 못하게
@@ -279,7 +354,8 @@ class _Server(Lines, ThreadingHTTPServer):
 
 
 def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | None = None,
-              name: str = "") -> ThreadingHTTPServer:
+              name: str = "", plain: int | None = None) -> ThreadingHTTPServer:
+    """plain: 주소만 넣은 사람을 https 로 보내는 포트(보통 80). 다른 프로그램이 쓰고 있으면 그것만 빼고 엶."""
     secure = ssl_ctx is not None
 
     class Handler(Talk):
@@ -310,7 +386,13 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
             if is_api(getattr(self, "path", "")):
                 return self._send(status, json.dumps(body, ensure_ascii=False).encode("utf-8"),
                                   "application/json; charset=utf-8")
-            return self._send(status, error_page(status, body), "text/html; charset=utf-8")
+            go = srv.base if code == "wrong_address" else ""
+            return self._send(status, error_page(status, body, go), "text/html; charset=utf-8")
+
+        def _astray(self) -> bool:
+            """https 인데 인증서의 이름이 아닌 주소(IP)로 옴 = 브라우저의 경고를 넘기고 온 것. 비밀번호를 받지 않고, 패스키도 여기서는 안 됨."""
+            host = self.headers.get("Host", "").lower()
+            return bool(srv.base) and f"https://{host}" not in (srv.base.lower(), srv.base.lower().removesuffix(":443"))
 
         def send_error(self, code, message=None, explain=None):
             """http.server 가 스스로 내는 오류(모르는 메서드, 깨진 요청 줄)도 같은 모양·같은 보안 머리글로."""
@@ -332,6 +414,9 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
         def _pass(self, method: str, body: str = "") -> None:
             if len(self.path) > MAX_TARGET:
                 return self._error("too_long")
+            if self._astray():
+                self.close_connection = True
+                return self._error("wrong_address")
             target = normalize_target(self.path)
             if target is None or (body and not json_depth_ok(body)):
                 return self._error("bad_request")
@@ -375,7 +460,13 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
     srv = _Server((host, port), Handler)
     srv.tls = ssl_ctx
     if ssl_ctx is not None and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", name):
-        srv.base = f"https://{name}:{srv.server_address[1]}"
+        srv.base = f"https://{name.lower()}:{srv.server_address[1]}"
+        ssl_ctx.sni_callback = srv.by_name
+        if plain is not None and plain != port:
+            try:
+                srv.side = _Side(host, plain, srv.base)
+            except OSError:
+                pass
     return srv
 
 
@@ -417,7 +508,7 @@ def main(link: Path, *, wait: float = 5.0) -> None:
                     srv.server_close()
                     srv = None
                 srv = make_http(cfg["host"], cfg["port"], ChannelClient(cfg["core_port"], bytes.fromhex(cfg["key"])), ctx,
-                                str(cfg.get("name", "")))
+                                str(cfg.get("name", "")), PLAIN_PORT)
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
                 seen = raw
             elif ctx is not None and (now := stamps()) != stamp:      # 본체가 인증서를 갱신함. 새 연결부터 새것

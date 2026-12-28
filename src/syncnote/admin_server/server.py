@@ -130,6 +130,8 @@ def speaks_https(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=3) as s, ctx.wrap_socket(s):
             return True
+    except ssl.SSLError as exc:                          # 이름 없이 물으면 끊는데(web.by_name), 그것도 https 로 한 답임
+        return "UNRECOGNIZED_NAME" in (exc.reason or "")
     except OSError:
         return False
 
@@ -282,7 +284,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 return
             board.leave()
             ctx = web.tls_context(*pair) if https else None
-            srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx, node.dns_name)
+            srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx, node.dns_name, web.PLAIN_PORT)
             web_now.update(srv=srv, ctx=ctx, stamp=_stamp(pair[0]))
             threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
 

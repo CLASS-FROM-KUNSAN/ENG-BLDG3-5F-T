@@ -94,7 +94,7 @@ def trust(d):
 
 
 def over(port, d):
-    c = http.client.HTTPSConnection("127.0.0.1", port, timeout=5, context=trust(d))
+    c = http.client.HTTPSConnection(NAME, port, timeout=5, context=trust(d))        # 브라우저처럼 Host 도 이름으로
     c.sock = trust(d).wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5), server_hostname=NAME)
     return c
 
@@ -115,6 +115,89 @@ def test_plain_http_is_sent_to_our_own_https_address(tls):
     c = over(port, d)
     c.request("GET", "/")
     assert c.getresponse().read() == b"in"
+
+
+def test_https_by_ip_is_shown_the_way_and_gives_nothing_away(tls):
+    """인증서에는 이름만 있어, IP 로 왔다면 브라우저의 경고를 넘긴 것. 본체에는 아무것도 넘기지 않음."""
+    port, d, _ = tls
+    want = f"https://{NAME}:{port}"
+
+    def ask(method, path, host, **kw):
+        c = over(port, d)
+        c.request(method, path, headers={"Host": host, "Origin": f"https://{host}", "Content-Type": "application/json"}, **kw)
+        r = c.getresponse()
+        return r.status, r.read().decode("utf-8")
+    for host in (f"100.64.0.9:{port}", "evil.example", f"{NAME}.evil.example:{port}", f"{NAME}:1"):
+        st, page = ask("GET", "/timetable", host)
+        assert st == 409 and f'href="{want}"' in page and f'content="1;url={want}"' in page and "evil" not in page
+        st, body = ask("POST", "/api/gate/student", host, body='{"id":"1","password":"x"}')
+        assert st == 409 and json.loads(body)["error"] == "wrong_address"
+    assert ask("GET", "/", f"{NAME.upper()}:{port}") == (200, "in")
+
+
+def _by_ip(port, d, sni=None):
+    ctx = trust(d)
+    ctx.check_hostname = False
+    return ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5), server_hostname=sni)
+
+
+def test_https_by_ip_is_refused_before_the_warning_then_shown(tls, monkeypatch):
+    """먼저 https 로 열어 보는 브라우저는 끊기면 http 로 되돌아옴. 직접 적은 사람은 다시 열면 안내를 봄."""
+    port, d, _ = tls
+    t = [1000.0]
+    monkeypatch.setattr(web.time, "monotonic", lambda: t[0])
+    for sni in (None, "pc"):
+        for _ in range(3):                                                            # 곧바로 되풀이해도 끊김
+            with pytest.raises(ssl.SSLError, match="UNRECOGNIZED_NAME"):
+                _by_ip(port, d, sni)
+            t[0] += 0.5
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/timetable")
+        assert c.getresponse().headers["Location"] == f"https://{NAME}:{port}/timetable"
+        t[0] += 5
+    with pytest.raises(ssl.SSLError):                                                 # http 로 돌아왔으면 다시 처음부터
+        _by_ip(port, d)
+    t[0] += 5
+    _by_ip(port, d).close()
+    t[0] += web.AGAIN_TO
+    with pytest.raises(ssl.SSLError):
+        _by_ip(port, d)
+    over(port, d).close()                                                             # 이름으로 오면 언제나 됨
+    assert server.speaks_https("127.0.0.1", port)
+
+
+def _free():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_an_address_without_the_port_is_sent_on_and_closes_with_the_server(tls):
+    _port, _d, ctx = tls
+    seen, plain = [], _free()
+    s = web.make_http("127.0.0.1", 0, lambda r: seen.append(r), ctx, NAME, plain)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    for path, want in (("/live?a=1", "/live?a=1"), ("//evil.example/x", "/")):
+        c = http.client.HTTPConnection("127.0.0.1", plain, timeout=5)
+        c.request("GET", path, headers={"Host": "evil.example"})
+        r = c.getresponse()
+        assert r.status == 302 and r.headers["Location"] == f"https://{NAME}:{s.server_address[1]}{want}"
+    c = http.client.HTTPConnection("127.0.0.1", plain, timeout=5)
+    c.request("POST", "/api/gate/student", b"{}")
+    with pytest.raises((http.client.HTTPException, OSError)):
+        c.getresponse()
+    s.shutdown()
+    s.server_close()
+    assert not seen and not server.port_busy("127.0.0.1", plain)                      # 잠글 때 이 문도 닫힘
+
+
+def test_port_80_in_use_does_not_stop_the_server(tls):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        s = web.make_http("127.0.0.1", 0, lambda r: {}, tls[2], NAME, other.getsockname()[1])
+        assert s.side is None
+        s.server_close()
 
 
 def test_someone_who_says_nothing_blocks_nobody(tls):
