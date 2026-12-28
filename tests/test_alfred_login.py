@@ -318,3 +318,15 @@ def test_the_secret_refuses_an_oversized_session_and_warns_without_the_token(tmp
     s.write_text(json.dumps(_idb_state("firebaseLocalStorageDb")), encoding="utf-8")
     V.session_to_secret(state_path=s)
     assert "로그인 토큰" not in capsys.readouterr().out
+
+
+def test_the_manual_upload_hint_mentions_the_expectation_secrets_too(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace as NS
+
+    from syncnote.alfred import __main__ as m
+    s = tmp_path / "alfred_session.json"
+    s.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(m, "_load", lambda a: ({}, NS(state=tmp_path), NS(owner="o", repo="r", expect_account="", expect_device="")))
+    assert m.cmd_session_secret(m.build_parser().parse_args(["session-secret"])) == 0
+    out = capsys.readouterr().out
+    assert "ALFRED_EXPECT_ACCOUNT --repo o/r" in out and "ALFRED_EXPECT_DEVICE --repo o/r" in out

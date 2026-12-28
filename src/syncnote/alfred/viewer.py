@@ -216,6 +216,7 @@ SESSION_DOMAINS = ("alfred.camera",)
 SESSION_IDB = ("firebaseLocalStorageDb", "firebase-installations-database", "firebase-app-check-database")
 AUTH_IDB = "firebaseLocalStorageDb"
 SECRET_MAX = 48 * 1024              # GitHub 시크릿 한 개의 최대 크기(바이트)
+LIST_WAIT_SEC = 20                  # 라이브뷰에서 카메라 목록을 기다리는 시간(고른 카메라가 계정에 있는지 보려고)
 
 
 def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
@@ -277,7 +278,14 @@ def open_live_view(*, url: str = DEFAULT_URL, state_path: Path, keep_sec: float,
         closer = Closer(page, home=url)              # 할인 광고·튜토리얼 등 카메라를 가리는 팝업(몇 개든)
         t0 = time.monotonic()
         clear = closer.clear(within=min(30.0, float(keep_sec)))
+        # 목록은 페이지가 뜨고 몇 초 뒤에 옴(실측 약 5초). 팝업이 없으면 위의 정리가 그보다 먼저 끝나므로 기다림
         rows = ear.read() if chosen else None
+        while chosen and rows is None and time.monotonic() - t0 < LIST_WAIT_SEC:
+            closer.sweep()
+            page.wait_for_timeout(500)
+            rows = ear.read()
+        if chosen and rows is None:
+            log.warning("카메라 목록을 %d초 안에 받지 못해 고른 카메라가 계정에 있는지 확인하지 못했습니다", LIST_WAIT_SEC)
         if rows is not None and all(c["id"] != chosen for c in rows):
             browser.close()
             raise RuntimeError("고른 카메라가 이 Alfred 계정에 없어 화면을 닫았습니다(다른 카메라를 녹화하지 않게). "

@@ -266,6 +266,11 @@ def cmd_session_secret(args) -> int:
     if args.set and args.name == viewer.SECRET_NAME:        # 클라우드의 점검 기준도 같이. 세션만 바뀌면 옛 기준과 어긋나 녹화가 막힘
         viewer.expect_to_secrets(ac.expect_account, ac.expect_device, repo=repo)
     viewer.session_to_secret(state_path=state, name=args.name, repo=repo, do_set=args.set)      # 실패하면 여기서 예외
+    if not args.set and args.name == viewer.SECRET_NAME:      # 손으로 올릴 때도 점검 기준을 같이 — 세션만 바꾸면 클라우드가 막음
+        where = f" --repo {repo}" if repo else ""
+        print("[alfred] 계정·카메라 기준도 함께 올리세요(값은 config.toml [alfred] expect_account · expect_device):\n"
+              f"[alfred]   gh secret set ALFRED_EXPECT_ACCOUNT{where}\n[alfred]   gh secret set ALFRED_EXPECT_DEVICE{where}\n"
+              "[alfred] 또는 --set 으로 셋을 한 번에 올리세요.", flush=True)
     if args.set and not args.keep_browser and login.leftovers(state):
         ok, text = login.clear(state)                 # 올린 뒤에는 이 PC 에 로그인을 남겨 둘 까닭이 없음
         print(f"[alfred] {'[OK]' if ok else '[!] 시크릿은 올렸지만 전용 폴더가 남았습니다.'} {text}", flush=True)
