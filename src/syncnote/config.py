@@ -125,7 +125,7 @@ DEFAULTS: dict[str, Any] = {
         "container": "mkv",
         "segment_minutes": 30,
         "max_duration_minutes": 240,
-        "pre_roll_minutes": 2,
+        "pre_roll_minutes": 10,         # 수업 몇 분 전부터(소리·Alfred). GitHub 변수 ALFRED_PRE_MINUTES 로도 알림
         "post_roll_minutes": 3,
         "video": {
             "enabled": True,

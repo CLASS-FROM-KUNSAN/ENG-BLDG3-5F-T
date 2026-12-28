@@ -40,6 +40,7 @@ jobs:
           PYTHONIOENCODING: utf-8
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALFRED_TIMETABLE: ${{ vars.ALFRED_TIMETABLE }}
+          ALFRED_PRE_MINUTES: ${{ vars.ALFRED_PRE_MINUTES }}      # 수업 몇 분 전부터(PC 의 config.toml)
           ALFRED_PC_ALIVE: ${{ vars.ALFRED_PC_ALIVE }}
         run: python -m syncnote.alfred.watch
 

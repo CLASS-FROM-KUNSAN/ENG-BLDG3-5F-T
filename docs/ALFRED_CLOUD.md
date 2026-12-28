@@ -148,7 +148,7 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
 | `auto_github` | 수업 중 PC 의 Alfred 가 두 번 이어 실패하면 PC 는 쉬고 GitHub 의 감시에 맡김 | 켬 |
 
 ### GitHub 의 감시 (`alfred-class-watch.yml` · `alfred/watch.py`)
-PC 가 꺼져 있어도 돎. 시간표는 PC 가 마지막으로 올린 것을 봄.
+PC 가 꺼져 있어도 돎. 시간표는 PC 가 마지막으로 올린 것을 봄. 표의 "수업"은 10분 당긴 시작 기준.
 
 | 때 | 하는 일 |
 |---|---|
@@ -169,7 +169,11 @@ PC 가 꺼져 있어도 돎. 시간표는 PC 가 마지막으로 올린 것을 �
 | `ALFRED_TIMETABLE` | 수업 요일·시각, 쉬는 날. **과목명·교수·강의실은 없음** | 바뀌었을 때 |
 | `ALFRED_CLASS_START` | 어느 수업인지, 강의 녹화를 시작한 때, 마지막으로 녹화 중임을 본 때 | 시작할 때 + 녹화 중 1분마다 |
 | `ALFRED_CLASS_END` | 어느 수업인지, 강의 녹화가 끝난 때 | 끝날 때 |
+| `ALFRED_PRE_MINUTES` | 수업 몇 분 전부터 녹화하는지. `config.toml` 의 `[recording] pre_roll_minutes`(기본 10) | 1분마다. GitHub 에서 고쳐도 되돌아감 |
 | `ALFRED_PC_ALIVE` | PC 가 살아 있던 때, PC 의 Alfred 상태(녹화 중·포기) | 1분마다 |
+
+**아래의 "시작"은 10분(`ALFRED_PRE_MINUTES`) 당긴 시각.** 10:00 수업이면 PC 의 강의 녹화가 09:50 에 소리부터 녹음하고(PC 화면은 10:00 부터),
+PC 가 시작하지 않으면 Alfred 가 09:52 에 대신 켜짐. 바로 이어지는 수업은 쉬는 시간의 한가운데서 나눔.
 
 | 수업 시간에 | Alfred |
 |---|---|

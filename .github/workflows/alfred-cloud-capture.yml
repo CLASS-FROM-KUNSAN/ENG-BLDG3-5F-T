@@ -126,6 +126,7 @@ jobs:
           ALFRED_EXPECT_DEVICE: ${{ secrets.ALFRED_EXPECT_DEVICE }}
           # 녹화 PC 가 알린 시간표와 수업 녹화의 시작·끝(gate.py). PC 가 수업을 녹화하는 동안은 여기서 녹화하지 않음
           ALFRED_TIMETABLE: ${{ vars.ALFRED_TIMETABLE }}
+          ALFRED_PRE_MINUTES: ${{ vars.ALFRED_PRE_MINUTES }}      # 수업 몇 분 전부터(PC 의 config.toml)
           ALFRED_CLASS_START: ${{ vars.ALFRED_CLASS_START }}
           ALFRED_CLASS_END: ${{ vars.ALFRED_CLASS_END }}
           ALFRED_PC_ALIVE: ${{ vars.ALFRED_PC_ALIVE }}

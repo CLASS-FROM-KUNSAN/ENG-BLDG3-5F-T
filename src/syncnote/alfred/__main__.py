@@ -143,10 +143,25 @@ def _pc_took_over(p, report):
     return halt
 
 
+_LAST_GOOD: list[tuple] = []
+
+
 def _auto_settings(args) -> tuple:
-    """auto.loop 가 매번 다시 읽는 설정."""
+    """auto.loop 가 매번 다시 읽는 설정. 저장하다 깨진 파일이면 전에 읽은 것(빈 시간표가 GitHub 로 올라가지 않게)."""
+    from ..repo_target import _read
+    try:
+        _read(_config.load(args.config, lenient=True).path)
+    except Exception as exc:  # noqa: BLE001
+        if _LAST_GOOD:
+            log.debug("설정 파일을 읽지 못해 전의 값을 씁니다: %s", exc)
+            return _LAST_GOOD[0]
+    _LAST_GOOD[:] = [_fresh_settings(args)]
+    return _LAST_GOOD[0]
+
+
+def _fresh_settings(args) -> tuple:
     from ..recorder import schedule as sched
-    from . import auto
+    from . import auto, gate
     cfg, _layout, ac = _load(args)
     try:
         span = auto.hours(cfg.get("alfred.auto_hours", ""))
@@ -154,7 +169,7 @@ def _auto_settings(args) -> tuple:
         log.error("%s", exc)
         span = None
     return (ac.enabled and bool(cfg.get("alfred.auto_pc", True)), sched.parse(cfg.get("recording.timetable", [])),
-            sched.holidays(cfg.get("recording.holidays", [])), span, float(cfg.get("recording.pre_roll_minutes", 0)),
+            sched.holidays(cfg.get("recording.holidays", [])), span, gate.minutes(cfg.get("recording.pre_roll_minutes", gate.PRE_DEFAULT)),
             float(cfg.get("recording.post_roll_minutes", 0)), str(cfg.get("recording.overlap", sched.DEFAULT_POLICY)),
             bool(cfg.get("alfred.auto_github", True)))
 

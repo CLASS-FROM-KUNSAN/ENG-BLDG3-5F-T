@@ -156,6 +156,19 @@ def test_one_issue_one_note_per_class():
     assert len(gh.issues) == 2
 
 
+def test_ten_minutes_early_on_github_too():
+    early = (*TT[:2], 10.0, *TT[3:])
+    pc = Pc(at(9, 30))
+    pc_call = pc.__call__
+    read = lambda: (early, *pc_call()[1:])  # noqa: E731
+    read.fresh, read.ok, read.pc = True, True, {}
+    watch.guard(read, pc.record, lambda k, t: pc.told.append(t), clock=lambda: pc.now, sleep=pc.sleep, say=lambda _t: None)
+    assert pc.log[0][0] == "09:52"                                              # 10:00 수업, PC 꺼짐
+    assert "10:00 수업을 녹화할 시간(09:50부터)" in pc.told[0]                       # 사람에게는 진짜 수업 시각
+    assert "10:00 수업이 곧 시작" in watch.check(early, {}, at(9, 55))[1]
+    assert watch.check(early, {}, at(8, 46))[1] and not watch.check(early, {}, at(8, 40))[1]
+
+
 def test_only_one_run_guards():
     gh, now = Gh(), datetime(2026, 3, 2, 1, 0)
     gh.runs = [{"id": 5, "run_started_at": "2026-03-02T00:30:00Z"}, {"id": 9, "run_started_at": "2026-03-02T01:00:00Z"}]

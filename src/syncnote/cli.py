@@ -1497,6 +1497,15 @@ def missing_pyside_message(exc: BaseException) -> str:
     )
 
 
+def _config_stamp(cfg):
+    """config.toml 이 바뀌었는지 견줄 값. 모르면 None(바뀐 것으로 보지 않음)."""
+    try:
+        st = Path(cfg.path).stat()
+        return st.st_mtime_ns, st.st_size
+    except (AttributeError, TypeError, OSError):
+        return None
+
+
 def cmd_record_schedule(args) -> int:
     from .recorder import schedule as sched
 
@@ -1529,15 +1538,48 @@ def cmd_record_schedule(args) -> int:
     # 5 → 15 → 30 → 60초로 늘려 재시작이 폭주하지 않게 합니다.
     quick_ends = 0
 
+    # 기다리는 동안 config.toml 이 바뀌면 다시 읽습니다. 예전에는 켜질 때 한 번만 읽어서, 시간표나 여유 시간을
+    # 고쳐도 다시 로그온할 때까지 옛 시각에 녹화했습니다(Alfred 는 바로 반영해 서로 어긋남).
+    stamp = _config_stamp(cfg)
+
+    def changed() -> bool:
+        now = _config_stamp(cfg)
+        return now is not None and now != stamp
+
+    reloaded = False
     while True:
+        if changed():
+            stamp = _config_stamp(cfg)
+            try:
+                # 문법이 깨진 파일은 받지 않음: 너그럽게 읽으면 시간표가 비어 멀쩡하던 녹화까지 잃음
+                from .repo_target import _read
+                _read(Path(cfg.path))
+                cfg, layout = _load(args)
+            except Exception as exc:  # noqa: BLE001 — 저장하는 중이거나 틀린 설정: 읽던 것으로 계속
+                log.error("바뀐 설정을 읽지 못해 전의 설정으로 계속합니다: %s", exc)
+            else:
+                if _trigger_off(cfg, "schedule"):
+                    return 0
+                slots = sched.parse(cfg.get("recording.timetable", []))
+                off = sched.holidays(cfg.get("recording.holidays", []))
+                pre = float(cfg.get("recording.pre_roll_minutes", 0))
+                post = float(cfg.get("recording.post_roll_minutes", 0))
+                policy = str(cfg.get("recording.overlap", sched.DEFAULT_POLICY))
+                reloaded = True
+                log.info("설정이 바뀌어 다시 읽었습니다: 수업 %d개, %g분 전부터.", len(slots), pre)
         nxt = sched.next_window(slots, pre_roll_min=pre, post_roll_min=post,
                                 skip_days=off, policy=policy)
         if nxt is None:
             log.info("예정된 수업이 없습니다.")
+            if reloaded and not args.once:      # 시간표를 고치는 중일 수 있음 — 끝내면 다시 로그온할 때까지 녹화가 없음
+                sched.wait_until(datetime.now() + timedelta(hours=1), stop_check=changed)
+                continue
             return 0
         log.info("다음 녹화: %s  %s ~ %s", nxt.name,
                  nxt.start.strftime("%m-%d %H:%M"), nxt.end.strftime("%H:%M"))
-        if not sched.wait_until(nxt.start):
+        if not sched.wait_until(nxt.start, stop_check=changed):
+            if changed():
+                continue
             return 0
         minutes = max(1.0, (nxt.end - datetime.now()).total_seconds() / 60)
         # nxt.start 는 pre-roll 만큼 당겨진 시각입니다. 화면은 당기지

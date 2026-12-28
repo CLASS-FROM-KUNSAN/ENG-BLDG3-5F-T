@@ -1,12 +1,15 @@
 """Alfred 를 지금 켜도 되는지. PC 가 수업을 직접 녹화하면 Alfred 는 쉬고, 안 하고 있으면 대신 녹화.
 
-녹화 PC 가 GitHub 저장소 변수 네 개에 알리고(1분마다 살핌), PC 의 Alfred 와 GitHub 의 Alfred 가 같은 판단을 함:
+녹화 PC 가 GitHub 저장소 변수 다섯 개에 알리고(1분마다 살핌), PC 의 Alfred 와 GitHub 의 Alfred 가 같은 판단을 함:
 
   ALFRED_TIMETABLE     수업 요일·시각과 쉬는 날. 바뀌면 올림. 과목명·교수·강의실은 넣지 않음(공개 저장소의 실행 기록에 나올 수 있음)
+  ALFRED_PRE_MINUTES   수업 몇 분 전부터 녹화하는지(config.toml 의 recording.pre_roll_minutes). 1분마다
   ALFRED_CLASS_START   {"class": 수업 시작, "at": 녹화를 시작한 때, "seen": 마지막으로 녹화 중임을 본 때}. 녹화 중에는 1분마다
   ALFRED_CLASS_END     {"class": 수업 시작, "at": 녹화가 끝난 때}
 
   ALFRED_PC_ALIVE      {"at": 마지막으로 살아 있던 때(1분마다), "alfred": PC 의 Alfred 가 on(녹화 중) · rest(포기) · ""}
+
+  아래의 '수업 시작'은 이 여유 시간만큼 당긴 시각. 10분이면 09:50 에 시작한 것으로 보고 판단함.
 
   수업 시간이 아님                                → 상관 안 함(상시 녹화 가능)
   이 수업의 시작이 올라왔고 4분 안에 살아 있었음      → pc   (Alfred 금지)
@@ -33,6 +36,7 @@ log = get_logger("alfred.gate")
 
 TIMETABLE, START, END = "ALFRED_TIMETABLE", "ALFRED_CLASS_START", "ALFRED_CLASS_END"
 ALIVE_VAR = "ALFRED_PC_ALIVE"
+PRE_VAR, PRE_DEFAULT = "ALFRED_PRE_MINUTES", 10.0
 GRACE = timedelta(minutes=2)
 ALIVE = timedelta(minutes=4)            # 1분마다 올리는 것이 두세 번 늦어도 넘김
 
@@ -58,21 +62,35 @@ def decide(begin: datetime, now: datetime, start: dict, end: dict) -> str:
 
 
 # -- 시간표 ------------------------------------------------------------------
-def pack(slots, off: set[date], pre: float, post: float, policy: str) -> str:
+def pack(slots, off: set[date], post: float, policy: str) -> str:
     """시간표 변수의 값. 요일과 시각만."""
     return json.dumps({"slots": sorted([s.day, s.start, s.end] for s in slots), "off": sorted(d.isoformat() for d in off),
-                       "pre": pre, "post": post, "overlap": policy}, separators=(",", ":"))
+                       "post": post, "overlap": policy}, separators=(",", ":"))
 
 
-def unpack(text: str) -> tuple:
+def minutes(text) -> float:
+    """여유 시간 변수의 값. 비었거나 이상하면 기본값."""
+    try:
+        v = float(str(text).strip())
+    except ValueError:
+        return PRE_DEFAULT
+    return v if 0 <= v <= 720 else PRE_DEFAULT
+
+
+def unpack(text: str, pre="") -> tuple:
     """→ (수업들, 쉬는 날, pre, post, policy). 비었거나 깨졌으면 수업 없음."""
     try:
         d = json.loads(text or "{}")
         slots = sched.parse([{"name": "수업", "day": a, "start": b, "end": c} for a, b, c in d.get("slots", [])])
-        return slots, sched.holidays(d.get("off", [])), float(d.get("pre", 0)), float(d.get("post", 0)), str(d.get("overlap") or sched.DEFAULT_POLICY)
+        return slots, sched.holidays(d.get("off", [])), minutes(pre if str(pre).strip() else d.get("pre", "")), float(d.get("post", 0)), str(d.get("overlap") or sched.DEFAULT_POLICY)
     except (ValueError, TypeError, AttributeError):
         log.error("시간표 변수를 읽지 못했습니다. 수업이 없는 것으로 봅니다.")
         return [], set(), 0.0, 0.0, sched.DEFAULT_POLICY
+
+
+def class_time(w) -> datetime:
+    """녹화 창(sched.Occurrence)의 진짜 수업 시작. 사람에게 보여 줄 때."""
+    return min((c[1] for c in w.classes), default=w.start)
 
 
 def current(slots, off, pre, post, policy, now: datetime) -> datetime | None:
@@ -136,9 +154,9 @@ class Variables:
     def _url(self, name: str = "") -> str:
         return f"{self.API}/repos/{self.repo}/actions/variables" + (f"/{name}" if name else "")
 
-    def put(self, name: str, value: str) -> bool:
-        """바뀐 것만 올림."""
-        if self.sent.get(name) == value:
+    def put(self, name: str, value: str, *, always: bool = False) -> bool:
+        """바뀐 것만 올림. always 면 같아도 다시(GitHub 에서 손으로 고친 값을 되돌림)."""
+        if self.sent.get(name) == value and not always:
             return True
         try:
             r = self.http.patch(self._url(name), json={"name": name, "value": value}, timeout=15)
@@ -183,7 +201,7 @@ def _obj(text: str | None) -> dict:
 
 def reader(repo: str, env=os.environ, *, http=None) -> Callable[[], tuple[tuple, dict, dict]]:
     """(GitHub 에서) 부를 때마다 (시간표, 시작, 끝). 토큰이 있으면 새로 읽고, 없으면 실행을 시작할 때의 값."""
-    seen = {n: env.get(n, "") for n in (TIMETABLE, START, END, ALIVE_VAR)}
+    seen = {n: env.get(n, "") for n in (TIMETABLE, PRE_VAR, START, END, ALIVE_VAR)}
     token = env.get("ALFRED_VARS_TOKEN", "")
     v = Variables(repo, token, http=http) if token else None
     if v and not v.readable():
@@ -197,6 +215,6 @@ def reader(repo: str, env=os.environ, *, http=None) -> Callable[[], tuple[tuple,
                 read.ok = read.ok and got is not None
                 seen[n] = seen[n] if got is None else got
         read.pc = _obj(seen[ALIVE_VAR])
-        return unpack(seen[TIMETABLE]), _obj(seen[START]), _obj(seen[END])
+        return unpack(seen[TIMETABLE], seen[PRE_VAR]), _obj(seen[START]), _obj(seen[END])
     read.fresh, read.ok, read.pc = v is not None, True, {}
     return read

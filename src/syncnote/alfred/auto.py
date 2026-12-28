@@ -196,7 +196,8 @@ class Reporter(threading.Thread):
         self.tracker.tick(begin, gate.lock_state(self.lock_path), now)
         if self.variables:
             self.variables.put(gate.ALIVE_VAR, json.dumps({"at": now.isoformat(timespec="seconds"), "alfred": self.alfred}, separators=(",", ":")))
-            self.variables.put(gate.TIMETABLE, gate.pack(slots, off, pre, post, policy))
+            self.variables.put(gate.PRE_VAR, f"{pre:g}", always=True)
+            self.variables.put(gate.TIMETABLE, gate.pack(slots, off, post, policy))
             for name, d in ((gate.START, self.tracker.start), (gate.END, self.tracker.end)):
                 if d:
                     self.variables.put(name, json.dumps(d, separators=(",", ":")))

@@ -127,14 +127,14 @@ def test_tracker_and_reporter(tmp_path):
     sent = []
 
     class Vars:
-        def put(self, name, value):
+        def put(self, name, value, *, always=False):
             sent.append((name, value))
     lock = tmp_path / "recording.lock"
     tr = gate.Tracker(tmp_path / "c.json")
     rep = auto.Reporter(lambda: (SLOTS, {date(2026, 3, 9)}, 0, 0, "merge"), lock, tr, Vars())
     rep.once(at(9))
-    assert json.loads(sent.pop(0)[1]) == {"at": iso(9), "alfred": ""}
-    assert sent == [(gate.TIMETABLE, '{"slots":[["mon","10:00","11:00"]],"off":["2026-03-09"],"pre":0,"post":0,"overlap":"merge"}')]
+    assert json.loads(sent.pop(0)[1]) == {"at": iso(9), "alfred": ""} and sent.pop(0) == (gate.PRE_VAR, "0")
+    assert sent == [(gate.TIMETABLE, '{"slots":[["mon","10:00","11:00"]],"off":["2026-03-09"],"post":0,"overlap":"merge"}')]
     assert "가" not in sent[0][1]                                                       # 과목명은 안 올림
     with rec_lock.hold(lock, "x", "schedule"):
         rep.once(at(10))
@@ -148,7 +148,7 @@ def test_tracker_and_reporter(tmp_path):
     lock.write_text(json.dumps({"pid": 999999, "started_at": 1.0, "create_time": 1.0}), encoding="utf-8")      # 녹화하다 꺼짐
     rep.once(at(10, 20))
     assert tr.start["seen"] == iso(10, 7) and tr.end["at"] == iso(10, 6)                # 끝났다고 하지 않음
-    assert {n for n, _v in sent} == {gate.TIMETABLE, gate.START, gate.END, gate.ALIVE_VAR}
+    assert {n for n, _v in sent} == {gate.TIMETABLE, gate.START, gate.END, gate.ALIVE_VAR, gate.PRE_VAR}
 
 
 class Http:
@@ -191,9 +191,56 @@ def test_variables_are_created_then_changed_and_only_when_different(caplog):
     assert len(said) <= 1 and "비밀토큰" not in caplog.text
 
 
+def test_ten_minutes_before_is_the_default_and_goes_to_github(tmp_path):
+    from syncnote import config as C
+    assert C.DEFAULTS["recording"]["pre_roll_minutes"] == 10 == gate.PRE_DEFAULT
+    pre = lambda text, v="": gate.unpack(text, v)[2]  # noqa: E731
+    tt = gate.pack(SLOTS, set(), 3, "merge")
+    assert '"pre"' not in tt                                                            # 값은 한 곳에만
+    assert (pre(tt), pre(tt, "7.5"), pre(tt, "0"), pre(tt, "엉뚱"), pre(tt, "-3")) == (10, 7.5, 0, 10, 10)
+    h = Http()
+    v = gate.Variables("o/r", "t", http=h)
+    tr = gate.Tracker(tmp_path / "c.json")
+    now = [10.0]
+    rep = auto.Reporter(lambda: (SLOTS, set(), now[0], 3, "merge"), tmp_path / "recording.lock", tr, v)
+    rep.once(at(9))
+    h.store[gate.PRE_VAR] = "1"                                                         # GitHub 에서 손으로 고침
+    rep.once(at(9, 1))
+    assert h.store[gate.PRE_VAR] == "10"                                                # 1분 안에 config.toml 의 값으로
+    now[0] = 15.0
+    rep.once(at(9, 2))
+    assert h.store[gate.PRE_VAR] == "15"
+    read = gate.reader("o/r", {"ALFRED_VARS_TOKEN": "t"}, http=h)
+    assert read()[0][2] == 15
+
+
+def test_a_broken_config_does_not_empty_the_timetable(tmp_path):
+    import types
+
+    from syncnote.alfred import __main__ as M
+    toml = tmp_path / "config.toml"
+    good = (f'[general]\ndata_dir = "{(tmp_path / "d").as_posix()}"\n[recording]\npre_roll_minutes = 7\n[[recording.timetable]]\n'
+            'name = "x"\nday = "mon"\nstart = "10:00"\nend = "11:00"\n[alfred]\nenabled = true\n')
+    toml.write_text(good, encoding="utf-8")
+    M._LAST_GOOD.clear()
+    a = types.SimpleNamespace(config=str(toml))
+    first = M._auto_settings(a)
+    assert len(first[1]) == 1 and first[4] == 7.0
+    toml.write_text(good.replace("[recording]", "[[[recording"), encoding="utf-8")
+    assert M._auto_settings(a) == first
+    toml.write_text(good.replace("= 7", "= 12"), encoding="utf-8")
+    assert M._auto_settings(a)[4] == 12.0
+    M._LAST_GOOD.clear()
+
+
+def test_everything_starts_ten_minutes_early():
+    p = lambda now: auto.plan(SLOTS, set(), None, now, pre=10)[0]  # noqa: E731
+    assert p(at(9, 49)) is None and p(at(9, 51)) is None and p(at(9, 52)).kind == "class"       # PC 를 2분 기다린 뒤, 수업 8분 전
+
+
 def test_the_cloud_asks_before_and_waits_for_the_pc():
     h = Http()
-    h.store = {gate.TIMETABLE: gate.pack(SLOTS, set(), 0, 0, "merge")}
+    h.store = {gate.TIMETABLE: gate.pack(SLOTS, set(), 0, "merge"), gate.PRE_VAR: "0"}
     read, log, now = gate.reader("o/r", {"ALFRED_VARS_TOKEN": "t"}, http=h), [], [at(9, 50)]
 
     def tick(s):
@@ -208,7 +255,7 @@ def test_the_cloud_asks_before_and_waits_for_the_pc():
         return 0
     assert auto.cloud(read, record, 90, clock=lambda: now[0], sleep=tick, say=lambda _t: None) == 0
     assert [x[:2] for x in log] == [("09:50", "always"), ("10:33", "class"), ("11:00", "always")] or log[1][0] in ("10:34",), log
-    stale = gate.reader("o/r", {gate.TIMETABLE: h.store[gate.TIMETABLE], gate.START: json.dumps({"class": iso(10), "at": iso(10), "seen": iso(10, 9)})})
+    stale = gate.reader("o/r", {gate.TIMETABLE: h.store[gate.TIMETABLE], gate.PRE_VAR: "0", gate.START: json.dumps({"class": iso(10), "at": iso(10), "seen": iso(10, 9)})})
     assert auto.cloud(stale, lambda *_a: pytest.fail("PC 가 녹화 중"), 30, clock=lambda: at(10, 10), sleep=tick, say=lambda _t: None) == 0
     assert auto.cloud(gate.reader("o/r", {}), lambda _m, _p: 3, 30, clock=lambda: at(9), say=lambda _t: None) == 3
 

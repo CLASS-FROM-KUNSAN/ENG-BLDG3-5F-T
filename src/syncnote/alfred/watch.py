@@ -2,6 +2,7 @@
 
   미리 보기(check) : 15분마다 잠깐. 1시간 5분 안에 수업이 있는데 PC 신호가 없으면 이슈로 알림. 35분 안에 수업이 있으면 지키기로 넘김
                     (GitHub 예약은 늦거나 빠질 수 있어 두 번 넘게 걸리도록 넉넉히)
+  (수업 시작 = 여유 시간 ALFRED_PRE_MINUTES 만큼 당긴 시각. 10분이면 10:00 수업은 09:50)
   지키기(guard)    : 수업이 시작되고 2분 뒤부터 **끝날 때까지** 20초마다 PC 가 녹화 중인지 봄.
                     안 하고 있으면 대신 녹화하고, PC 가 시작하면 멈추고 다시 지켜봄. 이어지는 수업(35분 안)도 계속
 
@@ -51,10 +52,11 @@ def check(tt: tuple, pc: dict, now: datetime) -> tuple[bool, str]:
         return False, ""
     say = ""
     if not alive(pc, now):
-        when = f"{w.start:%m-%d %H:%M}"
+        real = gate.class_time(w)
+        when = f"{real:%m-%d %H:%M}"
         at = gate._when(pc, "at")
         seen = f"마지막 신호는 {at:%m-%d %H:%M} 입니다." if at else "신호가 온 적이 없습니다."
-        say = (f"{when} 수업이 {'진행 중인데' if w.start <= now else '곧 시작하는데'} 녹화 PC 의 신호가 없습니다. {seen}\n\n"
+        say = (f"{when} 수업이 {'진행 중인데' if real <= now else '곧 시작하는데'} 녹화 PC 의 신호가 없습니다. {seen}\n\n"
                "- PC 가 켜져 있고 로그온돼 있는지, 인터넷이 되는지 보세요.\n"
                "- `scripts\\doctor.bat` 으로 `AlfredAuto` 작업과 GitHub 토큰(Variables 쓰기 권한)을 확인하세요.\n")
     return w.start - now <= STAY, say
@@ -152,7 +154,7 @@ def guard(read: Callable, record: Callable, notify: Callable[[str, str], None], 
             continue
         room = min(left, (w.end - clock()).total_seconds())
         try:
-            notify(w.start.isoformat() + " start", f"{w.start:%m-%d %H:%M} 수업이 시작됐는데 PC 가 녹화하고 있지 않습니다. "
+            notify(w.start.isoformat() + " start", f"{gate.class_time(w):%m-%d %H:%M} 수업을 녹화할 시간({w.start:%H:%M}부터)인데 PC 가 녹화하고 있지 않습니다. "
                    + ("GitHub 가 Alfred 카메라로 대신 녹화합니다." if allow else "대신 녹화하지 않습니다(ALFRED_CLOUD_RECORD=off)."))
         except Exception as exc:  # noqa: BLE001 — 알리기가 안 돼도 녹화는 함
             say(f"[alfred] [!] 이슈로 알리지 못했습니다: {type(exc).__name__}")
@@ -172,11 +174,11 @@ def main() -> int:
     from .. import repo_target
     from ..watchdog import GitHub
     now, env = datetime.now(), os.environ
-    tt, pc = gate.unpack(env.get(gate.TIMETABLE, "")), gate._obj(env.get(gate.ALIVE_VAR, ""))
+    tt, pc = gate.unpack(env.get(gate.TIMETABLE, ""), env.get(gate.PRE_VAR, "")), gate._obj(env.get(gate.ALIVE_VAR, ""))
     stay, text = check(tt, pc, now)
     gh = GitHub(repo_target.slug(), env.get("GITHUB_TOKEN", ""))
     w = _next(tt, now)
-    print(f"수업 {len(tt[0])}개 · 다음 수업 {f'{w.start:%m-%d %H:%M}' if w else '없음'} · PC 신호 {'있음' if alive(pc, now) else '없음'} · "
+    print(f"수업 {len(tt[0])}개 · 다음 수업 {f'{gate.class_time(w):%m-%d %H:%M}({w.start:%H:%M}부터 녹화)' if w else '없음'} · PC 신호 {'있음' if alive(pc, now) else '없음'} · "
           f"{'지키기 시작' if stay else '아직'}")
     code = 0
     try:
