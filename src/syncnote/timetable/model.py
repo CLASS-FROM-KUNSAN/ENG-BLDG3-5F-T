@@ -370,18 +370,16 @@ def read_text(path: str | Path) -> str:
 
 def write_text(path: str | Path, text: str, original: bytes | None = None, *, backup: bool = True) -> None:
     """설정 파일 쓰기 공통: 원래 CRLF 면 CRLF 유지, 원본은 <이름>.bak,
-    임시 파일에 쓴 뒤 바꿔치기(잠깐 잠겨 있으면 다시 시도)."""
+    임시 파일에 쓴 뒤 바꿔치기(잠깐 잠겨 있으면 다시 시도). 폴더에 못 쓰면 파일 안을 고침(config_write).
+    못 쓰면 까닭이 적힌 config_write.WriteFailed(OSError)."""
+    from ..config_write import write
     p = Path(path)
     if original is None:
         original = p.read_bytes() if p.exists() else b""
     if b"\r\n" in original:
         text = text.replace("\r\n", "\n").replace("\n", "\r\n")
     p.parent.mkdir(parents=True, exist_ok=True)
-    if original and backup:
-        p.with_name(p.name + ".bak").write_bytes(original)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_bytes(text.encode("utf-8"))
-    _replace_with_retry(tmp, p)
+    write(p, text.encode("utf-8"), original, backup=backup)
 
 
 def _replace_with_retry(src: Path, dst: Path, tries: int = 20, wait: float = 0.05) -> None:

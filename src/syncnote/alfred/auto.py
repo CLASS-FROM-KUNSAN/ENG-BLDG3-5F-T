@@ -175,13 +175,19 @@ def cloud(read: Callable, record: Callable[[float, Plan], int], minutes: float, 
     return 0 if got else last
 
 
-class Reporter(threading.Thread):
-    """1분마다: 강의 녹화가 도는지 보고 수업의 시작·끝을 적고, 바뀐 것을 GitHub 변수로."""
+ARM = timedelta(minutes=50)                 # 녹화 시작(수업 10분 전) 50분 전 = 수업 1시간 전에 GitHub 의 감시를 깨움
+ARM_AGAIN = timedelta(minutes=5)            # 깨우지 못했으면 이만큼 뒤 다시
 
-    def __init__(self, settings: Callable, lock_path, tracker: gate.Tracker, variables: gate.Variables | None, every: float = 60):
+
+class Reporter(threading.Thread):
+    """1분마다: 강의 녹화가 도는지 보고 수업의 시작·끝을 적고, 바뀐 것을 GitHub 변수로. 수업 1시간 전에는 GitHub 의 감시를 깨움."""
+
+    def __init__(self, settings: Callable, lock_path, tracker: gate.Tracker, variables: gate.Variables | None, every: float = 60,
+                 wake: Callable[[], bool] | None = None):
         super().__init__(daemon=True, name="alfred-report")
         self.settings, self.lock_path, self.tracker, self.variables, self.every = settings, lock_path, tracker, variables, every
         self.alfred, self._wake = "", threading.Event()
+        self.arm, self._armed, self._tried = wake, "", None
 
     def status(self, what: str) -> None:
         """PC 의 Alfred 상태가 바뀜 → 기다리지 않고 바로 알림(GitHub 와 겹치지 않게)."""
@@ -201,6 +207,20 @@ class Reporter(threading.Thread):
             for name, d in ((gate.START, self.tracker.start), (gate.END, self.tracker.end)):
                 if d:
                     self.variables.put(name, json.dumps(d, separators=(",", ":")))
+
+        self._arm(slots, off, pre, post, policy, now)
+
+    def _arm(self, slots, off, pre, post, policy, now: datetime) -> None:
+        """수업마다 한 번. GitHub 의 예약은 몇 시간씩 늦어서, PC 가 살아 있을 때 미리 깨워 둠."""
+        w = sched.next_window(slots, now=now, pre_roll_min=pre, post_roll_min=post, skip_days=off, policy=policy) if slots and self.arm else None
+        if w is None or w.start - now > ARM or self._armed == w.start.isoformat():
+            return
+        if self._tried and now - self._tried < ARM_AGAIN:
+            return
+        self._tried = now
+        if self.arm():
+            self._armed, self._tried = w.start.isoformat(), None
+            log.info("GitHub 의 감시를 깨웠습니다(%s 수업).", f"{gate.class_time(w):%H:%M}")
 
     def run(self) -> None:
         while True:

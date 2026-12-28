@@ -112,10 +112,12 @@ def test_alert_only_and_failures():
 
 def test_look_ahead():
     alive = {"at": at(8, 58).isoformat()}
-    assert watch.check(TT, {}, at(8, 30)) == (False, "")                        # 1시간 넘게 남음
+    assert watch.check(TT, {}, at(8, 30)) == (True, "")                         # PC 가 꺼져 있으면 오늘 수업까지 남음(다음 기회가 없을 수 있음)
+    assert watch.check(TT, {"at": at(8, 29).isoformat()}, at(8, 30)) == (False, "")
+    assert watch.check(TT, {}, at(-3)) == (False, "")                           # 전날 밤에는 안 남음
     stay, text = watch.check(TT, {}, at(9))
-    assert not stay and "03-02 10:00" in text and "온 적이 없습니다" in text and " x " not in text
-    assert watch.check(TT, alive, at(9)) == (False, "")
+    assert stay and "03-02 10:00" in text and "온 적이 없습니다" in text and " x " not in text
+    assert watch.check(TT, alive, at(9)) == (False, "") and watch.check(TT, {"at": at(9, 5).isoformat()}, at(9, 6)) == (True, "")
     assert "08:58" in watch.check(TT, alive, at(9, 10))[1]
     assert watch.check(TT, {"at": at(9, 29).isoformat()}, at(9, 30)) == (True, "")
     assert watch.check(TT, {}, at(10, 30))[0] and watch.check(([], set(), 0, 0, "merge"), {}, at(9)) == (False, "")
@@ -167,6 +169,26 @@ def test_ten_minutes_early_on_github_too():
     assert "10:00 수업을 녹화할 시간(09:50부터)" in pc.told[0]                       # 사람에게는 진짜 수업 시각
     assert "10:00 수업이 곧 시작" in watch.check(early, {}, at(9, 55))[1]
     assert watch.check(early, {}, at(8, 46))[1] and not watch.check(early, {}, at(8, 40))[1]
+
+
+def test_a_dead_pc_is_covered_until_the_last_class_of_the_day():
+    day = (sched.parse([{"name": "x", "day": "mon", "start": f"{h}:00", "end": f"{h}:50"} for h in (10, 14, 17)]), set(), 0.0, 0.0, "merge")
+    pc, woke = Pc(at(9, 30), on=[(at(0), at(9, 40))]), []
+    call = pc.__call__
+
+    def read():
+        _tt, a, b = call()
+        read.pc = pc.pc
+        return day, a, b
+    read.fresh, read.ok, read.pc = True, True, {}
+
+    def go():
+        return watch.guard(read, pc.record, lambda *_a: None, clock=lambda: pc.now, sleep=pc.sleep, say=lambda _t: None,
+                           relay=lambda: woke.append(f"{pc.now:%H:%M}"))
+    assert go() == 0 and [x[0] for x in pc.log] == ["10:02", "14:02"] and len(woke) == 1, (pc.log, woke)
+    while pc.now < at(17, 50):
+        go()
+    assert pc.log[-1][:2] == ("17:02", "17:50")                                 # 넘겨받은 실행이 마지막 수업까지
 
 
 def test_only_one_run_guards():

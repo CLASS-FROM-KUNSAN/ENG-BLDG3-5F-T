@@ -19,6 +19,7 @@ from typing import Any
 from .. import config as C
 from .. import settings_knowledge as K
 from .. import settings_schema as S
+from ..config_write import trouble
 from ..logging_setup import get as get_logger
 from .apps import AppError, TimetableStore
 
@@ -154,7 +155,7 @@ class SettingsStore:
         seen = self._seen(snap)
         changed, fill = self._changed(snap, seen), set(snap.fillable())
         probs = S.problems(snap.text)
-        fields = list(snap.fields.values())
+        fields, bad = list(snap.fields.values()), trouble(self._path())
 
         def one(f: S.Field) -> dict:
             d, has = f.dotted, f.dotted in snap.values
@@ -173,7 +174,8 @@ class SettingsStore:
                     "new": not has, "fill": d in fill, "differs": has and value != f.value,
                     "was": seen[d] if d in changed and not hide else None, "changed": d in changed, "lock": lock, "hidden": hide}
         return {"base": snap.base, "file": Path(self._path()).name, "example": EXAMPLE,
-                "note": snap.note, "broken": [b.describe() for b in snap.broken], "example_broken": snap.example_broken,
+                "note": " ".join(x for x in (f"지금은 저장할 수 없습니다. {bad.why}" if bad else "", snap.note) if x),
+                "broken": [b.describe() for b in snap.broken], "example_broken": snap.example_broken,
                 "problems": [{"text": p, "keys": [f.dotted for f in S.fields_in(p, fields)]} for p in probs],
                 "cats": [{"top": c.top, "title": c.title,
                           "sections": [{"path": s.path, "title": s.title, "doc": s.doc, "fields": [one(f) for f in s.fields]}
@@ -268,7 +270,7 @@ class SettingsStore:
                     raise AppError("settings_conflict")
                 M.write_text(self._path(), text, original=snap.raw)
             except OSError as exc:
-                raise AppError("save") from exc
+                raise AppError("save", getattr(exc, "why", "")) from exc
         return self.read()
 
     def seen(self) -> dict:
