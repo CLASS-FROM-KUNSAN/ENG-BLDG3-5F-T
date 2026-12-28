@@ -330,14 +330,14 @@ def test_link_is_checked_every_five_minutes_and_put_back(tmp_path, monkeypatch):
     monkeypatch.setattr(server.console, "Console", lambda *a: NS(start=lambda: None, close=lambda: None))
     monkeypatch.setattr(server, "forget_old_key", lambda: None)
 
-    def nap(sec):
+    def nap(_down, sec):
         naps.append(sec)
         seen.append(t.desc)
         if len(naps) == 2:
             t.desc = "녹화"                                   # 누가 링크를 지움
         if len(naps) == 4:
             raise KeyboardInterrupt
-    monkeypatch.setattr(server, "time", NS(sleep=nap, time=__import__("time").time))
+    monkeypatch.setattr(server, "rest", nap)
 
     class Cfg(dict):
         data_dir = tmp_path
