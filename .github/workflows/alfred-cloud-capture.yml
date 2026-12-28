@@ -25,6 +25,7 @@ on:
 permissions:
   contents: write            # alfred 릴리스 업로드
   issues: write              # PC 가 녹화하지 않을 때 알림
+  actions: write             # 지킬 시간이 다 되면 다음 실행을 깨움
 
 jobs:
   capture:

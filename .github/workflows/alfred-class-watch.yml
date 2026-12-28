@@ -1,6 +1,8 @@
 # 녹화 PC 를 GitHub 에서 지켜봅니다. PC 가 꺼져 있어도 돕니다. 설계: docs/ALFRED_CLOUD.md, 코드: src/syncnote/alfred/watch.py
 #
-#   check : 15분마다 잠깐. 1시간 안에 수업이 있는데 PC 신호가 없으면 이슈로 알리고, 35분 안에 수업이 있으면 guard 를 켭니다.
+#   깨우기: 녹화 PC 가 수업 1시간 전에 이 워크플로를 실행시킵니다(workflow_dispatch). 아래 예약은 예비입니다 —
+#           이 저장소에서는 예약이 몇 시간씩 늦고 대부분 빠집니다(2026-12 실측).
+#   check : 1시간 안에 수업이 있는데 PC 신호가 없으면 이슈로 알리고, 곧 수업이 있으면 guard 를 켭니다.
 #   guard : 수업 시작 2분 뒤부터 끝날 때까지 PC 가 녹화하는지 계속 보고, 안 하면 Alfred 카메라로 대신 녹화합니다.
 #
 # 저장소 변수 ALFRED_CLOUD_RECORD=off 면 녹화하지 않고 알림만 합니다. 시간표는 녹화 PC 가 올린 ALFRED_TIMETABLE 을 봅니다.
@@ -15,7 +17,7 @@ on:
 permissions:
   contents: write            # guard: 릴리스 업로드
   issues: write              # 알림 이슈
-  actions: read              # 먼저 지키고 있는 실행이 있는지
+  actions: write             # 먼저 지키고 있는 실행이 있는지 보고, 시간이 다 되면 다음 실행을 깨움
 
 jobs:
   check:

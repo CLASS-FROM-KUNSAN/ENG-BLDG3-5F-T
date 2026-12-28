@@ -120,14 +120,15 @@ def _guard(ac, read, record, minutes: float) -> int:
     import os
 
     from ..watchdog import GitHub
-    from . import watch
+    from . import auto, watch
     if not read.fresh:
         print("::error::PC 의 상태를 읽을 수 없어 감시하지 못합니다. 저장소 시크릿 SYNCNOTE_GITHUB_TOKEN 에 Variables 읽기 권한이 있는 "
               "토큰을 넣으세요.", flush=True)
         return 1
     issue = watch.Issue(GitHub(f"{ac.owner}/{ac.repo}", os.environ.get("GITHUB_TOKEN", "")))
     return watch.guard(read, record, issue.tell, allow=os.environ.get("ALFRED_CLOUD_RECORD", "").strip().lower() != "off",
-                       minutes=min(watch.MAX_MIN, minutes or watch.MAX_MIN), say=lambda t: print(t, flush=True))
+                       minutes=min(watch.MAX_MIN, minutes or watch.MAX_MIN), say=lambda t: print(t, flush=True),
+                       relay=lambda: auto.dispatch(f"{ac.owner}/{ac.repo}"))
 
 
 def _pc_took_over(p, report):
@@ -215,7 +216,8 @@ def cmd_auto(args) -> int:
             if not tok:
                 log.warning("GitHub 토큰이 없어 시간표와 수업 상태를 GitHub 변수로 알리지 못합니다.")
             rep = auto.Reporter(lambda: (lambda s: (s[1], s[2], s[4], s[5], s[6]))(_auto_settings(args)), layout.state / "recording.lock",
-                                tracker, gate.Variables(f"{ac.owner}/{ac.repo}", tok) if tok and ac.owner and ac.repo else None)
+                                tracker, gate.Variables(f"{ac.owner}/{ac.repo}", tok) if tok and ac.owner and ac.repo else None,
+                                wake=(lambda: auto.dispatch(f"{ac.owner}/{ac.repo}")) if tok and ac.owner and ac.repo else None)
             rep.once()
             rep.start()
             now = lambda: (tracker.start, tracker.end)  # noqa: E731

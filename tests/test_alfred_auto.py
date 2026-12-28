@@ -214,6 +214,21 @@ def test_ten_minutes_before_is_the_default_and_goes_to_github(tmp_path):
     assert read()[0][2] == 15
 
 
+def test_the_pc_wakes_the_watch_an_hour_before_each_class(tmp_path):
+    woke, ok = [], [False, True, True]
+    two = sched.parse([{"name": "가", "day": "mon", "start": "10:00", "end": "11:00"}, {"name": "나", "day": "mon", "start": "13:00", "end": "14:00"}])
+    now = [at(8, 30)]
+
+    def wake():
+        woke.append(f"{now[0]:%H:%M}")
+        return ok.pop(0)
+    rep = auto.Reporter(lambda: (two, set(), 10.0, 3.0, "merge"), tmp_path / "recording.lock", gate.Tracker(tmp_path / "c.json"), None, wake=wake)
+    while now[0] < at(14):
+        rep.once(now[0])
+        now[0] += timedelta(minutes=1)
+    assert woke == ["09:00", "09:05", "12:00"]                                          # 실패하면 5분 뒤 다시, 수업마다 한 번
+
+
 def test_a_broken_config_does_not_empty_the_timetable(tmp_path):
     import types
 

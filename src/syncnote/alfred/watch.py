@@ -1,10 +1,13 @@
 """GitHub 에서 녹화 PC 를 지켜봄(.github/workflows/alfred-class-watch.yml). PC 가 꺼져 있어도 돎.
 
-  미리 보기(check) : 15분마다 잠깐. 1시간 5분 안에 수업이 있는데 PC 신호가 없으면 이슈로 알림. 35분 안에 수업이 있으면 지키기로 넘김
-                    (GitHub 예약은 늦거나 빠질 수 있어 두 번 넘게 걸리도록 넉넉히)
+  깨우기          : **녹화 PC 가** 수업 1시간 전에 이 워크플로를 실행시켜 둠(auto.Reporter). 그 뒤 PC 가 꺼져도 GitHub 가 지킴.
+                    GitHub 의 예약은 믿을 수 없음: 이 저장소 실측(2026-12)으로 "5분마다" 가 하루 4번쯤만 돌고 2.8~17.6시간 늦음
+  미리 보기(check) : 깨우거나 예약이 돌 때 잠깐. 1시간 5분 안에 수업이 있는데 PC 신호가 없으면 이슈로 알림. 곧 수업이 있거나, PC 가 꺼져 있고
+                    오늘 남은 수업이 있으면(다음 기회가 없을 수 있음) 지키기로 넘김
   (수업 시작 = 여유 시간 ALFRED_PRE_MINUTES 만큼 당긴 시각. 10분이면 10:00 수업은 09:50)
   지키기(guard)    : 수업이 시작되고 2분 뒤부터 **끝날 때까지** 20초마다 PC 가 녹화 중인지 봄.
-                    안 하고 있으면 대신 녹화하고, PC 가 시작하면 멈추고 다시 지켜봄. 이어지는 수업(35분 안)도 계속
+                    안 하고 있으면 대신 녹화하고, PC 가 시작하면 멈추고 다시 지켜봄. 이어지는 수업도 계속하고,
+                    PC 가 꺼져 있으면 오늘 마지막 수업까지 남음(시간이 다 되면 다음 실행에 넘김)
 
 **PC 가 먼저:** PC 의 Alfred 도 같은 때에 대신 녹화하려 함. 무료 계정은 한 번에 한 명만 볼 수 있어 둘이 겹치면 서로 끊음.
 그래서 PC 가 살아 있으면 PC 의 Alfred 에게 6분을 주고, PC 의 Alfred 가 녹화 중이면 맡겨 둠. PC 가 포기했다고 알리면(rest) 바로 이어받음.
@@ -28,7 +31,7 @@ from . import gate
 CODE = "ALFRED-PC-SILENT"
 TITLE = f"[Alfred 감시] {CODE} — 녹화 PC 확인 필요"
 AHEAD = timedelta(minutes=65)
-STAY = timedelta(minutes=35)
+STAY = timedelta(minutes=55)
 PC_FIRST = timedelta(minutes=6)
 BLIND = timedelta(minutes=10)               # GitHub 를 이만큼까지 못 읽어도 마지막에 본 대로
 MAX_MIN = 320
@@ -44,14 +47,19 @@ def alive(pc: dict, now: datetime) -> bool:
     return bool(at) and now - at < gate.ALIVE + timedelta(minutes=2)        # 작업이 다시 뜨는 사이(1분쯤)를 넘김
 
 
+def _worth_waiting(w, pc: dict, now: datetime) -> bool:
+    """이 수업까지 켜진 채로 기다릴지. PC 가 살아 있으면 다음 수업 전에 PC 가 다시 깨워 줌."""
+    return w.start - now <= STAY or (w.start.date() == now.date() and not alive(pc, now))
+
+
 # -- 미리 보기 ----------------------------------------------------------------
 def check(tt: tuple, pc: dict, now: datetime) -> tuple[bool, str]:
     """(지키기로 넘길지, 알릴 말)."""
     w = _next(tt, now)
-    if w is None or w.start - now > AHEAD:
+    if w is None:
         return False, ""
     say = ""
-    if not alive(pc, now):
+    if not alive(pc, now) and w.start - now <= AHEAD:
         real = gate.class_time(w)
         when = f"{real:%m-%d %H:%M}"
         at = gate._when(pc, "at")
@@ -59,7 +67,7 @@ def check(tt: tuple, pc: dict, now: datetime) -> tuple[bool, str]:
         say = (f"{when} 수업이 {'진행 중인데' if real <= now else '곧 시작하는데'} 녹화 PC 의 신호가 없습니다. {seen}\n\n"
                "- PC 가 켜져 있고 로그온돼 있는지, 인터넷이 되는지 보세요.\n"
                "- `scripts\\doctor.bat` 으로 `AlfredAuto` 작업과 GitHub 토큰(Variables 쓰기 권한)을 확인하세요.\n")
-    return w.start - now <= STAY, say
+    return _worth_waiting(w, pc, now), say
 
 
 class Issue:
@@ -113,9 +121,10 @@ def decide(begin: datetime, now: datetime, start: dict, end: dict, pc: dict, cov
 
 def guard(read: Callable, record: Callable, notify: Callable[[str, str], None], *, allow: bool = True, minutes: float = MAX_MIN,
           clock: Callable[[], datetime] = datetime.now, sleep: Callable[[float], None] = time.sleep,
-          say: Callable[[str], None] = print) -> int:
-    """수업이 끝날 때까지 지킴. record(분, 수업 시작, halt) → 0 이면 녹화함."""
+          say: Callable[[str], None] = print, relay: Callable[[], object] | None = None) -> int:
+    """수업이 끝날 때까지 지킴. record(분, 수업 시작, halt) → 0 이면 녹화함. relay: 시간이 다 됐는데 수업이 남았으면 다음 실행을 깨움."""
     stop, covered, blind, last, got, shown = clock() + timedelta(minutes=minutes), None, None, 0, False, ""
+    v = "early"
 
     def look() -> tuple[str, object]:
         nonlocal covered, blind
@@ -128,7 +137,7 @@ def guard(read: Callable, record: Callable, notify: Callable[[str, str], None], 
         else:
             blind = None
         w = _next(tt, now)
-        if w is None or w.start - now > STAY:
+        if w is None or not (w.start <= now or _worth_waiting(w, read.pc, now)):
             return "done", None
         if w.start > now:
             return "early", w
@@ -166,6 +175,9 @@ def guard(read: Callable, record: Callable, notify: Callable[[str, str], None], 
         if last:
             say(f"[alfred] [!] 녹화하지 못했습니다(코드 {last}). 1분 뒤 다시 봅니다.")
             sleep(min(300.0 if last in (3, 4) else 60.0, left))
+    if v != "done" and relay:
+        say("[alfred] 한 번에 지킬 수 있는 시간이 다 돼 다음 실행에 넘깁니다.")
+        relay()
     return 0 if got else last
 
 
