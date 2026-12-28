@@ -199,3 +199,29 @@ def test_the_switch_file(tmp_path):
     detect.set_off(s, False)
     assert not detect.is_off(s) and not list(s.iterdir())
     assert "watch = false" in detect.line(s, False)
+
+
+def test_config_toml_can_block_too_and_is_read_without_a_restart(tmp_path):
+    """[recording.triggers] watch_blocked = true 도 차단(관리 화면 스위치와 OR). 파일이 바뀌면 다시 읽음."""
+    import os
+
+    from syncnote.recorder import detect
+
+    cfg, state = tmp_path / "config.toml", tmp_path / "state"
+    assert not detect.config_blocked(cfg) and not detect.blocked(state, cfg)       # 파일이 없으면 막지 않음
+    cfg.write_text("[recording.triggers]\nwatch_blocked = true\n", encoding="utf-8")
+    assert detect.blocked(state, cfg) and "watch_blocked" in detect.line(state, True, cfg)
+    cfg.write_text("[recording.triggers]\nwatch_blocked = false\n", encoding="utf-8")
+    os.utime(cfg, ns=(cfg.stat().st_atime_ns, cfg.stat().st_mtime_ns + 10**9))
+    assert not detect.blocked(state, cfg)
+    detect.set_off(state, True)
+    assert detect.blocked(state, cfg)                                               # 스위치만으로도
+    detect.set_off(state, False)
+    cfg.write_text("[recording.triggers]\nwatch_blocked = true\n", encoding="utf-8")
+    os.utime(cfg, ns=(cfg.stat().st_atime_ns, cfg.stat().st_mtime_ns + 2 * 10**9))
+    assert detect.config_blocked(cfg)
+    cfg.write_text("[recording.triggers\nbroken", encoding="utf-8")               # 깨지면 마지막 값 그대로
+    os.utime(cfg, ns=(cfg.stat().st_atime_ns, cfg.stat().st_mtime_ns + 3 * 10**9))
+    assert detect.config_blocked(cfg)
+    w = make(lambda: True, blocked=lambda: detect.blocked(state, cfg))
+    assert w._blocked()

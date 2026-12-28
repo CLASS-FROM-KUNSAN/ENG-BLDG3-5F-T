@@ -183,3 +183,16 @@ def test_the_web_cannot_pick_an_arbitrary_model_or_a_value_outside_the_list(st):
         assert e.value.code == 400 and key in e.value.message, (key, val)
     st.plan({"base": base, "changes": {"transcribe.batch.model": "medium"}, "fill": False})
     st.plan({"base": base, "changes": {"transcribe.realtime.model": "base"}, "fill": False})
+
+
+def test_the_model_list_comes_from_config_and_the_web_cannot_widen_it(st):
+    st.cfg.write_text(MINE + '\n[admin_server]\nweb_models = ["tiny", "my-org/custom"]\n', encoding="utf-8", newline="")
+    d = st.read()
+    assert fields(d)["transcribe.batch.model"]["choices"] == ["tiny", "my-org/custom"]
+    st.plan({"base": d["base"], "changes": {"transcribe.batch.model": "my-org/custom"}, "fill": False})
+    with pytest.raises(apps.AppError):
+        st.plan({"base": d["base"], "changes": {"transcribe.batch.model": "medium"}, "fill": False})
+    with pytest.raises(apps.AppError) as e:                       # 목록 자체는 서버 PC 에서만
+        st.plan({"base": d["base"], "changes": {"admin_server.web_models": ["evil/x"]}, "fill": False})
+    assert e.value.code == 403
+    assert W.web_models({}) == W.web_models({"admin_server.web_models": []}) == W.web_models({"admin_server.web_models": [1]})

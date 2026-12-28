@@ -45,18 +45,27 @@ HIDDEN = re.compile(r".*token$|alfred\.expect_|.*username$")     # 값도 보내
 _MODEL = re.compile(r"transcribe\.\w+\.model")
 
 
-def _web_refuses(dotted: str, value: Any) -> str:
+def web_models(values: dict[str, Any]) -> list[str]:
+    """웹에서 고를 수 있는 전사 모델. config.toml [admin_server] web_models(서버 PC 전용 — 웹에서 못 넓힘),
+    비었거나 틀리면 알려진 다섯 개."""
+    from ..transcribe.engine import MODEL_NOTES
+    got = values.get("admin_server.web_models")
+    if isinstance(got, list) and got and all(isinstance(x, str) and x.strip() for x in got):
+        return [x.strip() for x in got]
+    return list(MODEL_NOTES)
+
+
+def _web_refuses(dotted: str, value: Any, models: list[str]) -> str:
     """웹에서 넣으면 안 되는 값의 이유. 괜찮으면 빈 글자.
     - 허용 값 목록이 있는 설정은 그 안에서만(화면의 choices 와 같은 기준).
-    - 전사 모델은 알려진 이름만: faster-whisper 는 Hugging Face 저장소 이름도 받아 내려받으므로, 웹이 뚫렸을 때
-      아무 모델이나 받게 하지 않음(직접 만든 모델은 서버 PC 의 timetable_edit.bat 에서)."""
+    - 전사 모델은 web_models 안에서만: faster-whisper 는 Hugging Face 저장소 이름도 받아 내려받으므로, 웹이 뚫렸을 때
+      아무 모델이나 받게 하지 않음(목록 밖 모델은 서버 PC 의 timetable_edit.bat 에서)."""
     allowed = K.knowledge(dotted).allowed
     if allowed and value not in allowed:
         return f"{dotted} 는 {', '.join(map(str, allowed))} 가운데서 고르세요."
-    if _MODEL.fullmatch(dotted):
-        from ..transcribe.engine import MODEL_NOTES
-        if value not in MODEL_NOTES:
-            return f"{dotted} 는 웹에서 {', '.join(MODEL_NOTES)} 가운데서만 고를 수 있습니다. 다른 모델은 서버 PC에서 바꾸세요."
+    if _MODEL.fullmatch(dotted) and value not in models:
+        return (f"{dotted} 는 웹에서 {', '.join(models)} 가운데서만 고를 수 있습니다. 목록은 서버 PC의 config.toml "
+                "[admin_server] web_models 에서 정합니다.")
     return ""
 
 
@@ -169,7 +178,7 @@ class SettingsStore:
             hide = bool(HIDDEN.match(d))
             return {"key": d, "title": f.title, "help": S.help_without_toggle(f), "kind": f.kind, "group": f.group,
                     "value": None if hide or _kind(value) == "other" else value, "example": None if hide else f.value,
-                    "on": tg.on if tg else "", "off": tg.off if tg else "", "choices": k.allowed or [],
+                    "on": tg.on if tg else "", "off": tg.off if tg else "", "choices": k.allowed or (web_models(snap.values) if _MODEL.fullmatch(d) else []),
                     "new": not has, "fill": d in fill, "differs": has and value != f.value,
                     "was": seen[d] if d in changed and not hide else None, "changed": d in changed, "lock": lock, "hidden": hide}
         return {"base": snap.base, "file": Path(self._path()).name, "example": EXAMPLE,
@@ -229,7 +238,7 @@ class SettingsStore:
             if pc_only(d) or _kind(snap.values.get(d, f.value)) == "other":
                 raise AppError("pc_only", f"{d} 는 서버 PC의 scripts\\timetable_edit.bat 에서 바꾸세요.")
             v = self._value(f, snap.values.get(d), v)
-            if why := _web_refuses(d, v):
+            if why := _web_refuses(d, v, web_models(snap.values)):
                 raise AppError("settings_invalid", why)
             if d not in snap.values or v != snap.values[d]:
                 out[d] = v

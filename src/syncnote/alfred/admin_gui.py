@@ -368,8 +368,10 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             set_prop(upload, "live", live)
 
         def _sync_detect(self) -> None:
-            self.detect_cb.setChecked(watch_on and detect.is_off(session_path.parent))
-            self.detect_cb.setToolTip(f"지금: {detect.line(session_path.parent, watch_on)}\n{self.detect_tip}")
+            by_cfg = detect.config_blocked(config_path)            # config.toml 에서 켠 차단은 여기서 못 풂
+            self.detect_cb.setChecked(watch_on and (by_cfg or detect.is_off(session_path.parent)))
+            self.detect_cb.setEnabled(watch_on and not by_cfg)
+            self.detect_cb.setToolTip(f"지금: {detect.line(session_path.parent, watch_on, config_path)}\n{self.detect_tip}")
 
         def on_detect(self, off: bool) -> None:
             try:
