@@ -28,6 +28,7 @@ from .alarm import Alarm
 from .alarm import path_of as alarm_path
 from .anchor import Anchors, Keeper
 from .audit import Audit
+from .board import Board, here
 from .control import Control
 from .core import Core, make_conn_check
 from .gate import Gatekeeper
@@ -209,7 +210,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 got.why or "인증서는 있지만 서버가 아직 http 입니다. 관리 서버를 다시 켜세요.")))
         print("서버      " + ("[O] 열려 있음" if up else "[X] 열려 있지 않음 — 링크를 눌러도 안 열립니다. scripts\\admin_server.bat 을 실행하세요."))
         return 0 if ok else 1
-    if not split and port_busy(node.ipv4, port):
+    if not split and port_busy(node.ipv4, port) and not here(node.ipv4, port):      # 잠김 안내판은 관리 서버가 아님
         log.info("관리 서버가 이미 실행 중입니다(%s)", url)
         return 0
     pair = (str(cert_dir / "server.crt"), str(cert_dir / "server.key"))
@@ -251,6 +252,9 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     if control.active() is not None:
         log.error("관리 서버가 잠겨 있어 문을 닫은 채 해제만 기다립니다(%s). 풀려면 이 PC 에서 scripts\\admin_unlock.bat",
                   control.active().get("reason"))
+    # 나뉜 설치면 웹의 python 으로 띄움(방화벽이 그것만 태일넷에서 받고, 밖으로 나가는 것은 막음)
+    board = Board(node.ipv4, port, control.lock_file(), lambda: pair if https else ("", ""),
+                  exe=str(channel.root() / ".python" / "python" / "python.exe") if split else "")
     web_now: dict = {}                                   # 한 프로세스로 열 때의 웹 서버
     if split:                                            # 이 프로세스는 망에 열리지 않음 — 웹 쪽이 염
         if channel.outdated():
@@ -262,6 +266,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
 
         def republish() -> None:
             if control.active() is None:
+                board.leave()
                 chan.publish(link_dir, host=node.ipv4, port=port, https=https, name=node.dns_name)
         republish()
         reopen = republish
@@ -275,6 +280,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
             stop()
             if control.active() is not None:             # 잠긴 동안에는 포트를 열지 않음. 풀리면 Watcher 가 부름
                 return
+            board.leave()
             ctx = web.tls_context(*pair) if https else None
             srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx, node.dns_name)
             web_now.update(srv=srv, ctx=ctx, stamp=_stamp(pair[0]))
@@ -300,11 +306,18 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         time.sleep(1.0)
         stop()
 
+    def end_web() -> bool:
+        """웹을 끝내고 포트가 닫힌 것을 본 뒤, 그 자리에 안내판을 띄움."""
+        if split:
+            stop_web_task()
+        closed = gone(lambda: port_busy(node.ipv4, port) and not here(node.ipv4, port))
+        board.show(control.active())                     # 안 닫혔어도 띄움: 포트가 비면 그때 앉음
+        return closed
+
     keeper = Keeper(audit, Anchors(owner, repo), on_break=seal_broken)
     watcher = Watcher(control=control, gatekeeper=gk, audit=audit, integrity=Integrity(state),
                       lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert,
-                      anchor=keeper.kick, close=shut, down=down.set,
-                      stop_web=lambda: (stop_web_task() if split else True) and gone(lambda: port_busy(node.ipv4, port)))
+                      anchor=keeper.kick, close=shut, down=down.set, stop_web=end_web)
     sweeper = Sweeper(state, core.alarm, Recovery(state, now=time.time), control, audit, ring=core.ring, tell=alert, times=2)
     watcher.every(CHECK_SEC, sweeper.run)
     holder["watcher"] = watcher
@@ -316,6 +329,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     looked, updated = time.time(), Updated()
     try:
         while True:
+            board.show(control.active())                 # 잠긴 채 뜬 본체, 또는 안내판이 죽었을 때
             if want_https and time.time() - looked >= (cert.RETRY_SEC if got.why else cert.CHECK_SEC):
                 looked, was = time.time(), got.why
                 got = cert.ensure(node.dns_name, cert_dir)

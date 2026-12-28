@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from syncnote.admin_server import apps, control, guard, link, server, unlock
+from syncnote.admin_server import apps, board, control, guard, link, server, unlock
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
@@ -53,7 +53,8 @@ def pc(tmp_path, monkeypatch):
                                                                         "admin_server": {"port": port, "https": False}}))), daemon=True)
         t.start()
         return t
-    x.start, x.listening = start, lambda: server.port_busy("127.0.0.1", port)
+    x.start, x.listening = start, lambda: server.port_busy("127.0.0.1", port) and not board.here("127.0.0.1", port)
+    x.sign = lambda: board.here("127.0.0.1", port)      # 잠김 안내판(진짜 별도 프로세스)
     return x
 
 
@@ -65,15 +66,18 @@ def test_a_lockdown_takes_the_whole_server_down_and_it_comes_back_shut(pc):
     assert not t.is_alive() and pc.rc == [0] and not pc.listening()                 # 프로세스 몫의 run 이 끝남
     assert pc.again == [1] and pc.jobs == ["stop"]
     assert pc.told and "포트: 닫힘" in pc.told[0][1]
+    assert until(pc.sign)                                                      # 그 자리에 안내판
     n = len(pc.links)
     t = pc.start()                                                             # 작업 스케줄러가 다시 띄움
     time.sleep(1.5)
-    assert t.is_alive() and not pc.listening() and len(pc.links) == n and pc.again == [1]      # 닫힌 채 기다리고, 다시 끄고 켜기를 되풀이하지 않음
+    assert t.is_alive() and not pc.listening() and pc.sign() and len(pc.links) == n and pc.again == [1]      # 닫힌 채 기다리고, 다시 끄고 켜기를 되풀이하지 않음
     pc.c.raise_flag("unlock.request", **unlock.make_proof(KEY, pc.c.active(), time.time()))
     assert until(pc.listening) and pc.c.active() is None                            # 네 가지를 맞추면 그 자리에서 열림
     pc.c.engage("remote_ops", "시험", by="remote-ops")
     t.join(20)
-    assert not t.is_alive() and pc.again == [1, 1]
+    assert not t.is_alive() and pc.again == [1, 1] and until(pc.sign)
+    pc.c.release()
+    assert until(lambda: not pc.sign())                                        # 본체가 없어도 잠금이 없어지면 스스로 끝남
 
 
 def test_an_alarm_alone_does_not_take_it_down(pc):
@@ -85,6 +89,8 @@ def test_an_alarm_alone_does_not_take_it_down(pc):
     assert t.is_alive() and pc.listening() and not pc.again
     pc.c.engage("x", by="remote-ops")
     t.join(20)
+    pc.c.release()
+    until(lambda: not pc.sign())
 
 
 def test_the_web_process_is_ended_by_its_own_stop_task_first():
