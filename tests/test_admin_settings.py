@@ -4,7 +4,11 @@ import re
 from pathlib import Path
 
 import pytest
-import tomllib
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 from syncnote import settings_schema as S
 from syncnote.admin_server import apps
@@ -167,3 +171,15 @@ def test_no_config_yet(tmp_path):
     with pytest.raises(apps.AppError) as e:
         s.read()
     assert e.value.error == "no_config" and "error" in s.counts()
+
+
+def test_the_web_cannot_pick_an_arbitrary_model_or_a_value_outside_the_list(st):
+    """faster-whisper 는 Hugging Face 저장소 이름도 내려받음 — 웹에서는 알려진 모델만."""
+    base = st.read()["base"]
+    for key, val in (("transcribe.batch.model", "someone/any-model"), ("transcribe.realtime.model", "large-v3"),
+                     ("transcribe.batch.model", "C:/models/x")):
+        with pytest.raises(apps.AppError) as e:
+            st.plan({"base": base, "changes": {key: val}, "fill": False})
+        assert e.value.code == 400 and key in e.value.message, (key, val)
+    st.plan({"base": base, "changes": {"transcribe.batch.model": "medium"}, "fill": False})
+    st.plan({"base": base, "changes": {"transcribe.realtime.model": "base"}, "fill": False})

@@ -42,6 +42,24 @@ PC_ONLY: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), why) for p, 
 HIDDEN = re.compile(r".*token$|alfred\.expect_|.*username$")     # 값도 보내지 않음
 
 
+_MODEL = re.compile(r"transcribe\.\w+\.model")
+
+
+def _web_refuses(dotted: str, value: Any) -> str:
+    """웹에서 넣으면 안 되는 값의 이유. 괜찮으면 빈 글자.
+    - 허용 값 목록이 있는 설정은 그 안에서만(화면의 choices 와 같은 기준).
+    - 전사 모델은 알려진 이름만: faster-whisper 는 Hugging Face 저장소 이름도 받아 내려받으므로, 웹이 뚫렸을 때
+      아무 모델이나 받게 하지 않음(직접 만든 모델은 서버 PC 의 timetable_edit.bat 에서)."""
+    allowed = K.knowledge(dotted).allowed
+    if allowed and value not in allowed:
+        return f"{dotted} 는 {', '.join(map(str, allowed))} 가운데서 고르세요."
+    if _MODEL.fullmatch(dotted):
+        from ..transcribe.engine import MODEL_NOTES
+        if value not in MODEL_NOTES:
+            return f"{dotted} 는 웹에서 {', '.join(MODEL_NOTES)} 가운데서만 고를 수 있습니다. 다른 모델은 서버 PC에서 바꾸세요."
+    return ""
+
+
 def pc_only(dotted: str) -> str:
     """웹에서 못 바꾸는 이유. 바꿀 수 있으면 빈 글자."""
     return next((why for p, why in PC_ONLY if p.match(dotted)), "")
@@ -211,6 +229,8 @@ class SettingsStore:
             if pc_only(d) or _kind(snap.values.get(d, f.value)) == "other":
                 raise AppError("pc_only", f"{d} 는 서버 PC의 scripts\\timetable_edit.bat 에서 바꾸세요.")
             v = self._value(f, snap.values.get(d), v)
+            if why := _web_refuses(d, v):
+                raise AppError("settings_invalid", why)
             if d not in snap.values or v != snap.values[d]:
                 out[d] = v
             else:
