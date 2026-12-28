@@ -37,9 +37,10 @@ from .logging_setup import get as get_logger
 
 log = get_logger("updater")
 
-RESTART_TASKS = ("RecordSchedule", "RecordWatch", "RecordGuard", "StreamSchedule")
+RESTART_TASKS = ("RecordSchedule", "RecordWatch", "RecordGuard", "StreamSchedule", "AlfredAuto")
 TASK_BATS = {"RecordSchedule": "record_schedule.bat", "RecordWatch": "record_watch.bat",
-             "RecordGuard": "record_guard.bat", "StreamSchedule": "stream_schedule.bat"}
+             "RecordGuard": "record_guard.bat", "StreamSchedule": "stream_schedule.bat",
+             "AlfredAuto": "alfred_auto.bat"}
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 

@@ -360,7 +360,7 @@ def test_waiting_schedule_and_watch_recover_in_background(tmp_path, monkeypatch)
 
     cli, args, seen = _starts(tmp_path, monkeypatch, {"recording": {"timetable": [
         {"name": "자료구조", "day": "mon", "start": "09:00", "end": "10:00"}]}})
-    monkeypatch.setattr(sched, "wait_until", lambda _t: False)        # 대기 중 종료
+    monkeypatch.setattr(sched, "wait_until", lambda _t, **_k: False)  # 대기 중 종료
     assert cli.cmd_record_schedule(args) == 0
     with patch("syncnote.recorder.watcher.Watcher") as W:
         W.return_value.run = MagicMock(side_effect=KeyboardInterrupt)

@@ -29,6 +29,7 @@
       HomePrune       - 매일 백업이 확인된 홈 파일 정리 (config.toml 의 backup.home.prune.enabled)
       TerminalAudio   - (선택) -AudioAt 을 주면 매일 그 시각에 소리만 녹음
       StreamSchedule  - (선택) -Stream 을 주면 로그온 시 시작해 시간표대로 실시간 송출
+      AlfredAuto      - (선택) -Alfred 를 주면 로그온 시 시작해 시간표대로 Alfred 카메라를 창 없이 녹화
 
     중요:
       화면 캡처는 로그온된 세션이 있어야 합니다. 그래서 모든 작업을
@@ -79,6 +80,7 @@ param(
     [string]$AudioAt = "",
     [string[]]$AudioArgs = @(),
     [switch]$Stream,
+    [switch]$Alfred,
     [string]$User = $env:USERNAME,
     [string]$Folder = "\Sync Note",
     # 1 minute. A fix must reach the classroom PCs fast - at 60 the PC ran broken for
@@ -120,7 +122,7 @@ trap {
 }
 
 function Remove-All {
-    foreach ($name in @("EclassSync","RecordSchedule","RecordWatch","RecordGuard","TranscribeQueue","HomeBackup","HomePrune","TerminalAudio","StreamSchedule","AutoUpdate","RemoteOps","AdminServer")) {
+    foreach ($name in @("EclassSync","RecordSchedule","RecordWatch","RecordGuard","TranscribeQueue","HomeBackup","HomePrune","TerminalAudio","StreamSchedule","AlfredAuto","AutoUpdate","RemoteOps","AdminServer")) {
         if (Get-ScheduledTask -TaskPath "$Folder\" -TaskName $name -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskPath "$Folder\" -TaskName $name -Confirm:$false -ErrorAction Stop
             Write-Host "  삭제: $Folder\$name"
@@ -300,6 +302,17 @@ $RegisterAll = {
         $t.Delay = "PT3M"
         Register-One "StreamSchedule" (New-HiddenAction "stream_schedule.bat" @()) $t `
             "로그온 후 대기하다가 시간표대로 수업마다 실시간 송출합니다([stream])."
+    }
+
+    # --- Alfred 자동 녹화 (선택) ---
+    # 1분마다 다시 띄움(이미 돌면 IgnoreNew): 중단되거나 스스로 끝나도 곧 이어지게.
+    if ($Alfred) {
+        $t = New-ScheduledTaskTrigger -AtLogOn -User $User -ErrorAction Stop
+        $t.Delay = "PT2M"
+        $t.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+                -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition
+        Register-One "AlfredAuto" (New-HiddenAction "alfred_auto.bat" @()) $t `
+            "시간표와 상시 시간에 맞춰 Alfred 카메라를 창 없이 녹화합니다([alfred] auto_pc · auto_hours)."
     }
 }
 

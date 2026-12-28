@@ -23,6 +23,7 @@ fetch('/v2.5/device/camera?ctype=3').then(r=>r.json()).then(async d=>{
   let cam=d.devices.find(x=>x.jid===id)||d.devices[0]; if(M==='wrong') cam=d.devices.find(x=>x.jid!==id);
   T.setAttribute('aria-label',cam.label);
   if(M==='offline'){document.getElementById('t').textContent=cam.label+' Offline';return}
+  if(M==='offline-real'){T.removeAttribute('data-tour');T.setAttribute('role','button');T.setAttribute('aria-label',cam.label+' – Offline');return}
   const s=document.createElement('canvas'); s.width=480; s.height=640; const g=s.getContext('2d'); let n=0;
   const stop=M==='stall'&&opens===1?120:1e9;
   setInterval(()=>{if(n>stop)return; n++; g.fillStyle='hsl('+n%360+',80%,50%)'; g.fillRect(0,0,480,640)},50);
@@ -74,7 +75,7 @@ def go(site, tmp_path, monkeypatch, mode="", minutes=0.05, ready=16.0, dies=Fals
     cameras.put_in_session(s, "u-1/B")
     monkeypatch.setattr(capture, "inspect", lambda files, rep, exe: setattr(rep, "files", len(files)))
 
-    def start():
+    def start(_page):
         calls.append("start")
         return Proc(folder, dies)
 
@@ -128,6 +129,15 @@ def test_a_frozen_picture_is_reopened(site, tmp_path, monkeypatch, capsys):
     assert code == 0 and calls == ["start", "stop"] and "새로 연 횟수 1" in out, out
 
 
+def test_stops_when_the_pc_starts_recording(site, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(capture, "HALT_EVERY", 2.0)
+    real, asked = capture.run, []
+    monkeypatch.setattr(capture, "run", lambda **k: real(**k, halt=lambda: asked.append(1) or ("PC 가 시작" if len(asked) > 1 else "")))
+    code, calls, _f = go(site, tmp_path, monkeypatch, minutes=1)
+    out = said(capsys)
+    assert code == 0 and calls == ["start", "stop"] and "일찍 멈춤: PC 가 시작" in out and len(asked) == 2
+
+
 def test_switching_to_another_camera_midway_moves_the_files_away(tmp_path):
     class Page:
         def __init__(self):
@@ -164,3 +174,10 @@ def test_the_workflow_runs_the_checked_command():
     assert "alfred capture --state alfred_session.json" in wf and "--require" in wf and "TZ: Asia/Seoul" in wf
     rec = wf[wf.index("id: rec"):wf.index("Upload captured segments")]
     assert "|| true" not in rec and "${{ github.event.inputs.minutes }}" not in rec.split("run: |")[1]
+
+
+def test_a_real_offline_tile_says_offline_not_missing(site, tmp_path, monkeypatch, capsys):
+    """실제 뷰어의 꺼진 카메라 칸: data-tour 없음, aria-label='이름 – Offline'(2026-12-28 실측). 예전에는 '칸이 없음' 으로 잘못 알렸음."""
+    code, calls, _f = go(site, tmp_path, monkeypatch, "offline-real", ready=6)
+    out = said(capsys)
+    assert code == 1 and calls == [] and "카메라 상태: Offline" in out and "칸이 없음" not in out, out

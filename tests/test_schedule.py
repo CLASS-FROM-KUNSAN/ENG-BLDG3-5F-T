@@ -128,3 +128,39 @@ def test_describe_shows_language():
 def test_language_is_optional():
     slots = S.parse(TIMETABLE)
     assert all(s.language is None for s in slots)
+
+
+def test_waiting_recorder_picks_up_a_changed_config(tmp_path, monkeypatch):
+    """기다리는 동안 시간표·여유 시간을 고치면 다시 로그온하지 않아도 새 시각에 녹화한다."""
+    import os
+    import types
+
+    from syncnote import cli
+
+    toml, day = tmp_path / "config.toml", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][(datetime.now() + timedelta(days=1)).weekday()]
+
+    def write(pre, start="10:00", bad=False):
+        toml.write_text(f'[general]\ndata_dir = "{(tmp_path / "d").as_posix()}"\n[recording]\npre_roll_minutes = {pre}\n'
+                        f'[[recording.timetable]]\nname = "x"\nday = "{day}"\nstart = "{start}"\nend = "11:00"\n' + ("[[[" if bad else ""),
+                        encoding="utf-8")
+        os.utime(toml, ns=(0, len(waits) * 10**9 + 10**9))
+    waits: list[str] = []
+
+    def wait(when, *, stop_check=None, **_k):
+        waits.append(f"{when:%H:%M}")
+        if len(waits) == 1:
+            write(10)
+        elif len(waits) == 2:
+            write(10, bad=True)                     # 저장하다 깨진 파일
+        elif len(waits) == 3:
+            write(5, "10:30")
+        else:
+            return False
+        return not stop_check()
+    write(2)
+    monkeypatch.setattr(S, "wait_until", wait)
+    monkeypatch.setattr(cli, "_recover_on_start", lambda *a, **k: None)
+    args = types.SimpleNamespace(config=str(toml), show=False, once=False, no_upload=True, dry_run=True, lenient_config=True,
+                                 log_level=None, quiet=True)
+    assert cli.cmd_record_schedule(args) == 0
+    assert waits == ["09:58", "09:50", "09:50", "10:25"]

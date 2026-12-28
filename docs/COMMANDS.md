@@ -157,9 +157,9 @@
 `scripts\register_tasks.ps1` 이 등록합니다(자동: `doctor`/`setup`/시간표 저장 때 확인).
 **로그온한 경우에만 실행**이라 보통 관리자 권한이 필요 없습니다.
 
-등록되는 작업 이름(최대 11개, 설정에 따라 일부만):
+등록되는 작업 이름(최대 12개, 설정에 따라 일부만):
 `EclassSync` · `RecordSchedule` · `RecordWatch` · `RecordGuard` · `TranscribeQueue` ·
-`HomeBackup` · `HomePrune` · `TerminalAudio` · `StreamSchedule` · `AutoUpdate` · `RemoteOps`.
+`HomeBackup` · `HomePrune` · `TerminalAudio` · `StreamSchedule` · `AlfredAuto` · `AutoUpdate` · `RemoteOps`.
 
 - 확인: `py -m syncnote tasks status`
 - 지금 등록: `py -m syncnote tasks ensure`

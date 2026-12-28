@@ -37,7 +37,7 @@ log = get_logger("tasks")
 FOLDER = "\\Sync Note\\"
 EXPECTED = ("EclassSync", "RecordSchedule", "RecordWatch", "RecordGuard",
             "TranscribeQueue", "HomeBackup", "HomePrune", "AutoUpdate", "RemoteOps", "AdminServer")
-OPTIONAL = ("TerminalAudio", "StreamSchedule")
+OPTIONAL = ("TerminalAudio", "StreamSchedule", "AlfredAuto")
 ACCESS_DENIED = 5          # register_tasks.ps1 이 권한 부족일 때 돌려주는 코드
 UAC_CANCELLED = 1223       # 사용자가 UAC 창에서 '아니요'
 # 뒤에서 하는 자동 확인 간격: 정상이면 6시간, 고치지 못했으면 1시간 뒤 다시.
@@ -114,6 +114,9 @@ def optional_plan(repo: Path | None = None) -> tuple[list[str], list[str]]:
     if bool(cfg.get("stream.schedule_enabled", False)):
         flags.append("-Stream")
         names.append("StreamSchedule")
+    if bool(cfg.get("alfred.enabled", False)) and bool(cfg.get("alfred.auto_pc", True)):
+        flags.append("-Alfred")
+        names.append("AlfredAuto")
     # 원자적 한 번 할당: 두 번째 스레드가 '새 키 + 옛 계획'을 보는 창을 없앤다.
     _plan_cache = (key, (tuple(flags), tuple(names)))
     return flags, names
