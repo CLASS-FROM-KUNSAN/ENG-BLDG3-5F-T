@@ -41,8 +41,11 @@ class Status:
         return "차단 중 (config.toml [recording.triggers] detect_block = true). 풀 때까지 감지로는 녹화하지 않음" if self.block else "켜짐"
 
 
-def status(path: str | Path) -> Status:
-    """지금 상태. 파일을 쓰는 중이거나 문법이 깨져 못 읽으면 마지막으로 읽은 값(처음이면 기본값)."""
+def status(path: str | Path | None) -> Status:
+    """지금 상태. 파일을 쓰는 중이거나 문법이 깨져 못 읽으면 마지막으로 읽은 값(처음이면 기본값). path 가 없으면 기본 config.toml."""
+    if path is None:
+        from ..config import default_config_path
+        path = default_config_path()
     p = Path(path)
     try:
         raw = p.read_bytes()

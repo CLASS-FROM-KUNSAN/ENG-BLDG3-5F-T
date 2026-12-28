@@ -228,9 +228,10 @@ def clear(state_path: Path, *, sleep: Callable[[float], None] = time.sleep) -> t
         return True, "지울 Alfred 전용 브라우저 폴더가 없습니다."
     if any(in_use(p) for f in found for p in (f, *f.glob("*")) if p.is_dir()):
         return False, "Alfred 전용 창이 열려 있어 지우지 않았습니다. 창을 닫은 뒤 다시 하세요."
-    for p in found:
+    for n, p in enumerate(found):
         try:                                              # 이름부터 바꿈: 반만 지워진 폴더를 다음 로그인이 쓰지 않게
-            gone = p if ".deleting" in p.name else p.rename(p.with_name(f"{OWN}.deleting-{time.time_ns()}"))
+            # 번호도 붙임: Windows 시계는 거칠어 연달아 바꾸면 같은 이름이 나와 '이미 있음'으로 실패함(CI 실측)
+            gone = p if ".deleting" in p.name else p.rename(p.with_name(f"{OWN}.deleting-{time.time_ns()}-{os.getpid()}-{n}"))
         except OSError as exc:
             return False, f"다른 프로그램이 쓰고 있어 지우지 못했습니다({exc.strerror or exc}). 잠시 뒤 다시 하세요."
         for _ in range(6):                                # 닫은 직후에는 백신·브라우저가 파일을 잠깐 쥐고 있음
