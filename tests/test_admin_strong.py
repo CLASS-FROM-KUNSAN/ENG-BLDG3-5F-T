@@ -1,4 +1,4 @@
-"""서버 PC 전용 설정을 웹에서 바꾸기: 메일 코드 + PC 인증서 + 인증 앱이 모두 있어야 하고, 하나로는 아무것도 안 됨."""
+"""서버 PC 전용 설정을 웹에서 바꾸기: 메일 토큰 + PC 인증서 + 인증 앱이 모두 있어야 하고, 하나로는 아무것도 안 됨."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ class World:
         st, b = self.req("/api/strong/mail", {})
         assert st == 200, b
         self.chal = b["challenge"]
-        return re.search(r"코드 (\d{8})", self.mails[-1])[1]
+        return re.search(r"토큰\(.*\)\n(\S{24})\n", self.mails[-1])[1]
 
     def approve(self, **over):
         code = self.mail()
@@ -131,7 +131,7 @@ def test_all_three_change_a_pc_only_setting_once(w):
 @pytest.mark.parametrize("miss", ["mail", "sig", "code"])
 def test_two_of_three_is_not_enough(w, miss):
     w.save(admin_server__port=9000)
-    st, b = w.approve(**{miss: "00000000" if miss == "mail" else ""})
+    st, b = w.approve(**{miss: "x" * 24 if miss == "mail" else ""})
     assert st == 422, b
     assert w.save(admin_server__port=9000)[0] == 403 and "8787" in w.cfg.read_text(encoding="utf-8")
 
@@ -159,6 +159,19 @@ def test_a_code_belongs_to_one_change(w):
     assert w.req("/api/strong", {**body, "code": w.app()})[0] >= 400             # 같은 코드를 다시
 
 
+def test_the_token_mixes_every_kind_and_survives_copying(w):
+    seen = {strong.new_token() for _ in range(3000)}
+    assert len(seen) == 3000
+    for t in seen:
+        assert len(t) == strong.TOKEN_LEN and t[0].isalnum() and t[-1].isalnum() and t.isascii()
+        assert any(c.isupper() for c in t) and any(c.islower() for c in t) and any(c.isdigit() for c in t) and any(not c.isalnum() for c in t)
+        assert not set(t) & set("0O1lI@.:/-_*<>&\"' ")
+    assert set("".join(seen)) == set("".join(strong.KINDS))
+    w.save(admin_server__port=9000)
+    code = w.mail()                                                              # 붙여 넣다 줄바꿈·공백이 섞여도 됨
+    assert w.req("/api/strong", {"mail": f" {code[:12]}\n{code[12:]} ", "sig": sign(w.cert, PASS, w.chal), "code": w.app()})[0] == 200
+
+
 def test_mixing_with_an_ordinary_setting_does_not_weaken_it(w):
     st, b = w.save(recording__video__fps=9, admin_server__port=9000)
     assert b["strong"] and not w.save(recording__video__fps=9)[1]["strong"]
@@ -180,7 +193,7 @@ def test_the_code_ends_and_guessing_is_locked(w):
     sig = sign(w.cert, PASS, w.chal)
     app = w.app()
     for k in range(5):
-        st, b = w.req("/api/strong", {"mail": f"{(int(code) + 1 + k) % 10 ** 8:08d}", "sig": sig, "code": app})
+        st, b = w.req("/api/strong", {"mail": code[:-1] + "!" if k else code.swapcase(), "sig": sig, "code": app})
     assert st == 423
     w.t += 301
     w.save(admin_server__port=9000)

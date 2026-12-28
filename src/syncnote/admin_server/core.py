@@ -589,7 +589,7 @@ class _Call:
         return _json(200, {"alarm": a.public()})
 
     def _strong(self, path: str, s, data: dict, who: dict) -> Reply:
-        """서버 PC 전용 설정의 승인: 메일 코드 + 이 PC 의 인증서 서명 + 인증 앱 코드. 셋 다 같은 digest 에 묶임."""
+        """서버 PC 전용 설정의 승인: 메일 토큰 + 이 PC 의 인증서 서명 + 인증 앱 코드. 셋 다 같은 digest 에 묶임."""
         c, (digest, lines) = self.core, s.hard
         if not s.strong or not digest or digest != s.wants_digest:
             return _fail("nothing")
@@ -606,18 +606,18 @@ class _Call:
                 return _fail("strong_mail", str(exc))
             c.audit.add("확인 메일", detail=f"보냄 · {s.wants}", **who)
             return _json(200, got)
-        why = c.strong.check(s.sid, digest, str(data.get("mail", "")).strip().replace(" ", ""), str(data.get("sig", "")))
+        why = c.strong.check(s.sid, digest, "".join(str(data.get("mail", "")).split()), str(data.get("sig", "")))
         if why == "expired":
             return _fail("strong_expired")
         if why:
             left, lock = self._missed("strong", key="*")
-            what = "인증서" if why == "cert" else "메일 코드"
+            what = "인증서" if why == "cert" else "메일 토큰"
             c.audit.add("추가 인증", ok=False, detail=f"{what} {'잠김' if lock else '틀림'}", **who)
             if lock:
                 c.strong.drop(s.sid)
                 return _limited(lock)
             return _fail("strong_wrong", ("이 PC가 지금 쓰는 인증서가 아닙니다. 가장 최근에 발급한 파일인지 확인하세요." if why == "cert"
-                                          else "메일 코드가 맞지 않습니다.") + f" {left}번 더 틀리면 잠깁니다.", left=left, what=why)
+                                          else "메일 토큰이 맞지 않습니다.") + f" {left}번 더 틀리면 잠깁니다.", left=left, what=why)
         no = self._totp(data.get("code", ""), "추가 인증", who)      # 마지막에: 앞이 틀려 코드를 날리지 않게
         if no:
             return no
@@ -625,7 +625,7 @@ class _Call:
             return _fail("strong_expired")
         self.gk.passed("*", "strong")
         self.gk.approve(s, digest, strong=True)
-        c.audit.add("추가 인증", detail=f"메일 코드 · PC 인증서 · 인증 앱 · {s.wants} 승인", **who)
+        c.audit.add("추가 인증", detail=f"메일 토큰 · PC 인증서 · 인증 앱 · {s.wants} 승인", **who)
         return _json(200, {"approved": self.gk.approved(s)})
 
     def _approve(self, path: str, s, data: dict, who: dict) -> Reply:

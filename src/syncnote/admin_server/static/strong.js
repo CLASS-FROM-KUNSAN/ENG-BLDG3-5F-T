@@ -1,4 +1,4 @@
-/* 추가 인증 창 — 서버 PC 전용 설정을 바꿀 때만. 메일 코드 + 이 PC 가 발급한 인증서 + 인증 앱 코드.
+/* 추가 인증 창 — 서버 PC 전용 설정을 바꿀 때만. 메일 토큰 + 이 PC 가 발급한 인증서 + 인증 앱 코드.
    인증서 파일과 그 비밀번호는 이 브라우저 안에서만 쓰고 보내지 않음. 서버에는 이번 변경에 대한 서명만 감 */
 "use strict";
 const unb64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
@@ -23,7 +23,7 @@ function askStrong(what,by,cert){
     h.id="st-h";d.setAttribute("aria-labelledby","st-h");n.setAttribute("role","status");n.append(nt);e.setAttribute("role","alert");e.hidden=true;
     again.type=no.type=go.type="button";
     f.append(h,el("p","sub",`${what} 접속이나 보안에 관한 설정이 들어 있어 세 가지를 모두 확인합니다.`),n);
-    const mail=cell("st-mail","메일로 받은 코드 8자리",{inputMode:"numeric",autocomplete:"off",maxLength:9,className:"key"}),
+    const mail=cell("st-mail","메일로 받은 토큰 24자",{autocomplete:"off",autocapitalize:"none",spellcheck:false,maxLength:64,placeholder:"메일에서 복사해 붙여 넣기",className:"key"}),
       file=cell("st-file","이 PC의 인증서 파일(.cert.json)",{type:"file"}),
       pass=cell("st-pass","인증서 비밀번호",{type:"password",autocomplete:"off"}),
       code=cell("st-code","인증 앱 6자리 코드",{inputMode:"numeric",autocomplete:"one-time-code",maxLength:7,className:"key"});
@@ -40,12 +40,13 @@ function askStrong(what,by,cert){
     };
     const submit=async()=>{
       if(go.disabled)return;say("");
-      if(!chal){say("메일 코드를 먼저 받으세요.");return}
-      for(const [i,t] of [[mail,"메일 코드를 입력하세요."],...(key?[]:[[file,"인증서 파일을 고르세요."],[pass,"인증서 비밀번호를 입력하세요."]]),[code,"인증 앱 코드를 입력하세요."]])if(!i.value.trim()){say(t);i.focus();return}
+      if(!chal){say("메일 토큰을 먼저 받으세요.");return}
+      for(const [i,t] of [[mail,"메일로 받은 토큰을 붙여 넣으세요."],...(key?[]:[[file,"인증서 파일을 고르세요."],[pass,"인증서 비밀번호를 입력하세요."]]),[code,"인증 앱 코드를 입력하세요."]])if(!i.value.trim()){say(t);i.focus();return}
+      const token=mail.value.replace(/\s+/g,"");if(token.length!==24){say(`토큰은 24자인데 ${token.length}자가 들어 있습니다. 메일에서 전체를 다시 복사하세요.`);mail.focus();return}
       go.disabled=true;go.textContent="확인 중…";
       try{
         if(!key)key=await openCert(file.files[0],pass.value,cert);
-        const r=await call("/api/strong",{mail:mail.value.trim(),sig:await signWith(key,chal),code:code.value.trim()});
+        const r=await call("/api/strong",{mail:token,sig:await signWith(key,chal),code:code.value.trim()});
         if(r.ok){ok=true;showApproval(r.data.approved);d.close();return}
         code.value="";if(r.error==="strong_wrong"&&r.data.what==="mail")mail.value="";if(r.error==="strong_wrong"&&r.data.what==="cert")key=null;
         if(r.error==="strong_expired")chal="";

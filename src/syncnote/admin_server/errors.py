@@ -59,11 +59,11 @@ ERRORS: dict[str, tuple[int, str, str, bool]] = {
     "settings_invalid": (400, "이 값으로는 저장할 수 없습니다", "표시된 설정을 고친 뒤 다시 저장하세요.", False),
     "pc_only": (403, "웹에서 바꿀 수 없는 설정입니다", "서버 PC의 scripts\\timetable_edit.bat 에서 바꾸세요.", False),
     # 강한 승인(서버 PC 전용 설정)
-    "strong_only": (409, "추가 인증이 필요한 설정입니다", "메일 코드, PC 인증서, 인증 앱 코드가 모두 있어야 합니다.", False),
+    "strong_only": (409, "추가 인증이 필요한 설정입니다", "메일 토큰, PC 인증서, 인증 앱 코드가 모두 있어야 합니다.", False),
     "strong_alarm": (409, "경보 중에는 바꿀 수 없는 설정입니다", "경보를 끈 뒤 다시 하세요.", False),
     "strong_mail": (502, "확인 메일을 보내지 못했습니다", "서버 PC에서 scripts\\admin_cert.bat 을 실행해 메일을 다시 등록하세요.", False),
-    "strong_expired": (410, "메일 코드가 끝났습니다", "시간이 지났거나 바꿀 내용이 달라졌습니다. 메일 코드를 다시 받으세요.", False),
-    "strong_wrong": (422, "추가 인증이 맞지 않습니다", "메일 코드와 인증서를 확인하세요.", False),
+    "strong_expired": (410, "메일 토큰이 끝났습니다", "시간이 지났거나 바꿀 내용이 달라졌습니다. 메일 토큰을 다시 받으세요.", False),
+    "strong_wrong": (422, "추가 인증이 맞지 않습니다", "메일 토큰과 인증서를 확인하세요.", False),
     "save_pick": (500, "카메라를 적용하지 못했습니다", "서버 PC의 config.toml 이 열려 있거나 문법이 깨졌는지 확인하세요.", False),
     "save_switch": (500, "스위치를 바꾸지 못했습니다", "서버 PC의 config.toml 이 열려 있거나 문법이 깨졌는지 확인하세요.", False),
 }

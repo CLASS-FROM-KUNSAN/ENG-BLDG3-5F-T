@@ -68,7 +68,7 @@ class Issuer:
             return 1
         old = self.st.box()
         say("서버 PC 전용 설정을 웹에서 바꿀 때 쓸 메일과 이 PC 의 인증서를 등록합니다.")
-        say("웹에서는 메일 코드 · 인증서 · 인증 앱 코드가 모두 있어야 바꿀 수 있습니다." + (
+        say("웹에서는 메일 토큰 · 인증서 · 인증 앱 코드가 모두 있어야 바꿀 수 있습니다." + (
             " 새로 발급하면 예전 인증서 파일은 못 쓰게 됩니다." if old else ""))
         if not enroll._code(self.alarm, self.tries, "인증 앱의 6자리 코드(그만두려면 Enter): ", ask=self.ask, say=say):
             return 1
@@ -97,7 +97,7 @@ class Issuer:
         if old and now and enroll.yes(self.ask, f"메일은 {old['to']} 을(를) 그대로 쓸까요?"):
             box, pw = {k: old[k] for k in ("to", "from", "host", "port")}, now
         else:
-            say("\n코드를 보낼 메일 계정입니다. 본래 비밀번호가 아니라 메일 서비스에서 만든 '앱 비밀번호' 를 넣으세요.")
+            say("\n토큰을 보낼 메일 계정입니다. 본래 비밀번호가 아니라 메일 서비스에서 만든 '앱 비밀번호' 를 넣으세요.")
             say("Gmail 은 2단계 인증을 켠 뒤 https://myaccount.google.com/apppasswords 에서 만듭니다. "
                 "네이버·다음은 메일 설정에서 SMTP 사용도 켜야 합니다.")
             addr = bare(self.ask("보내는 메일 주소: "))

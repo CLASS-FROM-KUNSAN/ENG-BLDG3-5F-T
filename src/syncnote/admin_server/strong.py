@@ -1,6 +1,6 @@
 """강한 승인 — 서버 PC 전용 설정(settings.PC_ONLY)을 웹에서 바꿀 때만. 셋이 **모두** 맞아야 함.
 
-1. 메일 코드: 본체가 직접 보냄. 메일에 **바뀌는 설정과 값**을 적으므로, 화면이 거짓말을 해도 메일에서 드러남
+1. 메일 토큰(24자): 본체가 직접 보냄. 메일에 **바뀌는 설정과 값**을 적으므로, 화면이 거짓말을 해도 메일에서 드러남
 2. 이 PC 가 발급한 인증서: 개인 키는 비밀번호로 잠근 파일에만 있음(서버에는 공개 부분만). 브라우저가 이번 요청에 서명함
 3. 인증 앱 코드(core._totp)
 
@@ -18,6 +18,7 @@ import json
 import secrets as _rand
 import smtplib
 import ssl
+import string
 import threading
 import time
 from collections.abc import Callable
@@ -31,6 +32,9 @@ from ..logging_setup import get as get_logger
 log = get_logger("admin_server.strong")
 
 CODE_SEC, GAP_SEC, HOUR_MAX = 10 * 60, 30, 10
+TOKEN_LEN = 24
+# 메일에서 길게 눌러 복사하므로, 앱이 링크·주소로 바꾸거나 거기서 줄을 끊는 기호(@ . : / - _ * < > &)와 닮은 글자(0 O 1 l I)는 뺌
+KINDS = tuple("".join(c for c in k if c not in "0O1lI") for k in (string.ascii_uppercase, string.ascii_lowercase, string.digits)) + ("!#%+=?",)
 ISSUE = "서버 PC에서 scripts\\admin_cert.bat 을 실행하세요."
 FORMAT, ITER, DAYS = "sync-note-cert-v1", 600_000, 365
 
@@ -51,6 +55,15 @@ def mail_password() -> str:
 def app_mark(totp_secret: str) -> str:
     """지금 인증 앱의 표시. 비밀값은 160비트 무작위라 해시에서 되돌릴 수 없음."""
     return hashlib.sha256(b"sync-note-strong-app|" + totp_secret.encode()).hexdigest() if totp_secret else ""
+
+
+def new_token() -> str:
+    """메일 토큰: 대문자·소문자·숫자·특수기호가 모두 들어감. 양 끝은 글자나 숫자(기호로 끝나면 복사할 때 빠지기 쉬움)."""
+    every = "".join(KINDS)
+    while True:                                       # 조건에 맞을 때까지 통째로 다시 뽑음(자리를 고정하면 고르게 뽑히지 않음)
+        t = "".join(_rand.choice(every) for _ in range(TOKEN_LEN))
+        if all(any(c in k for c in t) for k in KINDS) and t[0] not in KINDS[3] and t[-1] not in KINDS[3]:
+            return t
 
 
 def mask(addr: str) -> str:
@@ -187,7 +200,7 @@ class Strong:
         d = self.box() if not why else None
         return {"ready": not why, "why": why, "id": cert_id(d["cert"]) if d else "", "to": mask(d["to"]) if d else ""}
 
-    # -- 메일 코드 ------------------------------------------------------------------
+    # -- 메일 토큰 ------------------------------------------------------------------
     def ask(self, sid: str, digest: str, lines: list[str], *, device: str, ip: str, server: str) -> dict:
         """코드를 만들어 메일로 보냄 → 화면에 줄 것. MailError."""
         d, t = self.box(), self.now()
@@ -201,12 +214,12 @@ class Strong:
                 raise MailError("한 시간에 보낼 수 있는 수를 넘었습니다. 나중에 다시 하세요.")
             self._sent.append(t)
             self._asks.pop(sid, None)
-        code = f"{_rand.randbelow(10 ** 8):08d}"
+        code = new_token()
         chal = f"{FORMAT}|{_rand.token_hex(16)}|{digest}|{cert_id(d['cert'])}"
         text = (f"관리 서버({server})에서 서버 PC 전용 설정을 바꾸려고 합니다.\n\n바뀌는 것\n" + "\n".join(f"- {x}" for x in lines)
                 + f"\n\n확인값 {digest[:8]}\n기기 {device} ({ip})\n시각 {datetime.fromtimestamp(t):%Y-%m-%d %H:%M:%S}\n\n"
-                f"코드 {code}\n\n위 내용이 직접 하려던 것과 다르면 코드를 넣지 말고, 관리 화면에서 긴급 잠금을 누르세요.\n"
-                f"코드는 {CODE_SEC // 60}분 안에 이 변경에만 한 번 쓸 수 있습니다. 아무에게도 알려 주지 마세요.\n")
+                f"토큰(전체를 복사해 붙여 넣으세요)\n{code}\n\n위 내용이 직접 하려던 것과 다르면 토큰을 넣지 말고, 관리 화면에서 긴급 잠금을 누르세요.\n"
+                f"토큰은 {CODE_SEC // 60}분 안에 이 변경에만 한 번 쓸 수 있습니다. 아무에게도 알려 주지 마세요.\n")
         self.send(d, self.password(), f"[sync-note] 서버 PC 전용 설정 변경 확인 ({digest[:8]})", text)
         with self._lock:
             self._asks[sid] = _Ask(digest, chal, hashlib.sha256(code.encode()).digest(), t + CODE_SEC)
