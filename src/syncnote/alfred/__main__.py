@@ -172,11 +172,28 @@ def cmd_login(args) -> int:
     acc, dev = _resolve_expect(args, ac)
     source = args.source or ("auto" if args.real_chrome else "own")
     try:
-        return login.run(login.Want(_viewer_url(args, cfg), acc, dev), state, wait=(args.wait or None),
-                         profile=args.chrome_profile, copy=args.copy_profile, browser=args.browser, source=source)
+        rc = login.run(login.Want(_viewer_url(args, cfg), acc), state, wait=(args.wait or None),
+                       profile=args.chrome_profile, copy=args.copy_profile, browser=args.browser, source=source)
+        if rc == 0:
+            from . import cameras
+            cameras.after_login(state, url=_viewer_url(args, cfg), device=dev, say=lambda t: print(t, flush=True))
+        return rc
     except RuntimeError as exc:                       # 브라우저가 없음 등 — 무엇을 할지 적혀 있음
         print(f"[alfred] [X] {exc}", flush=True)
         return 1
+
+
+def cmd_cameras(args) -> int:
+    """저장된 세션으로 카메라 목록을 다시 읽음. 고르는 것은 관리 창·관리 화면."""
+    from . import cameras
+    cfg, layout, _ac = _load(args)
+    try:
+        rows = cameras.scan(_session_path(args, layout), url=_viewer_url(args, cfg))
+    except cameras.Failed as exc:
+        print(f"[alfred] [X] {exc}", flush=True)
+        return 1
+    print(f"[alfred] [OK] 카메라 {len(rows)}대: " + (", ".join(c["name"] for c in rows) or "없음"), flush=True)
+    return 0
 
 
 def _resolve_expect(args, ac) -> tuple[str, str]:
@@ -206,7 +223,10 @@ def _gate(args, layout, ac, *, require: bool) -> list[str] | None:
         for p in problems:
             print(f"[alfred] [X] {p}")
         return problems
-    print("[alfred] [OK] 신원 일치 - 지정한 Alfred 계정/기기입니다.")
+    if idn.is_viewer_id(dev):
+        print("[alfred] [!] 기기 설정이 카메라가 아니라 브라우저의 ID 입니다. 어느 카메라인지는 확인하지 못했습니다. "
+              "관리 화면 2단계에서 카메라를 고르고 적용하세요.")
+    print("[alfred] [OK] 신원 일치 - 지정한 Alfred 계정/카메라입니다.")
     return None
 
 
@@ -217,7 +237,7 @@ def cmd_verify_session(args) -> int:
     if problems is None:
         return 0
     if not problems:   # 게이트-오프 + --require
-        print("[alfred] 신원 기대값이 설정되지 않아(게이트 꺼짐) --require 로 거부합니다.")
+        print("[alfred] 계정·카메라가 정해지지 않아 거부합니다. 관리 화면 2단계에서 카메라를 고르고 적용하세요.")
         return 2
     print("[alfred] 엉뚱한 세션/카메라일 수 있어 수집을 중단합니다.")
     return 1
@@ -243,6 +263,8 @@ def cmd_session_secret(args) -> int:
     cfg, layout, ac = _load(args)
     repo = args.repo or (f"{ac.owner}/{ac.repo}" if ac.owner and ac.repo else "")
     state = _session_path(args, layout)
+    if args.set and args.name == viewer.SECRET_NAME:        # 클라우드의 점검 기준도 같이. 세션만 바뀌면 옛 기준과 어긋나 녹화가 막힘
+        viewer.expect_to_secrets(ac.expect_account, ac.expect_device, repo=repo)
     viewer.session_to_secret(state_path=state, name=args.name, repo=repo, do_set=args.set)      # 실패하면 여기서 예외
     if args.set and not args.keep_browser and login.leftovers(state):
         ok, text = login.clear(state)                 # 올린 뒤에는 이 PC 에 로그인을 남겨 둘 까닭이 없음
@@ -342,16 +364,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--minutes", type=float, default=1.0)
     sp.add_argument("--headful", action="store_true", help="Xvfb 에 창을 그려 x11grab 로 잡히게")
     sp.add_argument("--expect-account", default="", help="기대 Alfred 계정(email 또는 appUserId) — 정확 일치")
-    sp.add_argument("--expect-device", default="", help="기대 기기 리소스 ID(device.resource) — 정확 일치")
+    sp.add_argument("--expect-device", default="", help="기대 카메라 ID — 정확 일치")
 
     sp = sub.add_parser("gui", help="Alfred 관리 창(PySide6) — scripts/alfred_admin.bat 로 실행")
     sp.set_defaults(func=cmd_gui)
+
+    sp = sub.add_parser("cameras", help="저장된 세션으로 카메라 목록을 다시 읽음(고르기는 관리 창·관리 화면)")
+    sp.set_defaults(func=cmd_cameras)
+    sp.add_argument("--state", default="")
+    sp.add_argument("--url", default="", help="웹뷰어 주소(기본: alfred.viewer_url)")
 
     sp = sub.add_parser("verify-session", help="저장된 세션이 지정한 계정/기기인지 정확 일치 검증")
     sp.set_defaults(func=cmd_verify_session)
     sp.add_argument("--state", default="")
     sp.add_argument("--expect-account", default="", help="기대 Alfred 계정(email 또는 appUserId)")
-    sp.add_argument("--expect-device", default="", help="기대 기기 리소스 ID(device.resource)")
+    sp.add_argument("--expect-device", default="", help="기대 카메라 ID")
     sp.add_argument("--require", action="store_true",
                     help="기대값이 하나도 없으면(게이트 꺼짐) 통과시키지 말고 거부(CI 용)")
 

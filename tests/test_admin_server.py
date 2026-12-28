@@ -1087,3 +1087,34 @@ def test_a_config_that_cannot_be_edited_reports_an_error(tmp_path):
     with pytest.raises(apps.AppError) as e:
         r.run("detect_off", {})
     assert e.value.error == "save_switch"
+
+
+def test_a_camera_is_chosen_from_the_list_and_applied_only_with_a_code(web):
+    from syncnote.alfred import cameras, identity
+    c, s, cfg = enter(web), web.x["session"], web.x["cfg"]
+    assert run(c, "cameras").status == 409                              # 세션이 없으면 목록도 없음
+    ls = {"x.email": "tester@example.com", identity.AUTH_KEY: json.dumps({"auth": {"uid": "u1", "email": "tester@example.com"}})}
+    s.write_text(json.dumps({"cookies": [], "origins": [{"origin": "https://alfred.camera", "localStorage": [
+        {"name": k, "value": v} for k, v in ls.items()]}]}), encoding="utf-8")
+    assert run(c, "cameras").status == 202 and "cameras" in web.x["calls"][-1]        # 읽기는 승인 없이
+    settle(c)
+    s.with_name(cameras.FILE).write_text(json.dumps({"at": 1, "uid": "u1", "email": "tester@example.com", "cameras": [
+        {"id": "u1/CamSecretA", "name": "앞문", "model": ""}, {"id": "u1/CamSecretB", "name": "뒷문", "model": ""}]}), encoding="utf-8")
+    r = c.req("GET", "/api/alfred")
+    p = r.json["pick"]
+    assert [x["text"] for x in p["cameras"]] == ["앞문", "뒷문"] and "CamSecret" not in json.dumps(r.json) and "tester@" not in json.dumps(r.json)
+    before = cfg.read_bytes()
+    good = {"account": p["accounts"][0]["key"], "camera": p["cameras"][1]["key"]}
+    assert run(c, "pick", account=good["account"], camera="u1/CamSecretB").status == 400      # 목록의 열쇠만
+    r = run(c, "pick", **good)
+    assert r.status == 403 and "뒷문" in r.json["summary"] and cfg.read_bytes() == before      # 코드 없이는 안 바뀜
+    assert c.req("POST", "/api/approve/request", {}).status == 200
+    assert c.req("POST", "/api/approve", {"code": web.x["gh"].code}).status == 200
+    assert run(c, "pick", account=good["account"], camera=p["cameras"][0]["key"]).status == 403      # 승인한 카메라만
+    assert run(c, "pick", **good).status == 202
+    text = cfg.read_text(encoding="utf-8")
+    assert 'expect_device = "u1/CamSecretB"' in text and 'expect_account = "tester@example.com"' in text
+    assert identity.session_identity(s).camera == "u1/CamSecretB"
+    d = c.req("GET", "/api/alfred").json
+    assert d["next"] == 2 and not d["verified"]
+    assert "CamSecret" not in json.dumps(c.req("GET", "/api/overview").json)

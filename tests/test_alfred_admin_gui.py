@@ -299,3 +299,36 @@ def test_detect_switch_writes_the_file_and_follows_the_web(window):
     detect.set_block(cfg, False)                  # 웹에서 풀거나 손으로 고침
     w._sync_detect()
     assert not w.detect_cb.isChecked()
+
+
+def test_camera_boxes_fill_after_login_and_apply_to_the_config(window, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from syncnote import settings_schema
+    from syncnote.alfred import cameras, identity
+    w, sess = window
+    cfg = sess.with_name("config.toml")
+    cfg.write_text("[alfred]\nenabled = true\n", encoding="utf-8")
+    monkeypatch.setattr("syncnote.config.default_config_path", lambda: cfg)
+
+    def load(_cp):
+        t = settings_schema.current_values(cfg.read_text(encoding="utf-8"))
+        return SimpleNamespace(expect_account=t.get("alfred.expect_account", ""), expect_device=t.get("alfred.expect_device", "")), sess, "o/r", "", ""
+    monkeypatch.setattr(a, "_load_config", load)
+    assert w.cam_box.currentText() == "목록 없음" and not w.actions_["pick_btn"].isEnabled()
+    _app, w = a.build_window(None)
+    ls = {"x.email": "t@example.com", identity.AUTH_KEY: json.dumps({"auth": {"uid": "u1", "email": "t@example.com"}})}
+    sess.write_text(json.dumps({"origins": [{"origin": "https://alfred.camera", "localStorage": [
+        {"name": k, "value": v} for k, v in ls.items()]}]}), encoding="utf-8")
+    sess.with_name(cameras.FILE).write_text(json.dumps({"at": 1, "uid": "u1", "email": "t@example.com", "cameras": [
+        {"id": "u1/A", "name": "앞문", "model": ""}, {"id": "u1/B", "name": "뒷문", "model": ""}]}), encoding="utf-8")
+    w._refresh()                                             # 1단계가 끝나면 부르는 것
+    assert w.acc_box.currentText() == "t@example.com" and not w.actions_["pick_btn"].isEnabled()      # 여러 대면 사람이 고름
+    w.cam_box.setCurrentIndex(2)
+    w._sync_pick()
+    assert w.actions_["pick_btn"].isEnabled()
+    w.on_pick()
+    assert 'expect_device = "u1/B"' in cfg.read_text(encoding="utf-8") and identity.session_identity(sess).camera == "u1/B"
+    assert w.cam_box.currentText() == "뒷문" and not w.actions_["pick_btn"].isEnabled()
+    w.close()

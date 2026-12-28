@@ -69,6 +69,10 @@ def alfred_argv(action: str, *, config: str | None = None, state: str | None = N
             argv += ["--wait", str(wait)]
     elif action == "forget":
         argv += ["login", "--forget"]
+    elif action == "cameras":
+        argv += ["cameras"]
+        if state:
+            argv += ["--state", str(state)]
     elif action == "verify-session":
         argv += ["verify-session"]
         if state:
@@ -140,20 +144,20 @@ PREFERRED_SIZE_WH = (920, 820)      # 원하는 크기 — 실제로는 작업 �
 
 # admin_window.ui 에서 찾는 위젯. 이름을 바꾸면 창이 동작하지 않습니다(테스트가 확인).
 ACTION_BUTTONS = ("login_btn", "verify_btn", "secret_btn", "cloud_btn",
-                  "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn", "forget_btn")
+                  "doctor_btn", "view_btn", "upload_btn", "settings_btn", "folder_btn", "forget_btn", "pick_btn", "cams_btn")
 # 브라우저 선택 칸의 항목 순서(admin_window.ui 의 browser_box 와 같아야 함) → --browser 값
 BROWSER_ITEMS = ("auto", "chrome", "edge")
 
 REQUIRED_WIDGETS = (
     "pill", "sessionBar", "sess_state", "sess_lbl", "info_lbl", "miss_banner",
-    "copy_cb", "browser_box", "profile_edit", "wait_spin", "acc_edit", "dev_edit", "min_spin", "dry_cb",
+    "copy_cb", "browser_box", "profile_edit", "wait_spin", "acc_box", "cam_box", "min_spin", "dry_cb",
     "detect_cb",
     "log", "stop_btn", "clear_btn", "copy_btn", "theme_box",
     *ACTION_BUTTONS,
     *(f"step{n}" for n in STEPS), *(f"step{n}_badge" for n in STEPS),
 )
 # 저장된 세션 파일을 읽는 동작 — 세션이 있어야 켬. 4단계(클라우드)는 이미 올린 시크릿으로도 돌아 무관.
-NEEDS_SESSION = frozenset({"verify_btn", "secret_btn", "view_btn"})
+NEEDS_SESSION = frozenset({"verify_btn", "secret_btn", "view_btn", "pick_btn", "cams_btn"})
 # 신원 게이트: 2단계 점검을 통과해야 켬(엉뚱한 계정·카메라 세션을 시크릿으로 올리지 않게).
 NEEDS_VERIFIED = frozenset({"secret_btn"})
 
@@ -205,7 +209,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
     from .. import qt_theme
     from ..qt_screen import ScreenKeeper
     from ..recorder import detect
-    from . import login
+    from . import cameras, login
 
     PREFERRED_SIZE = QSize(*PREFERRED_SIZE_WH)
     ac, session_path, repo, cfg_display, data_dir = _load_config(config_path)
@@ -291,8 +295,9 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             self.browser_box: QComboBox = f(QComboBox, "browser_box")
             self.profile_edit: QLineEdit = f(QLineEdit, "profile_edit")
             self.wait_spin: QSpinBox = f(QSpinBox, "wait_spin")
-            self.acc_edit: QLineEdit = f(QLineEdit, "acc_edit")
-            self.dev_edit: QLineEdit = f(QLineEdit, "dev_edit")
+            self.acc_box: QComboBox = f(QComboBox, "acc_box")
+            self.cam_box: QComboBox = f(QComboBox, "cam_box")
+            self.picks = ""
             self.min_spin: QSpinBox = f(QSpinBox, "min_spin")
             self.dry_cb: QCheckBox = f(QCheckBox, "dry_cb")
             self.detect_cb: QCheckBox = f(QCheckBox, "detect_cb")
@@ -308,12 +313,13 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                 ("doctor_btn", self.on_doctor), ("view_btn", self.on_view),
                 ("upload_btn", self.on_upload), ("settings_btn", self.on_settings),
                 ("folder_btn", self.on_folder), ("forget_btn", self.on_forget),
+                ("pick_btn", self.on_pick), ("cams_btn", self.on_cams),
             ):
                 b: QPushButton = f(QPushButton, name)
                 b.clicked.connect(slot)
                 self.actions_[name] = b
             theme: QComboBox = f(QComboBox, "theme_box")
-            for x in (self.wait_spin, self.min_spin, theme, self.browser_box):
+            for x in (self.wait_spin, self.min_spin, theme, self.browser_box, self.acc_box, self.cam_box):
                 qt_theme.no_wheel(x)
             theme.setCurrentIndex(list(qt_theme.MODES).index(qt_theme.mode()))
             theme.activated.connect(lambda i: qt_theme.set_mode(list(qt_theme.MODES)[i]))
@@ -333,17 +339,10 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             path_lbl: QLabel = f(QLabel, "sess_lbl")
             path_lbl.setToolTip(f"데이터 폴더  {data_dir}")
             Elider(path_lbl, str(session_path))      # 가운데를 줄여 파일 이름이 보이게
-            self.acc_edit.setText(ac.expect_account)
-            self.dev_edit.setText(ac.expect_device)
+            self.acc_box.activated.connect(self._sync_pick)
+            self.cam_box.activated.connect(self._sync_pick)
 
-            miss = required_missing(ac)
-            banner: QLabel = f(QLabel, "miss_banner")
-            banner.setVisible(bool(miss))
-            if miss:
-                banner.setText("⚠ 필수 Alfred 설정이 비어 있습니다: alfred."
-                               + ", alfred.".join(miss)
-                               + "   →   ‘설정 편집기’로 채우세요(엉뚱한 카메라 수집 방지).")
-
+            self.banner: QLabel = f(QLabel, "miss_banner")
             self._sync_dry(self.dry_cb.isChecked())
             self._refresh()
 
@@ -428,6 +427,49 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             secret.setToolTip("gh 로 세션 시크릿을 설정합니다(외부 전송 — 확인 후 실행)." if verified
                               else "2단계 세션 점검을 통과해야 올릴 수 있습니다(신원 게이트).")
             self.stop_btn.setEnabled(running)
+            self._sync_pick()
+
+        def _sync_pick(self, *_a) -> None:
+            """계정·카메라 고르기 칸. 목록이나 설정이 바뀐 때만 다시 채움(고르는 중에 되돌아가지 않게)."""
+            now, _path, *_rest = _load_config(config_path)
+            p = cameras.options(session_path, now.expect_account, now.expect_device, full=True)
+            sign = repr((p["accounts"], p["cameras"], p["account"], p["camera"]))
+            if sign != self.picks:
+                self.picks = sign
+                for box, rows, cur, none in ((self.acc_box, p["accounts"], p["account"], "계정 없음"),
+                                             (self.cam_box, p["cameras"], p["camera"], "카메라를 고르세요" if p["cameras"] else "목록 없음")):
+                    box.clear()
+                    if not rows or not cur and box is self.cam_box and len(rows) > 1:      # 여럿이면 사람이 고르게
+                        box.addItem(none, "")
+                    for r in rows:
+                        box.addItem(r["text"], r["key"])
+                    box.setCurrentIndex(max(0, box.findData(cur)) if cur else 0)
+            a, c = self.acc_box.currentData(), self.cam_box.currentData()
+            same = p["applied"] and a == p["account"] and c == p["camera"]
+            self.actions_["pick_btn"].setEnabled(self.proc is None and bool(a and c) and not same)
+            self.actions_["pick_btn"].setToolTip(
+                "적용돼 있습니다." if same else "고른 계정·카메라를 config.toml 과 세션에 적습니다." if c
+                else "예전에 적은 기기 값은 브라우저의 ID 입니다. 카메라를 다시 고르세요." if p["old"] and p["cameras"]
+                else "카메라를 고르세요." if p["cameras"] else "먼저 목록을 읽으세요(1단계 로그인 뒤 자동, 또는 '목록 다시 읽기').")
+            miss = required_missing(now)
+            self.banner.setVisible(bool(miss))
+            if miss:
+                self.banner.setText("⚠ 필수 Alfred 설정이 비어 있습니다: alfred." + ", alfred.".join(miss)
+                                    + "   →   2단계에서 카메라를 고르고 적용하세요(엉뚱한 카메라 수집 방지).")
+
+        def on_pick(self) -> None:
+            try:
+                name = cameras.apply(toml_path, session_path, self.acc_box.currentData() or "", self.cam_box.currentData() or "")
+            except (cameras.Failed, OSError, ValueError) as exc:
+                self.append(f"[관리] 적용하지 못했습니다: {exc}")
+            else:
+                self.append(f"[관리] 카메라 적용: {name}. config.toml 과 세션에 적었습니다. 이제 세션 점검을 하세요.")
+                self.done -= {2, 3, 4}
+                self.failed = None
+            self._refresh()
+
+        def on_cams(self) -> None:
+            self._start(self._av("cameras"), "카메라 목록 읽기")
 
         def _confirm(self, text: str) -> bool:
             btn = QMessageBox.question(self, "확인", text,
@@ -505,14 +547,10 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
                                   wait=self.wait_spin.value()), "로그인 · 세션 저장", step=1)
 
         def on_verify(self) -> None:
-            self._start(self._av("verify-session",
-                                  expect_account=self.acc_edit.text().strip(),
-                                  expect_device=self.dev_edit.text().strip()), "세션 점검", step=2)
+            self._start(self._av("verify-session") + ["--require"], "세션 점검", step=2)      # 카메라를 안 골랐으면 통과 못 함
 
         def on_view(self) -> None:
-            self._start(self._av("view", minutes=1,
-                                  expect_account=self.acc_edit.text().strip(),
-                                  expect_device=self.dev_edit.text().strip()), "라이브뷰 열기")
+            self._start(self._av("view", minutes=1), "라이브뷰 열기")
 
         def on_secret(self) -> None:
             if 2 not in self.done:                    # 버튼이 잠겨 있지만 한 번 더(신원 게이트)
@@ -521,7 +559,7 @@ def build_window(config_path: str | None = None):  # noqa: C901, PLR0915
             if not repo:
                 self.append("[관리] 레포가 설정되지 않았습니다(alfred.owner/repo 또는 github).")
                 return
-            if not self._confirm(f"세션을 GitHub 시크릿(ALFRED_SESSION_B64)으로 올립니다.\n"
+            if not self._confirm(f"세션과 고른 계정·카메라를 GitHub 시크릿(ALFRED_SESSION_B64 · ALFRED_EXPECT_*)으로 올립니다.\n"
                                  f"레포: {repo}\n올린 뒤 이 PC 의 Alfred 전용 브라우저 폴더를 지웁니다.\n계속할까요?"):
                 return
             self._start(self._av("session-secret", repo=repo), "시크릿 업로드", step=3)

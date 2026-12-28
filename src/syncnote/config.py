@@ -593,7 +593,7 @@ DEFAULTS: dict[str, Any] = {
         "viewer_url": "",                # 비우면 alfred.camera/webapp/viewer/ 기본
         # 신원 게이트(엉뚱한 카메라 수집 방지, 정확 일치) — enabled=true 면 필수.
         "expect_account": "",            # 로그인 email 또는 appUserId (env ALFRED_EXPECT_ACCOUNT)
-        "expect_device": "",             # ac.viewer.device.resource (env ALFRED_EXPECT_DEVICE)
+        "expect_device": "",             # 카메라 ID. 관리 화면 2단계가 적음 (env ALFRED_EXPECT_DEVICE)
     },
 }
 

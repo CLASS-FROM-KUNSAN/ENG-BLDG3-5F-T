@@ -1,8 +1,8 @@
 /* GET /api/alfred?since=N[&poll] · POST /api/alfred/run {action,opts} · POST /api/alfred/stop */
 "use strict";
 let S=null,seq=0,timer=0,lost=false,turn=0;
-const WHAT={login:"서버 PC에서 로그인 창을 열고 세션을 새로 저장합니다.",secret:"카메라 세션을 GitHub 시크릿으로 보내고, 서버 PC의 Alfred 전용 브라우저를 지웁니다.",
-  cloud:"클라우드에서 녹화하고 결과를 릴리스에 올립니다.",upload:"쌓인 녹화 조각을 릴리스에 올립니다.",detect_on:"서버 PC에서 정해 둔 프로그램이 열리면 다시 자동으로 녹화합니다."};
+const WHAT={login:"서버 PC에서 로그인 창을 열고 세션을 새로 저장합니다.",secret:"카메라 세션과 고른 계정·카메라를 GitHub 시크릿으로 보내고, 서버 PC의 Alfred 전용 브라우저를 지웁니다.",
+  cloud:"클라우드에서 녹화하고 결과를 릴리스에 올립니다.",upload:"쌓인 녹화 조각을 릴리스에 올립니다.",pick:"고른 계정과 카메라를 서버 PC의 config.toml과 세션에 적습니다.",detect_on:"서버 PC에서 정해 둔 프로그램이 열리면 다시 자동으로 녹화합니다."};
 const btn=a=>$(`[data-act=${a}]`);
 const WORD={todo:"대기",next:"다음 할 일",running:"실행 중",done:"완료",failed:"실패"},MARK={running:"…",done:"✓",failed:"!"};
 let flipping=false,focus=null,open=new Set(),shownAt=0;
@@ -12,7 +12,7 @@ const stateOf=n=>S.running&&S.running_step===n?"running":S.failed===n?"failed":S
 function why(a){
   if(S.running)return `${S.running} 작업이 끝나면 실행할 수 있습니다.`;
   if(a==="verify"&&!S.session)return "1단계에서 세션을 먼저 저장하세요.";
-  if(a==="verify"&&!S.expect_ready)return "기대 계정·기기가 비어 있습니다. 서버 PC의 설정 편집기에서 채우세요.";
+  if(a==="verify"&&!S.expect_ready)return "위에서 카메라를 고르고 적용하세요.";
   if(a==="secret"&&!S.verified)return "2단계 점검을 통과해야 올릴 수 있습니다.";
   return "";
 }
@@ -41,11 +41,27 @@ function draw(){
   up.className="btn"+(dry?"":" btn-warn");if(!dry)btn("cloud").className="btn btn-warn";
   $("#cloud-tag").hidden=dry;$("#cloud-desc").textContent=dry?"녹화만 해 보고 업로드하지 않습니다.":"녹화한 뒤 릴리스에 올립니다.";
   $("#stop").disabled=!run;
+  drawPick(run);
   const sw=$("#detect");sw.checked=s.detect_off;sw.disabled=flipping||!s.watch_on;
   $("#detect-text").textContent=!s.watch_on?"설정(config.toml)의 recording.triggers.watch 가 꺼져 있어 감지 녹화를 하지 않습니다.":s.detect_off?`차단 중입니다. 풀 때까지 프로그램이 열려도 녹화하지 않습니다. 시간표 녹화와 수동 녹화는 그대로입니다.`:"서버 PC에서 정해 둔 프로그램(Zoom, Chrome 등)이 열리면 자동으로 녹화합니다. 차단하면 감지로 시작한 녹화도 저장하고 끝냅니다.";
   $("#forget").disabled=run||!s.own.length;
   $("#own").textContent=s.own.length?`서버 PC에 남아 있습니다(${s.own.join(", ")}). 그 안에 Google 로그인이 있습니다. 시크릿으로 올리면 자동으로 지워집니다.`:"없습니다. 평소 브라우저에서 로그인을 가져오지 못했을 때만 만들어집니다.";
 }
+/* 카메라 고르기. 목록이 바뀔 때만 다시 그림(고르는 중에 되돌아가지 않게). 값은 열쇠뿐, 진짜 ID 는 서버에만 있음 */
+let picked="";
+function drawPick(run){
+  const p=S.pick,A=$("#pick-acc"),K=$("#pick-cam"),sign=JSON.stringify([p.accounts,p.cameras,p.account,p.camera]);
+  const fill=(e,rows,now,none)=>{e.replaceChildren(...[...(now?[]:[["",none]]),...rows.map(r=>[r.key,r.text])].map(([v,t])=>{const o=el("option","",t);o.value=v;return o}));e.value=now};
+  if(sign!==picked){picked=sign;fill(A,p.accounts,p.account||(p.accounts[0]||{}).key||"","계정 없음");fill(K,p.cameras,p.camera||(p.cameras.length===1?p.cameras[0].key:""),p.cameras.length?"카메라를 고르세요":"목록 없음")}
+  A.disabled=run||!p.accounts.length;K.disabled=run||!p.cameras.length;$("#cams").disabled=run||!S.session;
+  const same=p.applied&&A.value===p.account&&K.value===p.camera;
+  $("#pick").disabled=run||!A.value||!K.value||same;$("#pick").className="btn"+(!same&&S.session&&!run&&K.value?" btn-primary":"");
+  if($("#pick").matches(".btn-primary"))btn("verify").className="btn";          // 다음 할 일은 하나만
+  $("#pick-text").textContent=!S.session?"1단계에서 세션을 저장하면 카메라 목록을 자동으로 읽어 옵니다.":!p.read?"아직 카메라 목록이 없습니다. 목록 다시 읽기를 누르세요.":!p.cameras.length?"이 계정에 카메라가 없습니다. 휴대폰의 Alfred 앱이 같은 계정으로 켜져 있는지 확인하세요.":same?"적용돼 있습니다. 클라우드 녹화는 이 카메라만 띄웁니다.":p.old?"예전에 적은 기기 값은 카메라가 아니라 브라우저의 ID입니다. 카메라를 다시 고르고 적용하세요.":"녹화할 카메라를 고르고 적용하세요.";
+}
+for(const i of ["#pick-acc","#pick-cam"])$(i).addEventListener("change",()=>S&&draw());
+$("#cams").addEventListener("click",()=>run("cameras"));
+$("#pick").addEventListener("click",()=>run("pick"));
 /* 되돌릴 수 없는 일을 하기 전에 한 번 더 물음 */
 function sure(title,text,label,go){
   const d=el("dialog"),f=el("div","dialog-body"),h=el("h2","",title),a=el("div","dialog-acts"),no=el("button","btn","취소"),yes=el("button","btn btn-danger",label);
@@ -74,6 +90,7 @@ async function run(action){
   msg("");let opts={};
   if(action==="login"){const w=num("#wait",10,600,"로그인 대기");if(w===null)return;opts={browser:$("[name=browser]:checked").value,profile:$("#profile").value.trim()||"Default",wait:w,copy_profile:$("#copy").checked}}
   if(action==="cloud"){const m=num("#minutes",1,350,"녹화 길이");if(m===null)return;opts={minutes:m,dry_run:$("#dry").checked}}
+  if(action==="pick")opts={account:$("#pick-acc").value,camera:$("#pick-cam").value};
   if(action==="upload")opts={dry_run:$("#dry").checked};
   const r=await guarded("/api/alfred/run",{action,opts},WHAT[action]);
   await load(false);if(r&&!r.ok)msg(failText(r));

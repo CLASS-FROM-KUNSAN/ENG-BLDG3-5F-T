@@ -1966,5 +1966,6 @@ viewer_url = ""
 # 기대 Alfred 계정: 로그인 email 또는 appUserId. 세션 신원과 정확히 같아야 수집.
 expect_account = ""
 
-# 기대 기기 리소스 ID: ac.viewer.device.resource(어느 카메라인지). 정확히 같아야 수집.
+# 녹화할 카메라 ID. 직접 적지 말고 Alfred 관리 화면(웹·창)의 2단계에서 목록을 보고 고르세요(이 줄과 세션을 같이 고침).
+# 예전 안내대로 적은 ivuu31WebViewer… 는 카메라가 아니라 브라우저의 ID 라서, 어느 카메라인지 확인하지 못합니다.
 expect_device = ""

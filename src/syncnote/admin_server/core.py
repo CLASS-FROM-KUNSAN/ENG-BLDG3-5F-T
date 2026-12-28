@@ -522,7 +522,7 @@ class _Call:
             self.core.alfred.validate(action, opts)
             if not apps.needs_approval(action, opts):
                 return None
-            extra = [f"{k}={opts[k]}" for k in ("minutes", "dry_run") if k in opts]
+            extra = [self.core.alfred.describe_pick(opts)] if action == "pick" else [f"{k}={opts[k]}" for k in ("minutes", "dry_run") if k in opts]
             return apps.TITLES[action] + (f" ({', '.join(extra)})" if extra else "")
         if path == "/api/settings":
             return self.core.settings.describe(data)

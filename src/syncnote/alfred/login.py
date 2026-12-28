@@ -50,8 +50,7 @@ class Want:
     """무엇이 있어야 로그인된 것인가."""
 
     url: str
-    account: str = ""
-    device: str = ""
+    account: str = ""           # 카메라는 로그인한 뒤에 고르므로 여기서 보지 않음(cameras.py)
 
     def problem(self, state: dict, at: str) -> str:
         """모자란 것. 다 됐으면 빈 글."""
@@ -62,7 +61,7 @@ class Want:
         who = identity.of_state(state)
         if not (who.email or who.user_id):
             return "Alfred 계정이 보이지 않음(로그인 안 됨)"
-        return " / ".join(identity.verify(who, expect_account=self.account, expect_device=self.device))
+        return " / ".join(identity.verify(who, expect_account=self.account))
 
 
 # ---------------------------------------------------------------------------
