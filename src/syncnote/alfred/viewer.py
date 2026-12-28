@@ -271,8 +271,16 @@ def open_live_view(*, url: str = DEFAULT_URL, state_path: Path, keep_sec: float,
         page.goto(url, wait_until="domcontentloaded")
         # TODO(러너 실측): 카메라 라이브뷰를 최대화/전체화면으로 여는 클릭. UI 셀렉터는 로그인한
         # 실제 페이지를 러너에서 보며 확정합니다. 지금은 첫 페이지를 그대로 유지.
-        log.info("Alfred 라이브뷰 유지 %.0f초 (그동안 alfred record 가 x11grab) ...", keep_sec)
-        time.sleep(float(keep_sec))
+        from .popups import Closer
+        closer = Closer(page, home=url)              # 할인 광고·튜토리얼 등 카메라를 가리는 팝업(몇 개든)
+        t0 = time.monotonic()
+        clear = closer.clear(within=min(30.0, float(keep_sec)))
+        log.info("Alfred 라이브뷰 유지 %.0f초 (그동안 alfred record 가 x11grab) — 팝업 %s", keep_sec,
+                 "없음" if not closer.actions else f"{len(closer.actions)}번 처리" + ("" if clear else ", 아직 가림"))
+        closer.watch(max(0.0, float(keep_sec) - (time.monotonic() - t0)))      # 녹화 중에 새로 뜨는 것도
+        if closer.actions:
+            log.info("팝업 처리 %d번: %s", len(closer.actions),
+                     ", ".join(f"{a['what']}({a['rung']})" for a in closer.actions[:10]))
         browser.close()
 
 
