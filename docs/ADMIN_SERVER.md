@@ -129,7 +129,7 @@ http 로 열렸으면 `scripts\admin_link.bat` 이나 `doctor.bat` 의 `관리 �
 
 ### 추가 인증 — 서버 PC 전용 설정을 웹에서 바꾸기
 
-먼저 서버 PC 에서 `scripts\admin_cert.bat` 을 한 번 실행(인증 앱 코드 필요). 등록하기 전에는 예전처럼 웹에서 못 바꿈.
+먼저 서버 PC 에서 `scripts\admin_cert.bat` 을 한 번 실행(인증 앱 코드 필요). `scripts\admin_login.bat` 을 끝냈으면 이미 함께 등록됨. 등록하기 전에는 예전처럼 웹에서 못 바꿈.
 
 | 요구하는 것 | 어디에 있나 | 막는 것 |
 |---|---|---|

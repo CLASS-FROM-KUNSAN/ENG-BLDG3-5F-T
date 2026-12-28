@@ -1972,30 +1972,27 @@ def cmd_admin_totp_reset(args) -> int:
         return 1
 
 
-def cmd_admin_login(args) -> int:
-    """관리 서버 로그인 추가 확인 등록(서버 PC 에서만)."""
+def _admin_issuer(layout):
+    """메일과 PC 인증서를 등록하는 것. admin-cert 와 admin-login 이 같은 것을 씀."""
     import time
 
-    from .admin_server import (
-        alarm,
-        audit,
-        control,
-        issue,
-        local,
-        login_setup,
-        server,
-        stepup,
-        strong,
-    )
+    from .admin_server import alarm, audit, control, issue, local, passkey, strong
+
+    a = alarm.Alarm(alarm.path_of(layout.state))
+    return issue.Issuer(a, control.Control(layout.state), local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
+                        audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+                        strong.Strong(strong.path_of(layout.state), totp_secret=a.secret,
+                                      passkey=passkey.Passkeys(passkey.path_of(layout.state), totp_secret=a.secret).required))
+
+
+def cmd_admin_login(args) -> int:
+    """관리 서버 로그인 추가 확인 등록(서버 PC 에서만)."""
+    from .admin_server import login_setup, server, stepup
     from .admin_server.report import ReportCode
 
     cfg, layout = _load(args)
-    a = alarm.Alarm(alarm.path_of(layout.state))
-    i = issue.Issuer(a, control.Control(layout.state), local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
-                     audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
-                     strong.Strong(strong.path_of(layout.state), totp_secret=a.secret))
     try:
-        return login_setup.Setup(i, ReportCode(*server.admin_repo(cfg)), stepup.path_of(layout.state)).run(remove=args.remove)
+        return login_setup.Setup(_admin_issuer(layout), ReportCode(*server.admin_repo(cfg)), stepup.path_of(layout.state)).run(remove=args.remove)
     except (KeyboardInterrupt, EOFError):
         print("\n그만두었습니다. 등록하지 않았습니다.")
         return 1
@@ -2021,18 +2018,9 @@ def cmd_admin_passkey(args) -> int:
 
 def cmd_admin_cert(args) -> int:
     """서버 PC 전용 설정을 웹에서 바꿀 때 쓸 메일과 이 PC 의 인증서(서버 PC 에서만)."""
-    import time
-
-    from .admin_server import alarm, audit, control, issue, local, passkey, strong
-
     _cfg, layout = _load(args)
-    a = alarm.Alarm(alarm.path_of(layout.state))
     try:
-        return issue.Issuer(a, control.Control(layout.state),
-                            local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
-                            audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
-                            strong.Strong(strong.path_of(layout.state), totp_secret=a.secret,
-                                          passkey=passkey.Passkeys(passkey.path_of(layout.state), totp_secret=a.secret).required)).run(remove=args.remove)
+        return _admin_issuer(layout).run(remove=args.remove)
     except (KeyboardInterrupt, EOFError):
         print("\n그만두었습니다. 등록하지 않았습니다.")
         return 1
