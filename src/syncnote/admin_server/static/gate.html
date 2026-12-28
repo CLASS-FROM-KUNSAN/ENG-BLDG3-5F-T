@@ -44,7 +44,7 @@
       </form>
     </li>
     <li class="step" id="g-totp" data-state="todo" hidden>
-      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name">인증 앱</span></h2><span class="step-sum"></span></div>
+      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name" id="last-name">인증 앱</span></h2><span class="step-sum"></span></div>
       <form class="step-body" id="f-totp" hidden novalidate>
         <p class="sub" id="totp-why"></p>
         <div class="field"><label for="tcode">인증 앱 6자리 코드</label><input class="key" id="tcode" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" spellcheck="false" required></div>
@@ -54,6 +54,11 @@
       <div class="step-body" id="totp-none" hidden>
         <p>비정상 접속이 의심되어 인증 앱 코드가 필요한데, 아직 등록되지 않았습니다. 서버 PC에서 <code>scripts\setup.bat</code> 또는 <code>scripts\doctor.bat</code>을 실행해 등록하세요.</p>
         <button class="btn btn-block" type="button" id="totp-retry">다시 확인</button>
+      </div>
+      <div class="step-body" id="pk-gate" hidden>
+        <p class="sub" id="pk-why"></p>
+        <p class="err" role="alert" id="pk-err" hidden></p>
+        <button class="btn btn-primary btn-block" type="button" id="pk-go">패스키로 확인</button>
       </div>
     </li>
   </ol>
@@ -72,6 +77,8 @@
     <div id="blocked-box" hidden><div class="section-head"><h2>차단한 기기</h2></div><ul class="list" id="blocked"></ul></div>
     <div class="section-head"><h2>통제권</h2><button type="button" class="btn btn-danger" id="lock">긴급 잠금</button></div>
     <p class="sub" id="totp-state"></p>
+    <div class="section-head"><h2>패스키</h2><button type="button" class="btn" id="pk-add" hidden>패스키 등록</button></div>
+    <p class="sub" id="pk-state"></p>
     <div class="section-head"><h2>최근 활동</h2><button type="button" class="btn btn-quiet" id="more" aria-expanded="false" hidden></button></div>
     <p class="sub" id="seal"></p>
     <ul class="list" id="events"></ul>
@@ -79,6 +86,7 @@
   </section>
 </main>
 <script src="/static/net.js" defer></script>
+<script src="/static/passkey.js" defer></script>
 <script src="/static/gate.js" defer></script>
 <script src="/static/home.js" defer></script>
 </body>

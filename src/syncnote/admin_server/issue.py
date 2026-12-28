@@ -75,18 +75,22 @@ class Issuer:
         box, pw = self._mailbox(old)
         if box is None:
             return 1
-        phrase = self._phrase()
-        if not phrase:
-            return 1
-        pc = socket.gethostname()
-        pem, content = strong.make_cert(pc, phrase)
-        path = self._write(pc, content)
+        pc, pem, path, content = socket.gethostname(), "", None, {"id": "패스키 사용"}
+        if not self.st.passkey():
+            phrase = self._phrase()
+            if not phrase:
+                return 1
+            pem, content = strong.make_cert(pc, phrase)
+            path = self._write(pc, content)
         self.save(pw)
         self.st.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.st.path.with_suffix(".new")
         tmp.write_text(json.dumps({**box, "cert": pem, "app": strong.app_mark(self.alarm.secret())}, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.st.path)
         self.audit.add("PC 인증서", detail=f"발급 · {content['id']} · 서버 PC")
+        if path is None:
+            say("\n메일을 등록했습니다. 패스키가 있으므로 인증서 파일은 만들지 않았습니다.")
+            return 0
         say(f"\n인증서 파일: {path}\n  1. 이 파일을 쓸 폰이나 노트북으로 옮기세요. Tailscale 의 파일 보내기가 가장 안전합니다. 메일로는 보내지 마세요.\n"
             "  2. 옮긴 뒤 이 PC 의 파일은 지우세요.\n"
             f"  3. {strong.DAYS}일 뒤 만료됩니다. 파일이나 비밀번호를 잃어버리면 이 스크립트로 새로 발급하세요.")

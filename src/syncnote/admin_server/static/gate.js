@@ -2,7 +2,7 @@
    GET  /api/gate          -> 상태
    POST /api/gate/student  {id, password}   -> 상태 | 401 wrong {left} | 423 limited {retry_after} | 503 not_configured
    POST /api/gate/pc       {user, password} -> 상태 | 401 wrong {left} | 423 limited {retry_after}
-   POST /api/gate/totp     {code} -> 상태 | 422 totp {left} | 423 limited {retry_after}   (경보 중에만)
+   POST /api/gate/totp     {code} 또는 {passkey} -> 상태 | 422 totp {left} | 423 limited {retry_after}   (경보 중에만)
    POST /api/gate/logout   -> 상태
    상태 = {server, step:"device"|"student"|"pc"|"totp"|"done", device:{ok,name,ip,reason}, student, pc_user}
    reason = "not_tailnet" | "unknown_device" | "tailscale_down" | "blocked"
@@ -35,11 +35,11 @@ function render(s){
   else ds.textContent=d.ip?d.ip:"확인 실패";
   $("#device-fail").hidden=!bad; if(bad)$("#device-msg").textContent=REASON[d.reason]||`이 기기를 확인하지 못했습니다(이유: ${d.reason||"알 수 없음"}). 잠시 뒤 다시 확인하세요.`;
   $("#g-student .step-sum").textContent=n>1?s.student||"":""; $("#g-pc .step-sum").textContent="";
-  $("#f-student").hidden=n!==1; $("#f-pc").hidden=n!==2; $("#f-totp").hidden=n!==3||!a.totp; $("#totp-none").hidden=n!==3||!!a.totp;
-  if(n===3)$("#totp-why").textContent=`비정상 접속이 의심되어 한 번 더 확인합니다. 이유: ${a.why}`;
+  $("#f-student").hidden=n!==1; $("#f-pc").hidden=n!==2; $("#f-totp").hidden=n!==3||!a.totp||a.passkey; $("#totp-none").hidden=n!==3||!!a.totp||a.passkey; $("#pk-gate").hidden=n!==3||!a.passkey; $("#last-name").textContent=a.passkey?"패스키":"인증 앱";
+  if(n===3)$("#totp-why").textContent=$("#pk-why").textContent=`비정상 접속이 의심되어 한 번 더 확인합니다. 이유: ${a.why}`;
   $("#who").textContent=n===4?[s.pc_user,d.name].filter(Boolean).join(" · "):"";
   if(n===4)$("#expired").hidden=true;
-  if(n===1)$("#sid").focus(); if(n===2)$("#pcu").focus(); if(n===3&&a.totp)$("#tcode").focus(); if(n===4)$("#home a").focus({preventScroll:true});
+  if(n===1)$("#sid").focus(); if(n===2)$("#pcu").focus(); if(n===3)(a.passkey?$("#pk-go"):$("#tcode")).focus(); if(n===4)$("#home a").focus({preventScroll:true});
 }
 async function load(){
   $("#retry").disabled=$("#down-retry").disabled=true;
@@ -77,6 +77,9 @@ wire("#f-student","/api/gate/student",i=>({id:i[0].value.trim(),password:i[1].va
 wire("#f-pc","/api/gate/pc",i=>({user:i[0].value.trim(),password:i[1].value}));
 wire("#f-totp","/api/gate/totp",i=>({code:i[0].value.trim()}));
 $("#totp-retry").addEventListener("click",load);
+$("#pk-go").addEventListener("click",async()=>{const b=$("#pk-go"),e=$("#pk-err");e.hidden=true;b.disabled=true;
+  let r=await passkey.ask("/api/gate/passkey",{});if(r.ok)r=await net.api("/api/gate/totp",{passkey:r.proof});b.disabled=false;
+  if(r.ok)render(r.data);else if(r.error==="device"||r.error==="order")load();else{e.textContent=net.say(r);e.hidden=false}});
 document.querySelectorAll("[data-pw]").forEach(b=>b.addEventListener("click",()=>{
   const i=b.previousElementSibling,on=i.type==="password";i.type=on?"text":"password";b.textContent=on?"숨김":"표시";b.setAttribute("aria-label",on?"비밀번호 숨김":"비밀번호 표시");i.focus()}));
 $("#retry").addEventListener("click",load);$("#down-retry").addEventListener("click",load);

@@ -1,7 +1,7 @@
 """강한 승인 — 서버 PC 전용 설정(settings.PC_ONLY)을 웹에서 바꿀 때만. 셋이 **모두** 맞아야 함.
 
 1. 메일 토큰(24자): 본체가 직접 보냄. 메일에 **바뀌는 설정과 값**을 적으므로, 화면이 거짓말을 해도 메일에서 드러남
-2. 이 PC 가 발급한 인증서: 개인 키는 비밀번호로 잠근 파일에만 있음(서버에는 공개 부분만). 브라우저가 이번 요청에 서명함
+2. 패스키(passkey.py). 등록하지 않았으면 이 PC 가 발급한 인증서: 개인 키는 비밀번호로 잠근 파일에만 있음(서버에는 공개 부분만). 브라우저가 이번 요청에 서명함
 3. 인증 앱 코드(core._totp)
 
 셋 다 작업 내용(digest) 하나에 묶이고 한 번 쓰면 끝. 경보·잠금 중에는 안 됨. 발급은 서버 PC 의 scripts\\admin_cert.bat(issue.py).
@@ -162,7 +162,8 @@ class _Ask:
 class Strong:
     def __init__(self, path: Path | None = None, *, totp_secret: Callable[[], str] = lambda: "",
                  password: Callable[[], str] = mail_password, send: Callable[[dict, str, str, str], None] = send_mail,
-                 now: Callable[[], float] = time.time) -> None:
+                 now: Callable[[], float] = time.time, passkey: Callable[[], bool] = lambda: False) -> None:
+        self.passkey = passkey                          # 패스키를 등록했으면 인증서 대신 그것만 받음
         self.path, self.totp_secret, self.password, self.send, self.now = path, totp_secret, password, send, now
         self._asks: dict[str, _Ask] = {}
         self._sent: list[float] = []
@@ -174,7 +175,7 @@ class Strong:
             return None
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
-            ok = all(isinstance(d[k], str) and d[k] for k in ("to", "from", "host", "cert", "app")) and isinstance(d["port"], int)
+            ok = all(isinstance(d[k], str) and d[k] for k in ("to", "from", "host", "app")) and isinstance(d["cert"], str) and isinstance(d["port"], int)
             return d if ok else None
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -188,6 +189,10 @@ class Strong:
             return "인증 앱이 없거나 새로 등록돼 예전 인증서를 쓸 수 없습니다. " + ISSUE
         if not self.password():
             return "메일을 보낼 앱 비밀번호가 없습니다. " + ISSUE
+        if self.passkey():
+            return ""
+        if not d["cert"]:
+            return "이 PC의 인증서도 패스키도 없습니다. " + ISSUE
         try:
             if _load(d["cert"]).not_valid_after_utc.timestamp() < self.now():
                 return "인증서가 만료됐습니다. " + ISSUE
@@ -198,7 +203,7 @@ class Strong:
     def public(self) -> dict:
         why = self.why_not()
         d = self.box() if not why else None
-        return {"ready": not why, "why": why, "id": cert_id(d["cert"]) if d else "", "to": mask(d["to"]) if d else ""}
+        return {"ready": not why, "why": why, "id": cert_id(d["cert"]) if d and d["cert"] and not self.passkey() else "", "to": mask(d["to"]) if d else ""}
 
     # -- 메일 토큰 ------------------------------------------------------------------
     def ask(self, sid: str, digest: str, lines: list[str], *, device: str, ip: str, server: str) -> dict:
@@ -215,7 +220,7 @@ class Strong:
             self._sent.append(t)
             self._asks.pop(sid, None)
         code = new_token()
-        chal = f"{FORMAT}|{_rand.token_hex(16)}|{digest}|{cert_id(d['cert'])}"
+        chal = f"{FORMAT}|{_rand.token_hex(16)}|{digest}|{cert_id(d['cert']) if d['cert'] else ''}"
         text = (f"관리 서버({server})에서 서버 PC 전용 설정을 바꾸려고 합니다.\n\n바뀌는 것\n" + "\n".join(f"- {x}" for x in lines)
                 + f"\n\n확인값 {digest[:8]}\n기기 {device} ({ip})\n시각 {datetime.fromtimestamp(t):%Y-%m-%d %H:%M:%S}\n\n"
                 f"토큰(전체를 복사해 붙여 넣으세요)\n{code}\n\n위 내용이 직접 하려던 것과 다르면 토큰을 넣지 말고, 관리 화면에서 긴급 잠금을 누르세요.\n"
@@ -226,14 +231,14 @@ class Strong:
             self._asks = {k: v for k, v in self._asks.items() if v.until > t}
         return {"challenge": chal, "to": mask(d["to"]), "expires_in": CODE_SEC, "check": digest[:8]}
 
-    def check(self, sid: str, digest: str, code: str, sig: str) -> str:
+    def check(self, sid: str, digest: str, code: str, sig: str, *, cert: bool = True) -> str:
         """맞으면 빈 값. 틀리면 expired · cert · mail. 아직 쓴 것으로 치지 않음(use 가 함)."""
         d = self.box()
         with self._lock:
             a = self._asks.get(sid)
         if a is None or d is None or self.now() >= a.until or a.digest != digest:
             return "expired"
-        if not signed(d["cert"], a.challenge, sig):
+        if cert and not signed(d["cert"], a.challenge, sig):
             return "cert"
         return "" if hmac.compare_digest(a.code, hashlib.sha256(code.encode()).digest()) else "mail"
 

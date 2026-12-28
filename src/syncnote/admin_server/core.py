@@ -31,6 +31,7 @@ from . import apps, checks, errors, limits, owner_token, tcptable, web
 from .audit import Audit
 from .control import Control
 from .gate import Gatekeeper
+from .passkey import Bad, Passkeys
 from .report import ReportCode, ReportError
 from .settings import SettingsStore
 from .strong import MailError, Strong
@@ -42,7 +43,7 @@ STATIC = Path(__file__).with_name("static")
 _CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
 _HTML, _TEXT, _JSON = "text/html; charset=utf-8", "text/plain; charset=utf-8", "application/json; charset=utf-8"
 STATIC_FILES = {"tokens.css": _CSS, "ui.css": _CSS, "theme.js": _JS, "net.js": _JS, "gate.js": _JS, "common.js": _JS, "home.js": _JS,
-                "alfred.js": _JS, "timetable.js": _JS, "settings.js": _JS, "strong.js": _JS}
+                "alfred.js": _JS, "timetable.js": _JS, "settings.js": _JS, "strong.js": _JS, "passkey.js": _JS}
 APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html", "/settings": "settings.html"}
 MAX_BODY = 4096
 
@@ -60,11 +61,13 @@ RULES: dict[tuple[str, str], int] = {
     ("GET", "/"): OPEN, ("GET", "/healthz"): OPEN, ("GET", "/favicon.ico"): OPEN,
     **{("GET", f"/static/{n}"): OPEN for n in STATIC_FILES},
     ("GET", "/api/gate"): GATE, ("POST", "/api/gate/student"): GATE, ("POST", "/api/gate/pc"): GATE,
-    ("POST", "/api/gate/logout"): GATE, ("POST", "/api/gate/totp"): GATE,
+    ("POST", "/api/gate/logout"): GATE, ("POST", "/api/gate/totp"): GATE, ("POST", "/api/gate/passkey"): GATE,
     **{("GET", p): DONE for p in APPS},
     ("GET", "/api/overview"): DONE, ("GET", "/api/alfred"): DONE, ("GET", "/api/timetable"): DONE,
     ("POST", "/api/approve/request"): DONE, ("POST", "/api/approve/token"): DONE, ("POST", "/api/approve"): DONE,
     ("POST", "/api/approve/totp"): DONE,
+    ("POST", "/api/passkey/start"): DONE,         # 확인할 문제 받기. 무엇에 대한 것인지에 묶임
+    ("POST", "/api/passkey/register"): DONE, ("POST", "/api/passkey/finish"): DONE,       # 서버 PC 가 내준 번호가 있어야 함
     ("POST", "/api/strong/mail"): DONE, ("POST", "/api/strong"): DONE,     # 강한 승인(서버 PC 전용 설정)
     ("POST", "/api/control/lock"): DONE,          # 잠그기는 쉽게, 풀기는 어렵게
     ("POST", "/api/control"): CONTROL,
@@ -88,9 +91,11 @@ SCHEMA: dict[str, frozenset[str]] = {
     "/api/alfred/stop": frozenset(), "/api/sessions/revoke": frozenset(),
     "/api/timetable": frozenset({"courses", "holidays", "base"}), "/api/courses": frozenset({"name", "course_id", "professor", "room", "days", "start", "end", "list"}),
     "/api/settings": frozenset({"base", "changes", "fill"}), "/api/settings/seen": frozenset(),
-    "/api/gate/totp": frozenset({"code"}), "/api/approve/totp": frozenset({"code"}),
-    "/api/strong/mail": frozenset(), "/api/strong": frozenset({"mail", "sig", "code"}),
-    "/api/control/lock": frozenset(), "/api/control": frozenset({"action", "ip", "device", "code"}),
+    "/api/gate/totp": frozenset({"code", "passkey"}), "/api/approve/totp": frozenset({"code", "passkey"}), "/api/gate/passkey": frozenset(),
+    "/api/passkey/start": frozenset({"for", "action", "ip", "device"}), "/api/passkey/register": frozenset({"code"}),
+    "/api/passkey/finish": frozenset({"id", "client", "att"}),
+    "/api/strong/mail": frozenset(), "/api/strong": frozenset({"mail", "sig", "code", "passkey"}),
+    "/api/control/lock": frozenset(), "/api/control": frozenset({"action", "ip", "device", "code", "passkey"}),
 }
 # 평소에도 생길 수 있는 어긋남(폰이 요청 중에 끊김, 연결표를 못 읽음). 잠그지 않고 그 요청만 거절하고, 잦으면 경보
 SOFT = frozenset({"ip_not_connected", "peer_unknown", "self_ip"})
@@ -116,7 +121,7 @@ class Core:
                  student_check: Callable[[str, str], bool] = checks.check_student,
                  pc_check: Callable[[str, str], tuple[bool, str]] = checks.check_pc,
                  alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
-                 settings: SettingsStore | None = None, strong: Strong | None = None,
+                 settings: SettingsStore | None = None, strong: Strong | None = None, passkeys: Passkeys | None = None,
                  approval: ReportCode | None = None, token_check=owner_token.verify,
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
@@ -134,6 +139,7 @@ class Core:
         self.control = control or Control(None)
         self.alarm = alarm or AL.Alarm()
         self.strong = strong or Strong()
+        self.passkeys = passkeys or Passkeys()
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
         self.on_alarm = on_alarm
         self.allowed = allowed if allowed is not None else []      # device_check 와 같은 목록 객체(고치면 바로 적용)
@@ -406,7 +412,7 @@ class _Call:
             out["ended"] = self.ended
         if out["step"] == "totp":
             p = self.core.alarm.public()
-            out["alarm"] = {"why": p["why"], "at": p["at"], "totp": p["totp"]}
+            out["alarm"] = {"why": p["why"], "at": p["at"], "totp": p["totp"], "passkey": self.core.passkeys.required()}
         return _json(200, out, cookie=self._new(s))
 
     def _missed(self, gate: str, *, key: str = "") -> tuple[int, int]:
@@ -431,6 +437,72 @@ class _Call:
         audit.add("인증 앱 코드", ok=False, detail=f"{'잠김' if lock else '틀림'} · {what}", **who)
         return _limited(lock) if lock else _fail(
             "totp", f"코드가 맞지 않거나 이미 쓴 코드입니다. 새 코드가 나오면 다시 넣으세요. {left}번 더 틀리면 잠깁니다.", left=left)
+
+    def _passkey(self, s, resp, what: str, who: dict, bound: str) -> Reply | None:
+        """패스키 확인. 맞으면 None. 실패는 모든 기기를 합쳐서 셉니다."""
+        c = self.core
+        wait = self.gk.locked("*", "passkey")
+        if wait:
+            return _limited(wait)
+        if not c.passkeys.origin():
+            return _fail("passkey_off")
+        try:
+            key = c.passkeys.check(s.sid, bound, resp if isinstance(resp, dict) else {})
+        except Bad as exc:
+            log.warning("관리 서버 패스키 확인 실패: %s (%s)", exc, self.ip)
+            left, lock = self._missed("passkey", key="*")
+            c.audit.add("패스키", ok=False, detail=f"{'잠김' if lock else '확인 실패'} · {what}", **who)
+            return _limited(lock) if lock else _fail("passkey_wrong", left=left)
+        self.gk.passed("*", "passkey")
+        c.audit.add("패스키", detail=f"{key['name']} · {what}", **who)
+        return None
+
+    def _prove(self, s, data: dict, what: str, who: dict, bound: str, *, high: bool) -> Reply | None:
+        """인증 앱 코드나 패스키. high 면 패스키를 등록한 뒤로는 코드를 받지 않음(낮은 길로 돌아가지 못하게)."""
+        if data.get("passkey") is not None:
+            return self._passkey(s, data["passkey"], what, who, bound)
+        if high and self.core.passkeys.required():
+            return _fail("passkey_only")
+        return self._totp(data.get("code", ""), what, who)
+
+    def _bound(self, s, kind: str, data: dict) -> str:
+        """패스키 확인이 묶이는 것: 승인할 작업 · 통제권 명령 하나 · 이번 경보. 지금 할 것이 없으면 빈 값."""
+        if kind == "gate":
+            return "gate|" + self.core.alarm.id
+        if kind == "control":
+            return "control|" + digest_of("/api/control", {k: data.get(k, "") for k in ("action", "ip", "device")}, sid=s.sid, device=s.device_name)
+        return f"{kind}|{s.wants_digest}" if s.wants_digest and s.strong is (kind == "strong") else ""
+
+    def _keys(self, path: str, s, data: dict, who: dict) -> Reply:
+        """패스키 문제 받기와 등록."""
+        c, pk = self.core, self.core.passkeys
+        if not pk.origin():
+            return _fail("passkey_off")
+        if path == "/api/passkey/start":
+            kind = data.get("for")
+            bound = self._bound(s, kind, data) if kind in ("approve", "strong", "control") else ""
+            return _json(200, pk.ask(s.sid, bound)) if bound and pk.usable() else _fail("nothing")
+        if c.alarm.on:                                  # 침입자가 제 열쇠를 넣을 수 있는 때
+            return _fail("strong_alarm")
+        wait = self.gk.locked("*", "passkey")
+        if wait:
+            return _limited(wait)
+        try:
+            if path == "/api/passkey/register":
+                code = str(data.get("code", "")).replace("-", "").replace(" ", "")
+                if pk.invited(code):
+                    return _json(200, pk.start(s.sid, code))
+                left, lock = self._missed("passkey", key="*")
+                c.audit.add("패스키 등록", ok=False, detail="잠김" if lock else "번호 틀림", **who)
+                return _limited(lock) if lock else _fail("passkey_invite", left=left)
+            key = pk.finish(s.sid, data, name=who["device"])
+        except Bad as exc:
+            log.warning("관리 서버 패스키 등록 실패: %s (%s)", exc, self.ip)
+            c.audit.add("패스키 등록", ok=False, detail="확인 실패", **who)
+            return _fail("passkey_wrong")
+        self.gk.passed("*", "passkey")
+        c.audit.add("패스키 등록", detail=key["name"], **who)
+        return _json(200, {"passkey": pk.public()})
 
     def _enter(self, *, touch: bool = True):
         """요청마다 기기와 게이트를 다시 확인 → (세션, 기기, None) 또는 (_, _, 거절 답)."""
@@ -472,11 +544,11 @@ class _Call:
         return _json(200, {**base, "approval_ready": c.approval.configured(),
                            "alfred": {k: a[k] for k in ("running", "session", "verified", "failed", "detect_off")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
-                           "timetable_error": tt_error, "settings": c.settings.counts(), "alarm": c.alarm.public(),
+                           "timetable_error": tt_error, "settings": c.settings.counts(), "alarm": c.alarm.public(), "passkey": c.passkeys.public(),
                            "sessions": self.gk.active(s), "events": c.audit.recent(), "seal": c.audit.public()})
 
     def _settings(self, d: dict) -> dict:
-        return {**d, "strong": self.core.strong.public()}
+        return {**d, "strong": {**self.core.strong.public(), "passkey": self.core.passkeys.required()}}
 
     # -- 동작 -----------------------------------------------------------------
     def post(self, path: str, data: dict, rule: int) -> Reply:
@@ -494,6 +566,8 @@ class _Call:
                 return _json(200, {"locked": True})
             if rule == CONTROL:
                 return self._control(s, data, who)
+            if path.startswith("/api/passkey"):
+                return self._keys(path, s, data, who)
             if path.startswith("/api/strong"):
                 return self._strong(path, s, data, who)
             if path.startswith("/api/approve"):
@@ -563,7 +637,7 @@ class _Call:
         s.wants, s.wants_digest = summary, digest       # 이미 받은 승인(다른 작업 것)은 그대로 — 그 작업에만 쓰임
         s.strong = hard
         return _fail("approve", summary=summary, strong=hard, check=digest[:8], totp=self.core.alarm.configured(),
-                     alarm=self.core.alarm.on)
+                     passkey=self.core.passkeys.required(), alarm=self.core.alarm.on)
 
     def _control(self, s, data: dict, who: dict) -> Reply:
         """통제권: 요청마다 새 코드 하나. 무엇을 할지 먼저 확인하고 코드를 씁니다(형식 오류로 코드를 날리지 않게)."""
@@ -574,8 +648,9 @@ class _Call:
             return _fail("bad_request")
         if action == "block" and (ip == self.ip or name == s.device_name):
             return _fail("self")
+        how = "패스키" if data.get("passkey") is not None else "인증 앱"
         title = {"clear": "경보 해제", "block": "기기 차단", "unblock": "기기 차단 해제"}[action]
-        no = self._totp(data.get("code", ""), title, who)
+        no = self._prove(s, data, title, who, self._bound(s, "control", data), high=True)
         if no:
             return no
         if action == "clear":
@@ -585,11 +660,11 @@ class _Call:
             self.gk.drop_device(ip, name)
         else:
             a.unblock(ip)
-        c.audit.add(title, detail=("인증 앱" if action == "clear" else f"{name or ip} · 인증 앱"), **who)
+        c.audit.add(title, detail=(how if action == "clear" else f"{name or ip} · {how}"), **who)
         return _json(200, {"alarm": a.public()})
 
     def _strong(self, path: str, s, data: dict, who: dict) -> Reply:
-        """서버 PC 전용 설정의 승인: 메일 토큰 + 이 PC 의 인증서 서명 + 인증 앱 코드. 셋 다 같은 digest 에 묶임."""
+        """서버 PC 전용 설정의 승인: 메일 토큰 + 패스키(없으면 이 PC 의 인증서 서명) + 인증 앱 코드. 셋 다 같은 digest 에 묶임."""
         c, (digest, lines) = self.core, s.hard
         if not s.strong or not digest or digest != s.wants_digest:
             return _fail("nothing")
@@ -606,7 +681,7 @@ class _Call:
                 return _fail("strong_mail", str(exc))
             c.audit.add("확인 메일", detail=f"보냄 · {s.wants}", **who)
             return _json(200, got)
-        why = c.strong.check(s.sid, digest, "".join(str(data.get("mail", "")).split()), str(data.get("sig", "")))
+        why = c.strong.check(s.sid, digest, "".join(str(data.get("mail", "")).split()), str(data.get("sig", "")), cert=not c.passkeys.required())
         if why == "expired":
             return _fail("strong_expired")
         if why:
@@ -618,6 +693,10 @@ class _Call:
                 return _limited(lock)
             return _fail("strong_wrong", ("이 PC가 지금 쓰는 인증서가 아닙니다. 가장 최근에 발급한 파일인지 확인하세요." if why == "cert"
                                           else "메일 토큰이 맞지 않습니다.") + f" {left}번 더 틀리면 잠깁니다.", left=left, what=why)
+        if c.passkeys.required():                        # 등록한 뒤로는 인증서로 대신할 수 없음
+            no = self._passkey(s, data.get("passkey"), "추가 인증", who, self._bound(s, "strong", data))
+            if no:
+                return no
         no = self._totp(data.get("code", ""), "추가 인증", who)      # 마지막에: 앞이 틀려 코드를 날리지 않게
         if no:
             return no
@@ -625,7 +704,7 @@ class _Call:
             return _fail("strong_expired")
         self.gk.passed("*", "strong")
         self.gk.approve(s, digest, strong=True)
-        c.audit.add("추가 인증", detail=f"메일 토큰 · PC 인증서 · 인증 앱 · {s.wants} 승인", **who)
+        c.audit.add("추가 인증", detail=f"메일 토큰 · {'패스키' if c.passkeys.required() else 'PC 인증서'} · 인증 앱 · {s.wants} 승인", **who)
         return _json(200, {"approved": self.gk.approved(s)})
 
     def _approve(self, path: str, s, data: dict, who: dict) -> Reply:
@@ -635,12 +714,12 @@ class _Call:
         if path == "/api/approve/totp":
             if not s.wants_digest:
                 return _fail("nothing")
-            no = self._totp(data.get("code", ""), "승인", who)
+            no = self._prove(s, data, "승인", who, self._bound(s, "approve", data), high=self.core.alarm.on)
             if no:
                 return no
             gk.approve(s)
             s.token_open = False
-            audit.add("인증 앱 코드", detail=f"{s.wants} 승인", **who)
+            audit.add("패스키" if data.get("passkey") is not None else "인증 앱 코드", detail=f"{s.wants} 승인", **who)
             return _json(200, {"approved": gk.approved(s)})
         if self.core.alarm.on:                           # 경보 중에는 다른 승인 방법을 믿지 않음
             return _fail("totp_only")
@@ -719,16 +798,19 @@ class _Call:
         d = self._device(s)
         if not d.ok:
             return _fail("device", cookie=new)
-        if path == "/api/gate/totp":
+        if path in ("/api/gate/totp", "/api/gate/passkey"):
             if self._step(s) != "totp":
                 return _fail("order", cookie=new, step=self._step(s))
-            no = self._totp(data.get("code", ""), "경보 중 접속", {"device": d.name, "ip": self.ip})
+            if path == "/api/gate/passkey":
+                pk = self.core.passkeys
+                return _json(200, pk.ask(s.sid, self._bound(s, "gate", data))) if pk.usable() else _fail("passkey_off")
+            no = self._prove(s, data, "경보 중 접속", {"device": d.name, "ip": self.ip}, self._bound(s, "gate", data), high=True)
             if no:
                 return no
             s.cleared = self.core.alarm.id
             s = gk.rotate(s)
             if s.step == "done":                          # 그사이 나갔으면 들어온 것이 아님
-                audit.add("접속", device=d.name, ip=self.ip, detail="경보 중 · 인증 앱")
+                audit.add("접속", device=d.name, ip=self.ip, detail="경보 중 · " + ("패스키" if data.get("passkey") is not None else "인증 앱"))
             return self._state(s, d)
         gate = "student" if path.endswith("/student") else "pc"
         if not gk.order_ok(s, gate):

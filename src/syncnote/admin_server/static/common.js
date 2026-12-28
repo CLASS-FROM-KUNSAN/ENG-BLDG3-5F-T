@@ -25,15 +25,15 @@ function askApproval(what,by={}){
     const d=el("dialog"),h=el("h2","","승인이 필요한 작업"),p=el("p","sub",what),f=el("div","dialog-body"),
       n=el("p","note"),nt=el("span"),link=el("a","btn btn-block","GitHub에서 코드 보기"),
       box=el("div","field"),l=el("label","","승인 코드 8자리"),i=el("input","key"),e=el("p","err"),a=el("div","dialog-acts"),
-      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),app=el("button","btn btn-block","인증 앱 코드로 승인"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
+      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),pk=el("button","btn btn-primary btn-block","패스키로 승인"),app=el("button","btn btn-block","인증 앱 코드로 승인"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
     h.id="ap-h";d.setAttribute("aria-labelledby","ap-h");n.append(nt);n.setAttribute("role","status");
     i.id="ap-code";l.htmlFor=i.id;
     /* 토큰 이름은 매번 달리(같은 이름이면 GitHub 이 'Note has already been taken' 으로 막음) */
     const stamp=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14);
     make.href=`https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-once-${stamp}`;make.target="_blank";make.rel="noopener noreferrer";make.hidden=true;
     link.target="_blank";link.rel="noopener noreferrer";link.hidden=true;
-    e.setAttribute("role","alert");e.hidden=true;again.type=app.type=no.type=go.type="button";app.hidden=true;
-    box.append(l,i);a.append(e,again,no,go);f.append(h,p,n,link,make,box,app,a);d.append(f);document.body.append(d);
+    e.setAttribute("role","alert");e.hidden=true;again.type=pk.type=app.type=no.type=go.type="button";app.hidden=true;pk.hidden=!by.passkey;
+    box.append(l,i);a.append(e,again,no,go);f.append(h,p,n,link,make,pk,box,app,a);d.append(f);document.body.append(d);
     let ok=false,byToken=false,byApp=false;
     /* 입력칸 하나를 코드용/토큰용으로 바꿔 씀 */
     const mode=t=>{byApp=false;byToken=t;app.hidden=!by.totp;box.hidden=false;again.textContent="코드 다시 받기";make.hidden=!t;link.hidden=true;link.textContent="GitHub에서 코드 보기";l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
@@ -89,10 +89,17 @@ function askApproval(what,by={}){
         link.textContent="토큰 목록 열기";link.href="https://github.com/settings/tokens";link.hidden=false}
       i.focus();
     };
+    /* 패스키: 보통 승인에는 고를 수 있고, 경보 중에는 이것만 됨 */
+    const usePk=async()=>{say("");pk.disabled=true;let r=await passkey.ask("/api/passkey/start",{for:"approve"});
+      if(r.ok)r=await call("/api/approve/totp",{passkey:r.proof});pk.disabled=false;
+      if(r.ok){ok=true;showApproval(r.data.approved);d.close()}else say(failText(r))};
+    pk.addEventListener("click",usePk);
     again.addEventListener("click",ask);app.addEventListener("click",useApp);go.addEventListener("click",send);no.addEventListener("click",()=>d.close());
     i.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();send()}});
     d.addEventListener("close",()=>{d.remove();done(ok)});
-    d.showModal();if(by.totp)useApp();else ask();        /* 인증 앱이 있으면 그것이 기본 */
+    d.showModal();
+    if(by.passkey&&by.alarm){box.remove();app.remove();again.remove();go.remove();note("warn","경보 중이라 패스키로만 승인할 수 있습니다.");pk.focus();return}
+    if(by.passkey){go.className="btn";useApp();note("info","패스키가 가장 안전합니다. 쓸 수 없으면 인증 앱 코드를 넣으세요.");pk.focus()}else if(by.totp)useApp();else ask();        /* 인증 앱이 있으면 그것이 기본 */
   });
 }
 /* 위험한 요청: 403 approve 면 승인 창을 띄우고 한 번 더 보냄. 취소하면 null */
