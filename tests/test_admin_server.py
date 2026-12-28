@@ -574,7 +574,7 @@ def web(tmp_path):
             code = "import time;print('go',flush=True);time.sleep(30)"
         return subprocess.Popen([sys.executable, "-c", code], **kw)
 
-    runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True), popen=popen, audit=audit.add)
+    runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True, config_path=cfg), popen=popen, audit=audit.add)
     gh, api, revoked, slow = FakeGitHub(), FakeApi(), [], []
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
@@ -1043,28 +1043,29 @@ def test_the_own_browser_can_be_deleted_from_the_web(web):
 
 def test_detection_can_be_blocked_at_once_but_unblocking_needs_approval(web):
     from syncnote.recorder import detect
-    c, state = enter(web), web.x["session"].parent
+    c, state = enter(web), web.x["cfg"]
     n = len(web.x["calls"])
     assert c.req("GET", "/api/alfred").json["detect_off"] is False
     assert run(c, "detect_off").status == 202
-    assert detect.is_off(state) and c.req("GET", "/api/alfred").json["detect_off"] is True
+    assert detect.status(state).block and c.req("GET", "/api/alfred").json["detect_off"] is True
     o = c.req("GET", "/api/overview").json
     assert o["alfred"]["detect_off"] is True and "감지 녹화 차단" in json.dumps(o["events"], ensure_ascii=False)
     r = run(c, "detect_on")
-    assert r.status == 403 and detect.is_off(state)              # 승인 전에는 그대로
+    assert r.status == 403 and detect.status(state).block              # 승인 전에는 그대로
     assert len(web.x["calls"]) == n                              # 하위프로세스를 띄우지 않음
 
 
 def test_the_detect_switch_works_while_another_job_runs(tmp_path):
     from syncnote.recorder import detect
-    seen = []
-    r = apps.AlfredRunner(lambda: apps.AlfredContext(tmp_path / "s.json", "o/r", True),
+    seen, p = [], tmp_path / "config.toml"
+    p.write_text("[recording.triggers]\n", encoding="utf-8")
+    r = apps.AlfredRunner(lambda: apps.AlfredContext(tmp_path / "s.json", "o/r", True, config_path=p),
                           audit=lambda what, **k: seen.append((what, k["detail"])))
     r._proc, r._action = object(), "login"                       # 로그인 창이 열려 있는 동안이 바로 막고 싶은 때
     r.run("detect_off", {})
-    assert detect.is_off(tmp_path) and r.state()["running"]
+    assert detect.status(p).block and r.state()["running"]
     r.run("detect_on", {})
-    assert not detect.is_off(tmp_path) and seen == [("감지 녹화 차단", "완료"), ("감지 녹화 차단 풀기", "완료")]
+    assert not detect.status(p).block and seen == [("감지 녹화 차단", "완료"), ("감지 녹화 차단 풀기", "완료")]
 
 
 def test_settings_are_saved_only_after_approval(web):
@@ -1079,3 +1080,41 @@ def test_settings_are_saved_only_after_approval(web):
     assert r.status == 403 and r.json["error"] == "pc_only"            # 승인으로도 못 바꿈
     assert c.req("GET", "/api/overview").json["settings"]["new"] > 0
     assert c.req("POST", "/api/settings/seen", {}).status == 200 and web.x["cfg"].read_bytes() == before
+
+
+def test_a_config_that_cannot_be_edited_reports_an_error(tmp_path):
+    r = apps.AlfredRunner(lambda: apps.AlfredContext(tmp_path / "s.json", "o/r", True, config_path=tmp_path / "없음.toml"))
+    with pytest.raises(apps.AppError) as e:
+        r.run("detect_off", {})
+    assert e.value.error == "save_switch"
+
+
+def test_a_camera_is_chosen_from_the_list_and_applied_only_with_a_code(web):
+    from syncnote.alfred import cameras, identity
+    c, s, cfg = enter(web), web.x["session"], web.x["cfg"]
+    assert run(c, "cameras").status == 409                              # 세션이 없으면 목록도 없음
+    ls = {"x.email": "tester@example.com", identity.AUTH_KEY: json.dumps({"auth": {"uid": "u1", "email": "tester@example.com"}})}
+    s.write_text(json.dumps({"cookies": [], "origins": [{"origin": "https://alfred.camera", "localStorage": [
+        {"name": k, "value": v} for k, v in ls.items()]}]}), encoding="utf-8")
+    assert run(c, "cameras").status == 202 and "cameras" in web.x["calls"][-1]        # 읽기는 승인 없이
+    settle(c)
+    s.with_name(cameras.FILE).write_text(json.dumps({"at": 1, "uid": "u1", "email": "tester@example.com", "cameras": [
+        {"id": "u1/CamSecretA", "name": "앞문", "model": ""}, {"id": "u1/CamSecretB", "name": "뒷문", "model": ""}]}), encoding="utf-8")
+    r = c.req("GET", "/api/alfred")
+    p = r.json["pick"]
+    assert [x["text"] for x in p["cameras"]] == ["앞문", "뒷문"] and "CamSecret" not in json.dumps(r.json) and "tester@" not in json.dumps(r.json)
+    before = cfg.read_bytes()
+    good = {"account": p["accounts"][0]["key"], "camera": p["cameras"][1]["key"]}
+    assert run(c, "pick", account=good["account"], camera="u1/CamSecretB").status == 400      # 목록의 열쇠만
+    r = run(c, "pick", **good)
+    assert r.status == 403 and "뒷문" in r.json["summary"] and cfg.read_bytes() == before      # 코드 없이는 안 바뀜
+    assert c.req("POST", "/api/approve/request", {}).status == 200
+    assert c.req("POST", "/api/approve", {"code": web.x["gh"].code}).status == 200
+    assert run(c, "pick", account=good["account"], camera=p["cameras"][0]["key"]).status == 403      # 승인한 카메라만
+    assert run(c, "pick", **good).status == 202
+    text = cfg.read_text(encoding="utf-8")
+    assert 'expect_device = "u1/CamSecretB"' in text and 'expect_account = "tester@example.com"' in text
+    assert identity.session_identity(s).camera == "u1/CamSecretB"
+    d = c.req("GET", "/api/alfred").json
+    assert d["next"] == 2 and not d["verified"]
+    assert "CamSecret" not in json.dumps(c.req("GET", "/api/overview").json)

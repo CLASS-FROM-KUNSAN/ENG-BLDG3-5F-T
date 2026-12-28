@@ -20,7 +20,7 @@ from datetime import date
 from pathlib import Path
 
 from ..alfred import admin_gui as ag
-from ..alfred import login
+from ..alfred import cameras, login
 from ..incidents import redact
 from ..logging_setup import get as get_logger
 from ..recorder import detect
@@ -33,8 +33,12 @@ _PROFILE = re.compile(r"[\w가-힣][\w가-힣 .-]{0,39}")
 STEP_OF = {"login": 1, "verify": 2, "secret": 3, "cloud": 4}
 TITLES = {"login": "로그인 · 세션 저장", "verify": "세션 점검", "secret": "시크릿 업로드",
           "cloud": "클라우드 녹화 실행", "doctor": "설정 점검", "upload": "조각 업로드",
-          "forget": "전용 브라우저 삭제", "detect_off": "감지 녹화 차단", "detect_on": "감지 녹화 차단 풀기"}
+          "forget": "전용 브라우저 삭제", "detect_off": "감지 녹화 차단", "detect_on": "감지 녹화 차단 풀기",
+          "cameras": "카메라 목록 읽기", "pick": "카메라 적용"}
 SWITCH = {"detect_off": True, "detect_on": False}      # 하위프로세스 없이 바로. 다른 작업이 도는 중에도 됨
+
+
+CONFIG_LOCK = threading.Lock()          # config.toml 을 고치는 곳(시간표·설정·감지 차단)이 같이 씀
 
 
 class AppError(Exception):
@@ -53,7 +57,7 @@ def needs_approval(action: str, opts: dict) -> bool:
     if action in ("cloud", "upload"):
         return opts.get("dry_run") is not True
     # forget 은 이 PC 의 로그인을 줄이는 쪽(화면이 한 번 더 물음). 감지는 막기는 바로, 풀기(다시 녹화)는 승인
-    return action not in ("verify", "doctor", "forget", "detect_off")
+    return action not in ("verify", "doctor", "forget", "detect_off", "cameras")
 
 
 def _int(opts: dict, key: str, lo: int, hi: int, default: int) -> int:
@@ -69,16 +73,21 @@ class AlfredContext:
     repo: str
     expect_ready: bool          # 신원 기대값(계정·기기)이 둘 다 있나
     config: str | None = None
-    watch_on: bool = True       # config.toml 의 감지 녹화 스위치
+    account: str = ""           # config.toml 의 기대 계정·카메라(화면에는 가려서)
+    device: str = ""
+    config_path: Path | None = None      # 감지 녹화 차단·카메라를 읽고 쓰는 파일. 없으면 기본 config.toml
+
+    @property
+    def toml(self) -> Path:
+        return self.config_path or _config_path()
 
 
 def load_context() -> AlfredContext:
     ac, session, repo, _disp, _data = ag._load_config(None)
     acc = os.environ.get("ALFRED_EXPECT_ACCOUNT") or ac.expect_account
     dev = os.environ.get("ALFRED_EXPECT_DEVICE") or ac.expect_device
-    from .. import config as _config
-    on = _config.load(None, lenient=True).get("recording.triggers.watch", True) is not False
-    return AlfredContext(session, repo, bool(acc and dev), watch_on=on)
+    detect.migrate(_config_path(), session.parent)
+    return AlfredContext(session, repo, bool(acc and dev), account=acc, device=dev)
 
 
 def _no_audit(*_args, **_kw) -> None:
@@ -117,7 +126,7 @@ class AlfredRunner:
 
     def state(self, since: int = 0) -> dict:
         ctx = self._context()
-        sig = self._sig(ctx.session)
+        sig, sw = self._sig(ctx.session), detect.status(ctx.toml)
         with self._lock:
             running = self._proc is not None
             # 점검은 '그때 그 파일' 에만 유효 — 다른 곳에서 다시 로그인하면 자동으로 무효
@@ -132,8 +141,8 @@ class AlfredRunner:
                     "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
-                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": detect.is_off(ctx.session.parent),
-                    "detect_since": detect.since(ctx.session.parent), "watch_on": ctx.watch_on, "seq": self._seq,
+                    "expect_ready": ctx.expect_ready, "own": login.owned(ctx.session), "detect_off": sw.block, "watch_on": sw.watch,
+                    "pick": cameras.options(ctx.session, ctx.account, ctx.device), "seq": self._seq,
                     "log": [t for n, t in self._lines if n > since]}
 
     def _argv(self, action: str, opts: dict, ctx: AlfredContext) -> list[str]:
@@ -151,8 +160,8 @@ class AlfredRunner:
             return ag.alfred_argv("verify-session", **base) + ["--require"]
         if action == "doctor":
             return ag.alfred_argv("doctor", **base)
-        if action == "forget":
-            return ag.alfred_argv("forget", **base)
+        if action in ("forget", "cameras"):
+            return ag.alfred_argv(action, **base)
         if action == "upload":
             return ag.alfred_argv("upload", dry_run=opts.get("dry_run") is True, **base)
         if not ctx.repo:
@@ -167,8 +176,36 @@ class AlfredRunner:
             raise AppError("unknown_action")
         if not isinstance(opts, dict):
             raise AppError("bad_value", "요청 형식이 올바르지 않습니다. 화면을 새로 고친 뒤 다시 하세요.")
-        if action not in SWITCH:
+        if action == "pick":
+            self._found(opts, self._context())
+        elif action not in SWITCH:
             self._argv(action, opts, self._context())
+
+    @staticmethod
+    def _found(opts: dict, ctx: AlfredContext) -> tuple[str, str, str]:
+        """고른 열쇠 → 진짜 값. 읽어 온 목록에 있는 것만."""
+        try:
+            return cameras.find(ctx.session, str(opts.get("account", "")), str(opts.get("camera", "")))
+        except cameras.Failed as exc:
+            raise AppError("bad_value", str(exc)) from exc
+
+    def describe_pick(self, opts: dict) -> str:
+        """승인 화면과 기록에 덧붙일 말. 카메라 ID·계정은 적지 않음."""
+        return f"카메라 '{self._found(opts, self._context())[2]}'"
+
+    def _pick(self, opts: dict, ctx: AlfredContext, *, device: str, ip: str, ref: str) -> None:
+        name = self._found(opts, ctx)[2]
+        try:
+            with CONFIG_LOCK:
+                cameras.apply(ctx.toml, ctx.session, str(opts["account"]), str(opts["camera"]))
+        except (cameras.Failed, OSError, ValueError) as exc:
+            self._audit(TITLES["pick"], device=device, ip=ip, ok=False, detail="저장 실패", ref=ref)
+            raise AppError("save_pick", str(exc) if isinstance(exc, cameras.Failed) else "") from exc
+        self._say(f"── [{time.strftime('%H:%M:%S')}] {TITLES['pick']}: {name}. config.toml 과 세션에 적었습니다.")
+        self._verified_sig = None
+        self._done -= {n for n in ag.STEPS if n >= 2}
+        self._failed = None
+        self._audit(TITLES["pick"], device=device, ip=ip, detail=f"완료 · {name}", ref=ref)
 
     def run(self, action: str, opts: dict, *, device: str = "", ip: str = "", ref: str = "") -> None:
         if action not in TITLES:
@@ -176,8 +213,9 @@ class AlfredRunner:
         ctx = self._context()
         if action in SWITCH:
             try:
-                detect.set_off(ctx.session.parent, SWITCH[action])
-            except OSError as exc:
+                with CONFIG_LOCK:
+                    detect.set_block(ctx.toml, SWITCH[action])
+            except (OSError, ValueError) as exc:
                 self._audit(TITLES[action], device=device, ip=ip, ok=False, detail="저장 실패", ref=ref)
                 raise AppError("save_switch") from exc
             self._say(f"── [{time.strftime('%H:%M:%S')}] {TITLES[action]}")
@@ -187,7 +225,10 @@ class AlfredRunner:
         with self._lock:
             if self._proc is not None:
                 raise AppError("busy", f"{TITLES[self._action]} 작업이 끝난 뒤 다시 하세요.")
-            if action in ("verify", "secret") and sig is None:
+            if action == "pick":
+                self._pick(opts, ctx, device=device, ip=ip, ref=ref)
+                return
+            if action in ("verify", "secret", "cameras") and sig is None:
                 raise AppError("no_session")
             if action == "verify" and not ctx.expect_ready:
                 raise AppError("no_expect")
@@ -298,7 +339,7 @@ def parse_timetable(data: dict):
 class TimetableStore:
     def __init__(self, path: Callable[[], Path] | None = None) -> None:
         self._path = path or _config_path
-        self._lock = threading.Lock()
+        self._lock = CONFIG_LOCK
 
     @staticmethod
     def _base(rows, hrows) -> str:

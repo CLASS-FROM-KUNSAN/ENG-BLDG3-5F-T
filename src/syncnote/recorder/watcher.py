@@ -86,7 +86,7 @@ class Watcher:
     window_titles: Iterable[str] = ()
     interval_sec: float = 15.0
     stop_grace_sec: float = 60.0
-    blocked: Callable[[], bool] | None = None      # 차단 스위치(detect.is_off). 볼 때마다 다시 물음
+    blocked: Callable[[], bool] | None = None      # 차단 스위치(detect.status). 볼 때마다 다시 물음
 
     def __post_init__(self) -> None:
         self._procs = {p.lower() for p in self.processes if p}

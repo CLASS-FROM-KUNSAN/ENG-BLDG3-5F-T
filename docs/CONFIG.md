@@ -93,11 +93,12 @@ track_layout = "separate"
 [recording.triggers]
 manual           = true    # record start   (false 면 녹화하지 않고 알림)
 schedule         = true    # record schedule (시간표)
-watch            = true    # record watch   (프로그램 감지)
+watch            = true    # record watch   (프로그램 감지). false 면 감시를 끝냄(다시 켜려면 재시작)
+detect_block     = false   # true 면 감시는 두고 감지로 녹화하는 것만 막음(바로 적용)
 ```
 
-프로그램 감지만 잠깐 막으려면 설정을 고치지 말고 Alfred 관리 화면(웹 또는 `scripts\alfred_admin.bat`)의
-"프로그램 감지 녹화 — 차단"을 켜세요. 재시작 없이 20초 안에 적용됩니다. 감지로 시작한 녹화는 저장하고 끝내고,
+프로그램 감지만 잠깐 막으려면 `detect_block = true` 로 바꿔 저장하거나, Alfred 관리 화면(웹 또는
+`scripts\alfred_admin.bat`)의 "감지 녹화 차단"을 켜세요. 스위치는 바로 그 줄을 고치므로 둘은 늘 같습니다. 재시작 없이 20초 안에 적용됩니다. 감지로 시작한 녹화는 저장하고 끝내고,
 시간표·수동 녹화는 막지 않습니다. 풀 때까지 유지되며 PC 를 다시 켜도 그대로입니다. 웹에서 차단은 바로, 풀기는 승인
 코드가 필요합니다. `doctor` 의 "감지 녹화" 줄에서도 상태가 보입니다.
 

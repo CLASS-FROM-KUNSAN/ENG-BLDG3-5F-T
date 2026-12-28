@@ -183,3 +183,40 @@ def test_the_web_cannot_pick_an_arbitrary_model_or_a_value_outside_the_list(st):
         assert e.value.code == 400 and key in e.value.message, (key, val)
     st.plan({"base": base, "changes": {"transcribe.batch.model": "medium"}, "fill": False})
     st.plan({"base": base, "changes": {"transcribe.realtime.model": "base"}, "fill": False})
+
+
+def test_the_owner_decides_in_the_config_which_models_the_web_may_pick(st):
+    st.cfg.write_text(MINE + '[admin_server]\nweb_models = ["base", "medium", "me/my-korean"]\n', encoding="utf-8")
+    d = st.read()
+    f = fields(d)
+    assert f["transcribe.batch.model"]["choices"] == ["base", "medium", "me/my-korean"]      # 화면의 고르기 칸도 같은 목록
+    assert f["transcribe.realtime.model"]["choices"] == ["base"]
+    st.plan({"base": d["base"], "changes": {"transcribe.batch.model": "me/my-korean"}, "fill": False})
+    with pytest.raises(apps.AppError) as e:
+        st.plan({"base": d["base"], "changes": {"transcribe.batch.model": "large-v3"}, "fill": False})
+    assert "web_models" in e.value.message
+    with pytest.raises(apps.AppError) as e:                                # 목록 자체는 웹에서 못 늘림
+        st.plan({"base": d["base"], "changes": {"admin_server.web_models": ["evil/x"]}, "fill": False})
+    assert e.value.error == "pc_only"
+
+
+def test_an_empty_model_list_closes_the_model_on_the_web(st):
+    st.cfg.write_text(MINE + "[admin_server]\nweb_models = []\n", encoding="utf-8")
+    d = st.read()
+    assert "web_models" in fields(d)["transcribe.batch.model"]["lock"]
+    with pytest.raises(apps.AppError):
+        st.plan({"base": d["base"], "changes": {"transcribe.batch.model": "small"}, "fill": False})
+
+
+def test_the_openai_model_name_is_not_limited_by_the_whisper_list(st):
+    st.plan({"base": st.read()["base"], "changes": {"transcribe.openai.model": "gpt-4o-transcribe"}, "fill": False})
+
+
+def test_a_wrong_model_list_is_reported():
+    assert any("web_models" in p for p in S.problems('[admin_server]\nweb_models = "small"\n'))
+
+
+def test_the_block_switch_is_an_ordinary_setting_too(st):
+    from syncnote.recorder import detect
+    st.write({"base": st.read()["base"], "changes": {detect.KEY: True}, "fill": False})
+    assert detect.status(st.cfg).block

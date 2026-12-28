@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import config as C
 from .. import settings_knowledge as K
 from .. import settings_schema as S
 from ..logging_setup import get as get_logger
@@ -42,22 +43,19 @@ PC_ONLY: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), why) for p, 
 HIDDEN = re.compile(r".*token$|alfred\.expect_|.*username$")     # 값도 보내지 않음
 
 
-_MODEL = re.compile(r"transcribe\.\w+\.model")
+_MODEL = re.compile(r"transcribe\.(batch|realtime)\.model")       # openai 의 모델은 이름만 보내고 내려받지 않아 빠짐
 
 
-def _web_refuses(dotted: str, value: Any) -> str:
-    """웹에서 넣으면 안 되는 값의 이유. 괜찮으면 빈 글자.
-    - 허용 값 목록이 있는 설정은 그 안에서만(화면의 choices 와 같은 기준).
-    - 전사 모델은 알려진 이름만: faster-whisper 는 Hugging Face 저장소 이름도 받아 내려받으므로, 웹이 뚫렸을 때
-      아무 모델이나 받게 하지 않음(직접 만든 모델은 서버 PC 의 timetable_edit.bat 에서)."""
+def choices(dotted: str, values: dict[str, Any]) -> list | None:
+    """웹에서 고를 수 있는 값. None 이면 자유. 화면과 저장이 같이 씀.
+    전사 모델은 config.toml 의 [admin_server] web_models: faster-whisper 는 Hugging Face 저장소 이름도 받아 내려받으므로,
+    웹이 뚫려도 아무 모델이나 받게 하지 않음(그 목록은 PC_ONLY). 나머지는 코드가 다룰 수 있는 값이라 설정으로 못 늘림."""
     allowed = K.knowledge(dotted).allowed
-    if allowed and value not in allowed:
-        return f"{dotted} 는 {', '.join(map(str, allowed))} 가운데서 고르세요."
-    if _MODEL.fullmatch(dotted):
-        from ..transcribe.engine import MODEL_NOTES
-        if value not in MODEL_NOTES:
-            return f"{dotted} 는 웹에서 {', '.join(MODEL_NOTES)} 가운데서만 고를 수 있습니다. 다른 모델은 서버 PC에서 바꾸세요."
-    return ""
+    if not _MODEL.fullmatch(dotted):
+        return allowed or None
+    mine = values.get("admin_server.web_models", S._get(C.DEFAULTS, "admin_server.web_models"))
+    mine = [m for m in mine if isinstance(m, str) and m.strip()] if isinstance(mine, list) else []
+    return [m for m in mine if not allowed or m in allowed]
 
 
 def pc_only(dotted: str) -> str:
@@ -160,16 +158,18 @@ class SettingsStore:
 
         def one(f: S.Field) -> dict:
             d, has = f.dotted, f.dotted in snap.values
-            k = K.knowledge(d)
             value = snap.values.get(d, f.value)
             lock = pc_only(d)
             if not lock and (f.kind == "other" or _kind(value) == "other"):
                 lock = "표로 적은 값이라 웹에서 고칠 수 없습니다."
+            can = choices(d, snap.values)
+            if not lock and can == []:
+                lock = "서버 PC의 config.toml 에서 [admin_server] web_models 에 적은 모델이 없습니다."
             tg = S.toggle(f) if f.kind == "bool" else None
             hide = bool(HIDDEN.match(d))
             return {"key": d, "title": f.title, "help": S.help_without_toggle(f), "kind": f.kind, "group": f.group,
                     "value": None if hide or _kind(value) == "other" else value, "example": None if hide else f.value,
-                    "on": tg.on if tg else "", "off": tg.off if tg else "", "choices": k.allowed or [],
+                    "on": tg.on if tg else "", "off": tg.off if tg else "", "choices": can or [],
                     "new": not has, "fill": d in fill, "differs": has and value != f.value,
                     "was": seen[d] if d in changed and not hide else None, "changed": d in changed, "lock": lock, "hidden": hide}
         return {"base": snap.base, "file": Path(self._path()).name, "example": EXAMPLE,
@@ -229,8 +229,11 @@ class SettingsStore:
             if pc_only(d) or _kind(snap.values.get(d, f.value)) == "other":
                 raise AppError("pc_only", f"{d} 는 서버 PC의 scripts\\timetable_edit.bat 에서 바꾸세요.")
             v = self._value(f, snap.values.get(d), v)
-            if why := _web_refuses(d, v):
-                raise AppError("settings_invalid", why)
+            can = choices(d, snap.values)
+            if can is not None and v not in can:
+                more = " 다른 모델은 config.toml 의 [admin_server] web_models 에 더하세요." if _MODEL.fullmatch(d) else ""
+                raise AppError("settings_invalid", f"{d} 는 {', '.join(map(str, can)) or '웹에서 고를 수 있는 값이 없습니다'}"
+                               + (" 가운데서 고르세요." if can else ".") + more)
             if d not in snap.values or v != snap.values[d]:
                 out[d] = v
             else:
@@ -275,6 +278,5 @@ class SettingsStore:
 
 
 def _state_dir() -> Path:
-    from .. import config as C
     from ..paths import Layout
     return Path(Layout(C.load(None, lenient=True).data_dir).state)

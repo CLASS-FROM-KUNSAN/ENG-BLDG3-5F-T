@@ -216,6 +216,7 @@ SESSION_DOMAINS = ("alfred.camera",)
 SESSION_IDB = ("firebaseLocalStorageDb", "firebase-installations-database", "firebase-app-check-database")
 AUTH_IDB = "firebaseLocalStorageDb"
 SECRET_MAX = 48 * 1024              # GitHub 시크릿 한 개의 최대 크기(바이트)
+LIST_WAIT_SEC = 20                  # 라이브뷰에서 카메라 목록을 기다리는 시간(고른 카메라가 계정에 있는지 보려고)
 
 
 def _filter_state(state: dict, needles=SESSION_DOMAINS) -> dict:
@@ -268,12 +269,44 @@ def open_live_view(*, url: str = DEFAULT_URL, state_path: Path, keep_sec: float,
         ctx = browser.new_context(storage_state=str(state_path),
                                   viewport={"width": 720, "height": 1280})
         page = ctx.new_page()
+        # 어느 카메라가 뜨는지는 세션에 적힌 배치·순서가 정함(cameras.py). 고른 카메라가 계정에서 사라지면 다른 카메라가
+        # 대신 뜨므로, 목록에 없으면 닫음
+        from . import cameras, identity
+        chosen, ear = identity.session_identity(state_path).camera, cameras.Listener(page)
         page.goto(url, wait_until="domcontentloaded")
-        # TODO(러너 실측): 카메라 라이브뷰를 최대화/전체화면으로 여는 클릭. UI 셀렉터는 로그인한
-        # 실제 페이지를 러너에서 보며 확정합니다. 지금은 첫 페이지를 그대로 유지.
-        log.info("Alfred 라이브뷰 유지 %.0f초 (그동안 alfred record 가 x11grab) ...", keep_sec)
-        time.sleep(float(keep_sec))
+        from .popups import Closer
+        closer = Closer(page, home=url)              # 할인 광고·튜토리얼 등 카메라를 가리는 팝업(몇 개든)
+        t0 = time.monotonic()
+        clear = closer.clear(within=min(30.0, float(keep_sec)))
+        # 목록은 페이지가 뜨고 몇 초 뒤에 옴(실측 약 5초). 팝업이 없으면 위의 정리가 그보다 먼저 끝나므로 기다림
+        rows = ear.read() if chosen else None
+        while chosen and rows is None and time.monotonic() - t0 < LIST_WAIT_SEC:
+            closer.sweep()
+            page.wait_for_timeout(500)
+            rows = ear.read()
+        if chosen and rows is None:
+            log.warning("카메라 목록을 %d초 안에 받지 못해 고른 카메라가 계정에 있는지 확인하지 못했습니다", LIST_WAIT_SEC)
+        if rows is not None and all(c["id"] != chosen for c in rows):
+            browser.close()
+            raise RuntimeError("고른 카메라가 이 Alfred 계정에 없어 화면을 닫았습니다(다른 카메라를 녹화하지 않게). "
+                               "관리 화면 2단계에서 카메라를 다시 고르세요.")
+        log.info("Alfred 라이브뷰 유지 %.0f초 (그동안 alfred record 가 x11grab) — 팝업 %s", keep_sec,
+                 "없음" if not closer.actions else f"{len(closer.actions)}번 처리" + ("" if clear else ", 아직 가림"))
+        closer.watch(max(0.0, float(keep_sec) - (time.monotonic() - t0)))      # 녹화 중에 새로 뜨는 것도
+        if closer.actions:
+            log.info("팝업 처리 %d번: %s", len(closer.actions),
+                     ", ".join(f"{a['what']}({a['rung']})" for a in closer.actions[:10]))
         browser.close()
+
+
+def expect_to_secrets(account: str, device: str, *, repo: str = "") -> None:
+    """클라우드의 신원 게이트가 견줄 값(계정·카메라)을 시크릿으로. 값은 stdin, 비었으면 안 건드림."""
+    from .identity import ENV_ACCOUNT, ENV_DEVICE
+    for name, value in ((ENV_ACCOUNT, account), (ENV_DEVICE, device)):
+        if value:
+            subprocess.run(["gh", "secret", "set", name, *(["--repo", repo] if repo else [])], input=value, text=True,
+                           encoding="utf-8", check=True)
+            print(f"[alfred] GitHub 시크릿 '{name}' 설정 완료" + (f" ({repo})" if repo else ""))
 
 
 def session_to_secret(*, state_path: Path, name: str = SECRET_NAME, repo: str = "",

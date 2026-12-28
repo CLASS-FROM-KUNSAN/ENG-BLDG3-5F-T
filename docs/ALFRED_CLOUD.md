@@ -67,7 +67,7 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
    | ② 안 되면 전용 창 | `state/alfred_browser/<chrome\|edge>` 폴더로 **자동화 없는** 창을 띄움. 사람이 로그인하고 라이브뷰를 본 뒤 **창을 닫으면** 저장(15분) |
    | ③ 다음부터 | 전용 폴더에서 바로 꺼냄. 로그인이 풀렸으면 다시 ② |
 
-   - 계정(`expect_account`)·기기(`expect_device`)를 적어 뒀으면 그것까지 같아야 저장. 실패하면 **예전 세션 파일은 그대로** 두고 코드 1.
+   - 계정(`expect_account`)을 적어 뒀으면 그것까지 같아야 저장. 실패하면 **예전 세션 파일은 그대로** 두고 코드 1.
    - 왜 전용 폴더: Chrome 136 부터 평소 폴더는 자동화로 못 열고, 다른 폴더는 암호화 열쇠가 다름
      (https://developer.chrome.com/blog/remote-debugging-port). ①은 그래서 안 될 수 있음.
    - 전용 폴더에는 Google 로그인이 남음. 데이터 폴더 안이라 `backup.home` 에는 안 들어감.
@@ -104,23 +104,42 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
   난관을 여기서 실측하며 해결(또는 한계 확인).
 - **단계 3**: 안정화되면 cron(수업 시간) + 재시도·실패알림. 필요 시 VM 로 승격.
 
-## 신원 게이트 (엉뚱한 카메라 수집 방지)
-한 레포(이 레포)가 여러 교실을 담으므로 **레포명↔기기명 유사도(퍼지) 매칭은 부적절**합니다
-(과매칭/누락). 대신 세션 안의 **명시적 식별자로 정확 일치**합니다. 세션 localStorage 에
-신뢰할 수 있는 신원이 있습니다: 로그인 계정(`*.email` / `*.appUserId`)과 카메라 리소스
-(`ac.viewer.device.resource`). 워크플로는 디코드한 세션이 **지정한** 계정/기기와 정확히 같을
-때만 수집하고, 다르면 job 을 실패시켜(녹화·업로드 안 함) 엉뚱한 카메라를 잡지 않습니다.
+## 카메라 고르기와 신원 게이트 (`alfred/cameras.py` · `identity.py`)
+1. **목록:** 1단계에서 세션이 저장되면 그 세션으로 웹뷰어를 잠깐 열어(화면 없이, 안 되면 창으로) 뷰어가 스스로 받는
+   `…/device/camera` 응답을 옆에서 읽음. 우리가 따로 요청하지 않음. 결과는 데이터 폴더의 `alfred_cameras.json`. 다시 읽기는
+   2단계의 "목록 다시 읽기" 또는 `python -m syncnote.alfred cameras`.
+2. **적용:** 2단계에서 계정·카메라를 고르면 `[alfred] expect_account/expect_device` 두 줄과 **세션**(화면 배치 1개 + 그 카메라가
+   맨 앞)을 고침. 그래서 클라우드에서 열어도 그 카메라가 뜸. 웹은 승인 코드가 필요하고, 읽어 온 목록에 있는 것만 받음.
+   웹에는 카메라 이름·가린 이메일·짧은 열쇠만 나가고 진짜 ID 는 안 나감.
+3. **점검:** 세션이 띄울 카메라와 계정이 설정과 **정확히** 같은지 봄(비슷한 이름은 통과 못 함). 다르면 수집 안 함.
+4. **시크릿:** 3단계가 `ALFRED_SESSION_B64` 와 함께 `ALFRED_EXPECT_ACCOUNT` · `ALFRED_EXPECT_DEVICE` 도 올림(값은 stdin).
+5. **녹화 중:** 고른 카메라가 계정에서 없어졌거나 화면의 카메라 이름이 다른 카메라 것이면 멈추고, 찍힌 파일은 `wrong_camera`
+   폴더로 옮겨 올리지 않음.
 
-- 설정: 시크릿 `ALFRED_EXPECT_ACCOUNT`(email 또는 appUserId), `ALFRED_EXPECT_DEVICE`
-  (device.resource). 레포에 PII 를 커밋하지 않도록 **값은 시크릿으로**.
-- 로컬 점검:  `python -m syncnote.alfred verify-session --state state/alfred_session.json
-  --expect-account <email>`  (일치=0, 불일치=1; ID 는 출력에 마스킹됨).
-- `--require`(CI 가 씀): 기대값이 하나도 없으면 통과시키지 않고 거부(의도적 1:1 지정 강제).
-- 설정은 `[alfred] expect_account/expect_device` 로도 가능하나, CI 는 env(시크릿)가 우선.
+다시 로그인하면 새 세션에도 전에 고른 카메라를 자동으로 적음.
+
+> **2026-12-28 정정:** 예전에는 `ac.viewer.device.resource` 를 카메라 ID 로 알고 비교했음. 공개된 웹뷰어 스크립트를 보니 이것은
+> 브라우저가 스스로 지어내는 **보는 쪽 ID**(`ivuu31WebViewer…`)라, 그 점검은 어느 카메라인지 확인하지 못했음. 예전 값이 적혀 있으면
+> 당장 막지는 않고 다시 고르라고 알림.
+
+## 녹화 (`alfred/capture.py`, `alfred capture`)
+화면 열기와 녹화를 한 명령이 맡음. 2026-12-03 실행은 Alfred 주소를 열지 못했는데도 빈 화면을 찍고 "성공"으로 끝났음.
+
+| 차례 | 하는 일 | 안 되면 |
+|---|---|---|
+| 열기 | 창을 가상 화면(720×1280)에 꽉 채움. 주소창·마우스가 안 찍힘 | 결과에 알림 |
+| 대기 | 팝업을 닫고, 새 영상이 이어서 들어올 때까지 최대 2분(1분 뒤 한 번 새로 엶) | 녹화 안 함, 실행 실패 |
+| 녹화 | 그때 ffmpeg 시작. 영상이 45초 멈추면 새로 엶(간격 2·5·10분) | ffmpeg 가 먼저 끝나면 까닭과 함께 실패 |
+| 끝 | ffmpeg 를 먼저 멈추고 창을 닫음. 파일 길이와 가장 큰 소리를 검사 | 영상이 한 번도 없었으면 실패 |
+
+- 결과는 실행 요약에 숫자로만 남김(저장소가 공개라 카메라 이름·계정·장면은 안 적음). 시험 실행도 요약으로 확인.
+- 무료 계정은 한 카메라를 **한 번에 한 명**만 볼 수 있음(뷰어 스크립트의 기본값). 녹화 중에 폰이나 PC 로 같은 카메라를 보면
+  클라우드 쪽이 끊길 수 있음. 요약의 "영상이 들어온 비율"로 알 수 있음.
+- 소리는 1개 화면 배치에서 뷰어가 스스로 켬. 따로 누를 스피커 버튼은 없음.
 
 ## 필요한 시크릿(러너)
 - `ALFRED_SESSION_B64`: 로컬에서 저장한 Google 로그인 세션(base64). `login` + `session-secret`.
-- `ALFRED_EXPECT_ACCOUNT` / `ALFRED_EXPECT_DEVICE`: 신원 게이트 기대값(위 참고).
+- `ALFRED_EXPECT_ACCOUNT` / `ALFRED_EXPECT_DEVICE`: 신원 게이트 기대값. 3단계가 같이 올림(위 참고).
 - 업로드 토큰(릴리스 쓰기): 업로더(`secrets.py`)는 env **`GITHUB_TOKEN`**(없으면 `GH_TOKEN`/
   `GITHUB_PAT`)를 읽는다. 워크플로의 Upload 단계가 `GITHUB_TOKEN = secrets.SYNCNOTE_GITHUB_TOKEN
   || secrets.GITHUB_TOKEN` 로 넣는다 — 전용 PAT 시크릿 `SYNCNOTE_GITHUB_TOKEN` 이 있으면 그걸,
@@ -130,6 +149,7 @@ Qt 6 가 뜨지 않는 Windows 10 1703 전 빌드에서는 창 대신 같은 일
 - (선택) `ALFRED_APK_URL`: 설치할 APK 위치(Play Store 설치는 Google 계정 필요).
 
 ## 관련 코드
+- `src/syncnote/alfred/capture.py` — 클라우드 녹화(열기·대기·녹화·검사).
 - `src/syncnote/alfred/pipeline.py` — `backend` 별 ffmpeg 입력(gdigrab/dshow ↔ x11grab/pulse).
 - `src/syncnote/alfred/__main__.py` — `record` / `upload` 진입점(업로드는 OS 무관).
 - `src/syncnote/alfred/upload.py` — `alfred-<날짜>` 릴리스 업로드(재사용).

@@ -100,8 +100,8 @@ def test_what_counts_as_logged_in():
     assert "로그인" in w.problem(NONE, URL)
     for at in ("https://accounts.google.com/x", "https://alfred.camera/webapp/login", "https://notalfred.camera.evil/x"):
         assert w.problem(good(), at)
-    assert L.Want(URL, "other@a.b").problem(good(), URL) and L.Want(URL, "", "cam9").problem(good(), URL)
-    assert not L.Want(URL, "ME@a.b", "cam1").problem(good(), URL)
+    assert L.Want(URL, "other@a.b").problem(good(), URL)
+    assert not L.Want(URL, "ME@a.b").problem(good(), URL)          # 카메라는 로그인한 뒤에 고름(cameras.py)
 
 
 class Clock:
@@ -269,7 +269,7 @@ def test_uploading_the_secret_clears_only_after_success(left, monkeypatch, capsy
     from types import SimpleNamespace as NS
 
     from syncnote.alfred import __main__ as m
-    monkeypatch.setattr(m, "_load", lambda a: ({}, NS(state=left.parent), NS(owner="o", repo="r")))
+    monkeypatch.setattr(m, "_load", lambda a: ({}, NS(state=left.parent), NS(owner="o", repo="r", expect_account="", expect_device="")))
     go = lambda *a: m.cmd_session_secret(m.build_parser().parse_args(["session-secret", *a]))  # noqa: E731
 
     def fail(*a, **k):
@@ -318,3 +318,15 @@ def test_the_secret_refuses_an_oversized_session_and_warns_without_the_token(tmp
     s.write_text(json.dumps(_idb_state("firebaseLocalStorageDb")), encoding="utf-8")
     V.session_to_secret(state_path=s)
     assert "로그인 토큰" not in capsys.readouterr().out
+
+
+def test_the_manual_upload_hint_mentions_the_expectation_secrets_too(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace as NS
+
+    from syncnote.alfred import __main__ as m
+    s = tmp_path / "alfred_session.json"
+    s.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(m, "_load", lambda a: ({}, NS(state=tmp_path), NS(owner="o", repo="r", expect_account="", expect_device="")))
+    assert m.cmd_session_secret(m.build_parser().parse_args(["session-secret"])) == 0
+    out = capsys.readouterr().out
+    assert "ALFRED_EXPECT_ACCOUNT --repo o/r" in out and "ALFRED_EXPECT_DEVICE --repo o/r" in out

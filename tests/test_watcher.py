@@ -161,15 +161,27 @@ def test_window_title_matching():
         mod._window_titles = original
 
 
-# ── 차단 스위치(recorder/detect.py) ─────────────────────────────────────────
-def test_the_block_switch_is_followed_without_a_restart(tmp_path):
-    """차단 중에는 시작하지 않고, 풀면 같은 감시가 곧바로 다시 녹화합니다."""
+# ── 차단 스위치(recorder/detect.py) = config.toml 의 detect_block ─────────────
+TOML = """# 메모
+[recording.triggers]
+watch = true   # 감시
+"""
+
+
+def _cfg(tmp_path, text=TOML):
+    p = tmp_path / "config.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_editing_the_file_is_followed_without_a_restart(tmp_path):
+    """손으로 고쳐 저장해도 같은 감시가 곧바로 따름."""
     from syncnote.recorder import detect
 
-    detect.set_off(tmp_path, True)
-    w = make(lambda: True, blocked=lambda: detect.is_off(tmp_path))
+    p = _cfg(tmp_path, TOML + "detect_block = true\n")
+    w = make(lambda: True, blocked=lambda: detect.status(p).off)
     calls = []
-    threading.Timer(0.6, lambda: (calls.append("풂"), detect.set_off(tmp_path, False))).start()
+    threading.Timer(0.6, lambda: (calls.append("풂"), _cfg(tmp_path, TOML + "detect_block = false\n"))).start()
     w.watch(lambda hit: calls.append(hit), stop_check=_stop_after(1.2), cooldown_sec=5, min_session_sec=1)
     assert calls == ["풂", "zoom.exe"]
 
@@ -177,25 +189,49 @@ def test_the_block_switch_is_followed_without_a_restart(tmp_path):
 def test_blocking_ends_the_recording_that_detection_started(tmp_path):
     from syncnote.recorder import detect
 
-    w = make(lambda: True, blocked=lambda: detect.is_off(tmp_path))
-    threading.Timer(0.3, lambda: detect.set_off(tmp_path, True)).start()
+    p = _cfg(tmp_path)
+    w = make(lambda: True, blocked=lambda: detect.status(p).off)
+    threading.Timer(0.3, lambda: detect.set_block(p, True)).start()
     t0, n = time.monotonic(), []
     w.watch(lambda hit: (n.append(hit), w.wait_until_gone()), stop_check=_stop_after(1.0), cooldown_sec=30)
     assert n == ["zoom.exe"] and time.monotonic() - t0 < 3        # 끝났고, 다시 시작하지도 않음
 
 
-def test_the_switch_file(tmp_path):
+def test_the_switch_edits_one_line_and_keeps_the_backup(tmp_path):
     from syncnote.recorder import detect
 
-    s = tmp_path / "state"
-    assert not detect.is_off(s) and detect.since(s) is None and detect.line(s) == "켜짐"
-    detect.set_off(s, False)                                      # 없는 것을 풀어도 오류가 아님
-    detect.set_off(s, True)
-    at = detect.since(s)
-    detect.set_off(s, True)
-    assert at and detect.since(s) == at and "차단 중" in detect.line(s)
-    (s / detect.FILE).write_text("{깨짐", encoding="utf-8")
-    assert detect.is_off(s) and "차단 중" in detect.line(s)          # 깨져도 몰래 녹화하지 않음
-    detect.set_off(s, False)
-    assert not detect.is_off(s) and not list(s.iterdir())
-    assert "watch = false" in detect.line(s, False)
+    p, bak = _cfg(tmp_path), tmp_path / "config.toml.bak"
+    bak.write_text("설정을 고치기 전", encoding="utf-8")
+    detect.set_block(p, False)
+    assert p.read_text(encoding="utf-8") == TOML                  # 이미 그 값이면 안 건드림
+    detect.set_block(p, True)
+    assert p.read_text(encoding="utf-8") == TOML + "detect_block = true\n"
+    assert detect.status(p) == detect.Status(True, True) and "차단 중" in detect.status(p).line
+    detect.set_block(p, False)
+    assert p.read_text(encoding="utf-8") == TOML + "detect_block = false\n" and detect.status(p).line == "켜짐"
+    assert bak.read_text(encoding="utf-8") == "설정을 고치기 전"
+
+
+def test_status_survives_a_missing_or_broken_file(tmp_path):
+    from syncnote.recorder import detect
+
+    p = _cfg(tmp_path, TOML + "detect_block = true\n")
+    assert detect.status(p).block
+    p.write_text(TOML + 'detect_block = true\nx = "닫지 않음\n', encoding="utf-8")
+    assert detect.status(p).block                                 # 다른 줄이 깨져도 읽음
+    p.unlink()
+    assert detect.status(p).block                                 # 저장하는 순간 잠깐 없어도 녹화가 시작되지 않음
+    assert detect.status(tmp_path / "none.toml") == detect.Status()
+    assert detect.status(_cfg(tmp_path, "[recording.triggers]\nwatch = false\n")).off
+
+
+def test_the_old_state_file_moves_into_the_config(tmp_path):
+    from syncnote.recorder import detect
+
+    p, old = _cfg(tmp_path), tmp_path / detect.OLD_FILE
+    old.write_text("{}", encoding="utf-8")
+    detect.migrate(p, tmp_path)
+    assert detect.status(p).block and not old.exists()
+    detect.set_block(p, False)
+    detect.migrate(p, tmp_path)
+    assert not detect.status(p).block                             # 한 번 옮긴 뒤에는 손으로 푼 것을 되돌리지 않음

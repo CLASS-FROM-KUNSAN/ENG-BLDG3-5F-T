@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Cfg:
+    path = "없는-config.toml"
     machine_label = "PC"
 
     def __init__(self, d):

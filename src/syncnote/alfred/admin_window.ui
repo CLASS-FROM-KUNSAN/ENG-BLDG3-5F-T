@@ -740,7 +740,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
           <item>
            <widget class="QLabel" name="step2_title">
             <property name="text">
-             <string>세션 점검</string>
+             <string>카메라 선택 · 세션 점검</string>
             </property>
             <property name="role" stdset="0">
              <string notr="true">stepTitle</string>
@@ -765,7 +765,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
         <item>
          <widget class="QLabel" name="step2_desc">
           <property name="text">
-           <string>저장된 세션이 지정한 계정·기기와 정확히 같은지 봅니다. ID는 가려서 표시합니다.</string>
+           <string>녹화할 카메라를 고르고 적용한 뒤, 세션이 그 계정·카메라와 같은지 점검합니다.</string>
           </property>
           <property name="role" stdset="0">
            <string notr="true">hint</string>
@@ -795,56 +795,112 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
           <item>
            <widget class="QLabel" name="acc_lbl">
             <property name="text">
-             <string>기대 계정</string>
+             <string>계정</string>
             </property>
             <property name="role" stdset="0">
              <string notr="true">hint</string>
             </property>
             <property name="buddy">
-             <cstring>acc_edit</cstring>
+             <cstring>acc_box</cstring>
             </property>
            </widget>
           </item>
           <item>
-           <widget class="QLineEdit" name="acc_edit">
-            <property name="placeholderText">
-             <string>비우면 설정값 사용</string>
+           <widget class="QComboBox" name="acc_box">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+              <horstretch>1</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
             </property>
             <property name="toolTip">
-             <string>기대 Alfred 계정: 로그인 email 또는 appUserId. 세션과 정확히 같아야 통과.</string>
+             <string>저장된 세션의 Alfred 계정입니다.</string>
             </property>
             <property name="minimumSize">
              <size>
-              <width>90</width>
+              <width>110</width>
               <height>30</height>
              </size>
+            </property>
+            <property name="sizeAdjustPolicy">
+             <enum>QComboBox::AdjustToMinimumContentsLengthWithIcon</enum>
+            </property>
+            <property name="minimumContentsLength">
+             <number>8</number>
             </property>
            </widget>
           </item>
           <item>
            <widget class="QLabel" name="dev_lbl">
             <property name="text">
-             <string>기대 기기</string>
+             <string>카메라</string>
             </property>
             <property name="role" stdset="0">
              <string notr="true">hint</string>
             </property>
             <property name="buddy">
-             <cstring>dev_edit</cstring>
+             <cstring>cam_box</cstring>
             </property>
            </widget>
           </item>
           <item>
-           <widget class="QLineEdit" name="dev_edit">
-            <property name="placeholderText">
-             <string>비우면 설정값 사용</string>
+           <widget class="QComboBox" name="cam_box">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+              <horstretch>1</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
             </property>
             <property name="toolTip">
-             <string>기대 기기 리소스 ID(ac.viewer.device.resource). 정확히 같아야 통과.</string>
+             <string>저장된 세션으로 읽어 온 카메라입니다. 클라우드 녹화는 고른 카메라만 띄웁니다.</string>
             </property>
             <property name="minimumSize">
              <size>
-              <width>90</width>
+              <width>110</width>
+              <height>30</height>
+             </size>
+            </property>
+            <property name="sizeAdjustPolicy">
+             <enum>QComboBox::AdjustToMinimumContentsLengthWithIcon</enum>
+            </property>
+            <property name="minimumContentsLength">
+             <number>8</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="pick_btn">
+            <property name="text">
+             <string>적용</string>
+            </property>
+            <property name="toolTip">
+             <string>고른 계정·카메라를 config.toml 과 세션에 적습니다.</string>
+            </property>
+            <property name="cursor">
+             <cursorShape>PointingHandCursor</cursorShape>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>0</width>
+              <height>30</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="cams_btn">
+            <property name="text">
+             <string>목록 다시 읽기</string>
+            </property>
+            <property name="toolTip">
+             <string>저장된 세션으로 카메라 목록을 다시 읽습니다.</string>
+            </property>
+            <property name="cursor">
+             <cursorShape>PointingHandCursor</cursorShape>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>0</width>
               <height>30</height>
              </size>
             </property>
@@ -1613,8 +1669,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transp
   <tabstop>wait_spin</tabstop>
   <tabstop>copy_cb</tabstop>
   <tabstop>login_btn</tabstop>
-  <tabstop>acc_edit</tabstop>
-  <tabstop>dev_edit</tabstop>
+  <tabstop>acc_box</tabstop>
+  <tabstop>cam_box</tabstop>
+  <tabstop>pick_btn</tabstop>
+  <tabstop>cams_btn</tabstop>
   <tabstop>verify_btn</tabstop>
   <tabstop>secret_btn</tabstop>
   <tabstop>min_spin</tabstop>

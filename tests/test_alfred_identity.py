@@ -64,15 +64,21 @@ def test_verify_fails_on_wrong_account(tmp_path):
     assert len(problems) == 1 and "계정 불일치" in problems[0]
 
 
-def test_verify_device_exact_match(tmp_path):
-    ident = idn.session_identity(_write_state(tmp_path))
+def _camera(name):
+    """이 카메라를 고른 세션."""
+    return idn.SessionIdentity(email=ACCT_EMAIL, user_id=ACCT_UID, device="ivuu31WebViewerAAAA0000", camera=name)
+
+
+def test_verify_device_exact_match():
+    """견주는 것은 고른 카메라. 보는 쪽 브라우저의 ID(device)가 아님."""
+    ident = _camera(DEVICE)
     assert idn.verify(ident, expect_device=DEVICE) == []
     assert idn.verify(ident, expect_device=DEVICE + "x")  # 1 글자만 달라도 거부
 
 
-def test_verify_is_not_fuzzy(tmp_path):
+def test_verify_is_not_fuzzy():
     """비슷한 이름(접두사만 같음)은 통과하면 안 됨 — 정확 일치."""
-    ident = idn.session_identity(_write_state(tmp_path, device="HUM-4F-1436"))
+    ident = _camera("HUM-4F-1436")
     assert idn.verify(ident, expect_device="HUM-4F")       # 접두 일치 != 정확 일치 -> 거부
     assert idn.verify(ident, expect_device="HUM-4F-1436") == []
 

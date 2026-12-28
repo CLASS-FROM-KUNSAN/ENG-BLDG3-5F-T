@@ -52,7 +52,7 @@ def x11grab_input(spec: RecordSpec) -> list[str]:
     리눅스 x11grab 에 없으므로(윈도우 전용), 에뮬레이터는 전용 디스플레이(예 :99)를 쓰고
     display/region 으로 영역을 고릅니다.
     """
-    base = ["-f", "x11grab", "-framerate", str(int(spec.fps))]
+    base = ["-f", "x11grab", "-draw_mouse", "0", "-framerate", str(int(spec.fps))]
     if spec.region:
         try:
             x, y, w, h = (int(v) for v in spec.region.split(","))
